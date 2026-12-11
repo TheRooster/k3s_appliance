@@ -55,11 +55,10 @@ def revoke_for_node(conn, node_id):
 
 def lookup(conn, token):
     """The node id of a token that has not expired, or None."""
-    with conn.cursor() as cur:
+    with conn, conn.cursor() as cur:
         cur.execute("SELECT data -> 'tokens' ->> %s, (data -> 'issued' ->> %s)::float8 FROM config_data "
                     "WHERE app_name = %s AND scope = %s", (token, token, APP, SCOPE))
         row = cur.fetchone()
-    conn.rollback()
     if row is None or row[0] is None or row[1] is None or time.time() - row[1] >= TOKEN_TTL:
         return None
     return row[0]

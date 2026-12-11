@@ -5,7 +5,7 @@ set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 C=/tmp/authcookie
 sql() { su_sql 1 "$1"; }
-code() { curl -sk --max-time 20 -o /dev/null -w '%{http_code}' "$@"; }
+code() { curl -sk -H 'Sec-Fetch-Site: same-origin' --max-time 20 -o /dev/null -w '%{http_code}' "$@"; }
 me() { code -b "$1" $U/api/me; }
 login_to() { code -c "$1" -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"${2:-$TEST_ADMIN_PASSWORD}\"}" $U/api/login; }
 # token: ask admin2's internal nginx for the worker's iPXE script, print the bootstrap token in it.

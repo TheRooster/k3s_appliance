@@ -4,7 +4,7 @@ set -u
 . "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; ST=testenv/.state
 vm() { $T ssh "$@" 2>/dev/null; }
-api() { vm "curl -sk -b /tmp/c -c /tmp/c -H 'Content-Type: application/json' $*"; }
+api() { vm "curl -sk -b /tmp/c -c /tmp/c -H 'Sec-Fetch-Site: same-origin' -H 'Content-Type: application/json' $*"; }
 wait_for() { # wait_for SECONDS DESCRIPTION COMMAND
   local n=$1 d=$2; shift 2
   for _ in $(seq $((n / 10))); do eval "$@" >/dev/null 2>&1 && { echo "ok: $d"; return 0; }; sleep 10; done

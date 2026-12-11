@@ -6,7 +6,7 @@ T=testenv/testenv.sh; U=https://192.168.105.250:8443; C=/tmp/j1cookie
 a1() { $T ssh "$@" 2>/dev/null; }
 a2() { ADMIN=2 $T ssh "$@" 2>/dev/null; }
 psql1() { a1 "sudo -u postgres psql -d kea -tAc \"$1\""; }
-api() { curl -sk -b $C -c $C -H 'Content-Type: application/json' "$@"; }
+api() { curl -sk -b $C -c $C -H 'Sec-Fetch-Site: same-origin' -H 'Content-Type: application/json' "$@"; }
 # The first failed check ends the script with exit 1, so no later step waits on a broken state.
 
 RUNS0=$(a1 "sudo journalctl -u k8s-admin-join --no-pager | grep -c 'running site.yml'")

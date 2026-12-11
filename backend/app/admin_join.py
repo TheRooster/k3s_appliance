@@ -18,19 +18,19 @@ from flask import Blueprint, current_app, jsonify, request, session
 
 from appliance_common import JOIN_CHANNEL, node_id
 
-from . import auth
+from . import auth, leases, queue
 from .db import get_db
+from .validate import HOSTNAME, Invalid
 
 TOKEN_MINUTES = 15
-HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 IFACE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 HOST_KEY = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]+={0,2}$")
 # Lock id for address reservation and for admin removals, so two requests never act on the same count.
 RESERVE_LOCK = 0x4a4f494e
 
 ui = Blueprint("admin_nodes", __name__, url_prefix="/api/admin-nodes")
-ui.before_request(auth.require_login)
 node = Blueprint("admin_join", __name__, url_prefix="/admin-join")
+node.before_request(auth.internal_only)
 
 
 def token_hash(token):
@@ -65,7 +65,7 @@ JOIN_COLUMNS = ("join_id, host(address), state, hostname, ssh_host_key, created_
 @ui.get("")
 def list_admin_nodes():
     db = get_db()
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         cur.execute("SELECT node_id, hostname, host(internal_ip), vrrp_priority, ssh_host_key, joined_at "
                     "FROM admin_nodes ORDER BY internal_ip")
         nodes = [{"node_id": r[0], "hostname": r[1], "internal_ip": r[2], "vrrp_priority": r[3],
@@ -92,12 +92,11 @@ def cleanup_join(join_id):
     body = request.get_json(silent=True) or {}
     force = body.get("force") is True
     db = get_db()
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         cur.execute("SELECT hostname, state FROM admin_join_tokens WHERE join_id = %s", (join_id,))
         join = cur.fetchone()
         cur.execute("SELECT 1 FROM admin_nodes WHERE node_id = %s", (join[0] if join else None,))
         is_admin = cur.fetchone() is not None
-    db.rollback()
     if join is None or join[0] is None:
         return jsonify(error="no join request with this id"), 404
     if join[1] != "failed":
@@ -109,11 +108,7 @@ def cleanup_join(join_id):
     try:
         with db, db.cursor() as cur:
             # Any admin node's join service may take it, except the half-joined node itself.
-            cur.execute("INSERT INTO node_ops (kind, target, force, created_by) "
-                        "VALUES ('cleanup_join', %s, %s, %s) RETURNING op_id",
-                        (str(join_id), force, session["user"]))
-            op_id = cur.fetchone()[0]
-            cur.execute("SELECT pg_notify(%s, '')", (JOIN_CHANNEL,))
+            op_id = queue.insert_op(cur, "cleanup_join", str(join_id), session["user"], force)
     except psycopg2.errors.UniqueViolation:
         return jsonify(error="a cleanup of join %d is already queued or running" % join_id), 409
     return jsonify(op_id=op_id, join_id=join_id, hostname=join[0], state="requested"), 202
@@ -128,10 +123,9 @@ def remove_admin_node(node):
     if force and body.get("confirm") != "%s is powered off" % node:
         return jsonify(error='a forced removal needs "confirm": "%s is powered off"' % node), 400
     db = get_db()
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         cur.execute("SELECT node_id, vrrp_priority FROM admin_nodes ORDER BY vrrp_priority DESC, node_id")
         nodes = cur.fetchall()
-    db.rollback()
     if node not in [n[0] for n in nodes]:
         return jsonify(error="unknown admin node"), 404
     if len(nodes) == 1:
@@ -145,18 +139,14 @@ def remove_admin_node(node):
             if cur.fetchone()[0] <= 1:
                 return jsonify(error="other removals are queued, %s would be the last admin node" % node), 409
             # Any other admin node's join service may take it. A node never runs its own removal.
-            cur.execute("INSERT INTO node_ops (kind, target, force, created_by) "
-                        "VALUES ('remove_admin', %s, %s, %s) RETURNING op_id",
-                        (node, force, session["user"]))
-            op_id = cur.fetchone()[0]
-            cur.execute("SELECT pg_notify(%s, '')", (JOIN_CHANNEL,))
+            op_id = queue.insert_op(cur, "remove_admin", node, session["user"], force)
     except psycopg2.errors.UniqueViolation:
         return jsonify(error="a removal of %s is already queued or running" % node), 409
     return jsonify(op_id=op_id, node_id=node, state="requested"), 202
 
 
 def next_free_address(cur, cidr):
-    """Lowest address in .3 to .32 that no admin node holds and no live join has reserved."""
+    """Lowest address in the admin block that no admin node holds and no live join has reserved."""
     net = ipaddress.ip_network(cidr)
     cur.execute(
         """SELECT host(internal_ip) FROM admin_nodes
@@ -164,7 +154,7 @@ def next_free_address(cur, cidr):
            WHERE state IN ('confirmed', 'running')
               OR (state IN ('issued', 'requested', 'failed') AND expires_at > now())""")
     taken = {r[0] for r in cur.fetchall()}
-    for n in range(3, 33):
+    for n in range(leases.ADMIN_FIRST, leases.ADMIN_LAST + 1):
         addr = str(net.network_address + n)
         if addr not in taken:
             return addr
@@ -205,17 +195,6 @@ def confirm_join(join_id):
             return jsonify(error="no pending request with this id, or the token expired"), 409
         cur.execute("SELECT pg_notify(%s, %s)", (JOIN_CHANNEL, row[0]))
     return jsonify(join_id=join_id, state="confirmed")
-
-
-@node.before_request
-def internal_only():
-    if request.headers.get("X-Appliance-Listener") != "internal":
-        return jsonify(error="not found"), 404
-    return None
-
-
-class Invalid(ValueError):
-    pass
 
 
 def parse_request(body):
@@ -311,7 +290,7 @@ def join_status():
     It works after expiry: a join that started in time may run longer than 15 minutes."""
     token = request.headers.get("X-Join-Token", "")
     db = get_db()
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         cur.execute("SELECT state, progress, message, expires_at <= now() FROM admin_join_tokens "
                     "WHERE token_hash = %s AND ssh_host_key IS NOT NULL", (token_hash(token),))
         row = cur.fetchone()

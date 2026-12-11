@@ -7,7 +7,7 @@ T=testenv/testenv.sh; U=https://192.168.105.250:8443; C=/tmp/j3cookie
 a1() { $T ssh "$@" 2>/dev/null; }
 a4() { ADMIN=4 $T ssh "$@" 2>/dev/null; }
 psql1() { printf '%s\n' "$1" | a1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d kea'"; }
-api() { curl -sk -b $C -c $C -H 'Content-Type: application/json' "$@"; }
+api() { curl -sk -b $C -c $C -H 'Sec-Fetch-Site: same-origin' -H 'Content-Type: application/json' "$@"; }
 E='sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/server.crt --key /etc/etcd/pki/server.key'
 
 # run_join ID: start the wrapper, confirm, wait for done or failed (limit 30 min), print the state.

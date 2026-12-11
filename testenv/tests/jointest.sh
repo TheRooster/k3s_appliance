@@ -13,7 +13,7 @@ psql1() { printf '%s\n' "$1" | a1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appl
 # susql QUERY: as the Postgres superuser on the leader, through the VIP, from admin1.
 susql() { printf '%s\n' "$1" | a1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d postgres'"; }
 replicas_streaming() { [ "$(susql "select count(*) from pg_stat_replication where state = 'streaming'")" = "$((N - 1))" ]; }
-api() { curl -sk -b $C -c $C -H 'Content-Type: application/json' "$@"; }
+api() { curl -sk -b $C -c $C -H 'Sec-Fetch-Site: same-origin' -H 'Content-Type: application/json' "$@"; }
 # wait_until SECONDS DESCRIPTION COMMAND: poll every 10 s, fail at the limit.
 wait_until() { local n=$1 d=$2; shift 2; local end=$((SECONDS + n))
   until eval "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || { echo "FAIL timeout: $d"; exit 1; }; sleep 10; done; echo "PASS $d"; }

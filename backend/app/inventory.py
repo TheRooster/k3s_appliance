@@ -10,7 +10,6 @@ only knows a MAC or a node UUID gets 403.
 """
 import ipaddress
 import logging
-import re
 import uuid
 
 from flask import Blueprint, jsonify, request
@@ -18,45 +17,23 @@ from psycopg2.extras import Json
 
 from appliance_common import tokens
 
+from . import auth, leases
 from .db import get_db
+from .validate import MAC, Invalid
 
 bp = Blueprint("inventory", __name__, url_prefix="/inventory")
 log = logging.getLogger(__name__)
 
-MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 # Discovery refuses a new MAC while this many nodes wait with no pre-config. Real nodes in
 # discovery heartbeat; node_sync deletes a waiting node unseen for 24 hours with no lease.
 MAX_PENDING = 256
 
 
-@bp.before_request
-def internal_only():
-    if request.headers.get("X-Appliance-Listener") != "internal":
-        return jsonify(error="not found"), 404
-    return None
-
-
-def leased_mac(db):
-    """The MAC that Kea currently leases the client address to, or None."""
-    try:
-        ip = ipaddress.IPv4Address(request.headers.get("X-Real-IP", ""))
-    except ValueError:
-        return None
-    with db, db.cursor() as cur:
-        cur.execute("SELECT encode(hwaddr, 'hex') FROM lease4 WHERE address = %s AND state = 0 "
-                    "AND expire > now()", (int(ip),))
-        row = cur.fetchone()
-    if row is None or len(row[0]) != 12:
-        return None
-    return ":".join(row[0][i:i + 2] for i in range(0, 12, 2))
+bp.before_request(auth.internal_only)
 
 
 def _not_leased(mac):
     return jsonify(error="this address has no current DHCP lease for %s" % mac), 403
-
-
-class Invalid(ValueError):
-    pass
 
 
 def _mac(value, field="mac"):
@@ -118,7 +95,7 @@ def discover():
     except Invalid as exc:
         return jsonify(error=str(exc)), 400
     db = get_db()
-    if leased_mac(db) != mac:
+    if leases.leased_mac(db) != mac:
         return _not_leased(mac)
     with db, db.cursor() as cur:
         cur.execute("SELECT (SELECT count(*) FROM worker_nodes WHERE current_mac = %s), "
@@ -152,7 +129,7 @@ def heartbeat():
     except Invalid as exc:
         return jsonify(error=str(exc)), 400
     db = get_db()
-    if leased_mac(db) != mac:
+    if leases.leased_mac(db) != mac:
         return _not_leased(mac)
     with db, db.cursor() as cur:
         cur.execute("UPDATE worker_nodes SET last_seen_at = now() WHERE current_mac = %s "
@@ -175,7 +152,7 @@ def complete():
     if node_id is None:
         return jsonify(error="node_id must be a UUID"), 400
     db = get_db()
-    leased = leased_mac(db)
+    leased = leases.leased_mac(db)
     with db, db.cursor() as cur:
         cur.execute("SELECT current_mac::text FROM worker_nodes WHERE node_id = %s", (node_id,))
         mac = cur.fetchone()

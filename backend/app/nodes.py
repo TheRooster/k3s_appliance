@@ -16,13 +16,13 @@ import psycopg2.errors
 from flask import Blueprint, current_app, jsonify, request, session
 from psycopg2.extras import Json
 
-from appliance_common import JOIN_CHANNEL, tokens
+from appliance_common import tokens
 
-from . import auth, bootstrap, inventory
+from . import bootstrap, inventory, leases, queue
 from .db import get_db
+from .validate import Invalid
 
 bp = Blueprint("nodes", __name__, url_prefix="/api/nodes")
-bp.before_request(auth.require_login)
 
 OS_CHOICES = ("alpine",)           # design doc 1: v1 targets Alpine only
 FS_CHOICES = ("ext4", "xfs")
@@ -74,10 +74,6 @@ def _node_id(value):
         return None
 
 
-class Invalid(ValueError):
-    pass
-
-
 def parse_pre_config(body, disks):
     """Validate the operator's pre-config. disks is the list of disk names the node reported."""
     if not isinstance(body, dict):
@@ -114,7 +110,7 @@ def _disk_names(hw):
 def list_nodes():
     status = request.args.get("status")
     db = get_db()
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         if status:
             cur.execute("SELECT %s FROM worker_nodes WHERE status = %%s ORDER BY created_at" % COLUMNS, (status,))
         else:
@@ -159,8 +155,8 @@ def reboot_target(address, cidr, port):
         net = ipaddress.ip_network(cidr)
     except (ValueError, TypeError):
         raise Invalid("node has no current DHCP lease")
-    # The pool starts at .33. The lower addresses belong to the admin nodes and the VIP.
-    if ip not in net or int(ip) < int(net.network_address) + 33:
+    # The addresses below the pool belong to the admin nodes and the VIP.
+    if ip not in net or int(ip) < int(net.network_address) + leases.POOL_FIRST:
         raise Invalid("leased IP %s is outside the worker address pool" % ip)
     return str(ip), port
 
@@ -169,7 +165,7 @@ def reboot_target(address, cidr, port):
 def reboot(node):
     node_id = _node_id(node)
     db = get_db()
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         # The newest lease of the node's MAC. A worker cannot choose it, unlike the IP it reports.
         cur.execute("""SELECT w.status, (SELECT l.address FROM lease4 l WHERE l.state = 0 AND l.expire > now()
                               AND l.hwaddr = decode(replace(w.current_mac::text, ':', ''), 'hex')
@@ -216,20 +212,14 @@ def deprovision(node):
     it, powers it off and deletes it. Its disks are left as they are."""
     node_id = _node_id(node)
     db = get_db()
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         cur.execute("SELECT 1 FROM worker_nodes WHERE node_id = %s", (node_id,))
         found = cur.fetchone() if node_id else None
-    db.rollback()
     if found is None:
         return jsonify(error="unknown node"), 404
     try:
         with db, db.cursor() as cur:
-            cur.execute("INSERT INTO node_ops (kind, target, created_by) "
-                        "VALUES ('remove_worker', %s, %s) RETURNING op_id",
-                        (node_id, session["user"]))
-            op_id = cur.fetchone()[0]
-            # The join services listen on this channel and run queued operations in order.
-            cur.execute("SELECT pg_notify(%s, '')", (JOIN_CHANNEL,))
+            op_id = queue.insert_op(cur, "remove_worker", node_id, session["user"])
     except psycopg2.errors.UniqueViolation:
         return jsonify(error="a removal of this node is already queued or running"), 409
     return jsonify(op_id=op_id, node_id=node_id, state="requested"), 202

@@ -40,6 +40,7 @@ def create_app():
         if not hmac.compare_digest(sent.encode(), app.config["PROXY_SECRET"].encode()):
             return jsonify(error="not found"), 404
         return None
+    app.before_request(auth.guard_api)
     app.register_blueprint(auth.bp)
     app.register_blueprint(inventory.bp)
     app.register_blueprint(nodes.bp)

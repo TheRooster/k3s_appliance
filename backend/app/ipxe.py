@@ -5,18 +5,18 @@ and architecture. The answer is one of:
 Served on the internal listener only, like the inventory API."""
 import json
 import os
-import re
 
 from flask import Blueprint, Response, current_app, request
 
 from appliance_common import tokens
 
-from . import bootstrap, inventory
+from . import auth, bootstrap, leases
 from .db import get_db
+from .validate import MAC
 
 bp = Blueprint("ipxe", __name__, url_prefix="/ipxe")
+bp.before_request(auth.internal_only)
 
-MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 # iPXE ${buildarch} -> Alpine architecture name
 ALPINE_ARCH = {"x86_64": "x86_64", "arm64": "aarch64", "i386": "x86", "arm32": "armv7"}
 
@@ -46,8 +46,6 @@ def boot_script(base, manifest, arch, script_url):
 
 @bp.get("/node")
 def node():
-    if request.headers.get("X-Appliance-Listener") != "internal":
-        return _text("not found\n", 404)
     mac = request.args.get("mac", "").strip().lower().replace("-", ":")
     # arch is the CPU. buildarch is the iPXE binary, used when the iPXE build has no cpuarch.
     arch = ALPINE_ARCH.get(request.args.get("arch", "")) or ALPINE_ARCH.get(request.args.get("buildarch", ""))
@@ -62,15 +60,14 @@ def node():
         return _text("#!ipxe\necho No Alpine boot files for %s on the admin node\nsleep 30\nexit 1\n" % arch)
 
     db = get_db()
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         cur.execute("SELECT node_id, status, pre_config FROM worker_nodes WHERE current_mac = %s", (mac,))
         row = cur.fetchone()
-    db.rollback()
     # Workers are ephemeral and boot from the network every time. A node with a stored pre_config
     # gets its real boot on every boot, whatever its status, so nobody reconfigures it.
     if row and row[2]:
         # The token leads to the k3s join secret: only the address leased to this MAC gets one.
-        if inventory.leased_mac(db) != mac:
+        if leases.leased_mac(db) != mac:
             return _text("this address has no current DHCP lease for %s\n" % mac, 403)
         token = bootstrap.new_token()
         tokens.issue(db, str(row[0]), token)

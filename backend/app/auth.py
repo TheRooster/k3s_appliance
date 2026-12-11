@@ -1,4 +1,6 @@
-"""Session login for the admin UI. Every /api route except login needs a session.
+"""Who may call a route. guard_api covers every path under /api/: a request that changes something
+must come from a page of this origin, and every route except login needs a session. internal_only
+keeps worker routes on the internal listener.
 
 A session ends SESSION_HOURS after login, or IDLE_MINUTES after its last request, whichever
 comes first. Logout, and a password change with create_user, end every session of that user:
@@ -30,17 +32,27 @@ def _expired():
     if now - login_at > SESSION_HOURS * 3600 or now - seen_at > IDLE_MINUTES * 60:
         return True
     db = get_db()
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         cur.execute("SELECT extract(epoch FROM sessions_valid_after) FROM admin_users WHERE username = %s",
                     (session["user"],))
         row = cur.fetchone()
-    db.rollback()
     return row is None or (row[0] is not None and login_at < float(row[0]))
 
 
-@bp.before_request
-def require_login():
-    if request.endpoint == "api.login":
+def same_origin():
+    """True when the browser says that a page of this origin sent the request. SameSite=Strict still
+    sends the cookie from another port of the same host, so the cookie alone does not show this."""
+    return (request.headers.get("Sec-Fetch-Site") == "same-origin"
+            or request.headers.get("Origin") == "https://" + request.host)
+
+
+def guard_api():
+    """before_request of the app. A new /api blueprint gets these checks without code of its own."""
+    if not request.path.startswith("/api/"):
+        return None
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not same_origin():
+        return jsonify(error="cross-origin request refused"), 403
+    if request.path == "/api/login":
         return None
     if "user" not in session:
         return jsonify(error="authentication required"), 401
@@ -48,6 +60,14 @@ def require_login():
         session.clear()
         return jsonify(error="session expired, sign in again"), 401
     session["seen_at"] = time.time()
+    return None
+
+
+def internal_only():
+    """before_request of the worker blueprints. The internal nginx sets X-Appliance-Listener to
+    "internal" and the external nginx sets it to "external", so a client cannot choose it."""
+    if request.headers.get("X-Appliance-Listener") != "internal":
+        return jsonify(error="not found"), 404
     return None
 
 

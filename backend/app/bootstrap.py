@@ -13,12 +13,13 @@ from jinja2.sandbox import SandboxedEnvironment
 
 from appliance_common import tokens
 
-from . import inventory
+from . import auth, leases
 from .db import get_db
+from .validate import HOSTNAME
 
 APP = "bootstrap-script"
 bp = Blueprint("bootstrap", __name__)
-HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+bp.before_request(auth.internal_only)
 DISK = re.compile(r"^[A-Za-z0-9_.-]+$")
 PACKAGES = {"alpine": ["curl", "iptables", "ip6tables"]}
 
@@ -73,7 +74,7 @@ def build_context(node_id, label, pre, settings, complete_url):
 def render_script(node_id, settings, lib_dir, complete_url):
     """Return the script text for node_id. Raise Unavailable instead of returning a partial script."""
     db = get_db()
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         cur.execute("SELECT label, pre_config FROM worker_nodes WHERE node_id = %s", (node_id,))
         row = cur.fetchone()
         if row is None:
@@ -109,19 +110,16 @@ def settings_from(cfg):
 def fetch(token):
     """Serve the script to the node that holds token. nginx already rejected unlisted tokens.
     The token works once: only the request that removes it gets the script."""
-    if request.headers.get("X-Appliance-Listener") != "internal":
-        return jsonify(error="not found"), 404
     db = get_db()
     node_id = tokens.lookup(db, token)
     # The node id nginx took from its map must match the database.
     if node_id is None or node_id != request.headers.get("X-Node-Id"):
         return jsonify(error="not found"), 404
     # The token stays valid when the address is wrong, so the real node can still use it.
-    with db.cursor() as cur:
+    with db, db.cursor() as cur:
         cur.execute("SELECT current_mac::text FROM worker_nodes WHERE node_id = %s", (node_id,))
         mac = cur.fetchone()
-    db.rollback()
-    if mac is None or inventory.leased_mac(db) != mac[0]:
+    if mac is None or leases.leased_mac(db) != mac[0]:
         return jsonify(error="this address has no current DHCP lease for the node's MAC"), 403
     try:
         script = render_script(node_id, settings_from(current_app.config), current_app.config["BOOTSTRAP_LIB_DIR"],

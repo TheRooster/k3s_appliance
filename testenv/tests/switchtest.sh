@@ -22,7 +22,7 @@ for n in 1 2 3; do
 done
 sleep 15
 check "write through the VIP" "$(vm 1 'sudo bash -c ". /etc/k8s-appliance/backend.env; psql -w \"\$ADMIN_DSN\" -tAc \"select pg_is_in_recovery()\""')" f
-check "admin UI login on the external VIP" "$(curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" https://192.168.105.250:8443/api/login)" 200
+check "admin UI login on the external VIP" "$(curl -sk -o /dev/null -w '%{http_code}' -H 'Sec-Fetch-Site: same-origin' -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" https://192.168.105.250:8443/api/login)" 200
 check "kea running on admin1" "$(vm 1 'systemctl is-active kea-dhcp4-server')" active
 check "reconcilers ok after the switchover" "$(vm 1 'sudo bash -c ". /etc/k8s-appliance/backend.env; psql -w \"\$ADMIN_DSN\" -tAc \"select count(*) from config_apply_status where status <> '"'"'ok'"'"'\""')" 0
 echo DONE
