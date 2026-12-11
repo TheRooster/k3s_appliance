@@ -34,6 +34,29 @@
       bind_port: "{{ haproxy_port | int }}"
       maxconn: 4096
 
+# reconciled_config seeds when the data changes. iptables and keepalived templates are also seeded
+# by the reconcilers role. This one has no other path, so a new template version is seeded here.
+- name: Compare the haproxy template with the copy seeded last time
+  ansible.builtin.command: >-
+    cmp -s {{ repo_dir }}/templates/config/haproxy.j2 {{ appliance_etc_dir }}/templates/haproxy.j2
+  register: haproxy_cmp
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Seed a changed haproxy template
+  ansible.builtin.command: >-
+    python3 -m reconciler.seed haproxy {{ repo_dir }}/templates/config/haproxy.j2
+  environment: "{{ pg_env | combine({'ADMIN_DSN': 'dbname=' ~ app_db_name, 'PYTHONPATH': appliance_lib_dir}) }}"
+  when: haproxy_cmp.rc != 0 and rc_reconciled
+
+- name: Record the seeded haproxy template
+  ansible.builtin.copy:
+    src: "{{ repo_dir }}/templates/config/haproxy.j2"
+    dest: "{{ appliance_etc_dir }}/templates/haproxy.j2"
+    mode: "0644"
+  when: rc_reconciled
+
 # The reconciler waits while haproxy has no template, so a new seed gets a restart.
 - name: Restart the haproxy reconciler after a new seed
   ansible.builtin.systemd:
