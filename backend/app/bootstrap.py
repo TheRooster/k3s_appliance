@@ -11,7 +11,9 @@ from flask import Blueprint, Response, current_app, jsonify, request
 from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 
-from . import inventory, tokens
+from appliance_common import tokens
+
+from . import inventory
 from .db import get_db
 
 APP = "bootstrap-script"

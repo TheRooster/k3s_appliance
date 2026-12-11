@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from reconciler.pipeline import render
+from appliance_common.pipeline import render
 
 template_path, data_path, dest, mode, *validate = sys.argv[1:]
 with open(template_path) as f, open(data_path) as g:

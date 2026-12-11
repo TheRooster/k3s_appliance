@@ -13,16 +13,12 @@ import time
 
 import psycopg2
 
+from appliance_common import CONFIG_CHANNEL, node_id
+from appliance_common.db import connect
+from appliance_common.pipeline import digest, render
 from reconciler.apps import APPS
-from reconciler.pipeline import CHANNEL, digest, render
 
 log = logging.getLogger("reconciler")
-
-
-def node_id():
-    path = os.environ.get("NODE_ID_FILE", "/etc/k8s-appliance/node-id")
-    with open(path) as f:
-        return f.read().strip()
 
 
 def read_live(path):
@@ -163,10 +159,10 @@ def run(spec):
     spec.recover()
     while True:
         try:
-            conn = psycopg2.connect(os.environ["RECONCILER_DSN"], connect_timeout=5)
+            conn = connect(os.environ["RECONCILER_DSN"])
             conn.autocommit = True
             with conn.cursor() as cur:
-                cur.execute("LISTEN %s" % CHANNEL)
+                cur.execute("LISTEN %s" % CONFIG_CHANNEL)
             log.info("connected, %s pass: %s", spec.name, reconcile(conn, spec, node))
             deadline = time.monotonic() + interval
             while True:

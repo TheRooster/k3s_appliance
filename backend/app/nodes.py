@@ -16,7 +16,9 @@ import psycopg2.errors
 from flask import Blueprint, current_app, jsonify, request, session
 from psycopg2.extras import Json
 
-from . import auth, bootstrap, inventory, tokens
+from appliance_common import JOIN_CHANNEL, tokens
+
+from . import auth, bootstrap, inventory
 from .db import get_db
 
 bp = Blueprint("nodes", __name__, url_prefix="/api/nodes")
@@ -227,7 +229,7 @@ def deprovision(node):
                         (node_id, session["user"]))
             op_id = cur.fetchone()[0]
             # The join services listen on this channel and run queued operations in order.
-            cur.execute("SELECT pg_notify('admin_join', '')")
+            cur.execute("SELECT pg_notify(%s, '')", (JOIN_CHANNEL,))
     except psycopg2.errors.UniqueViolation:
         return jsonify(error="a removal of this node is already queued or running"), 409
     return jsonify(op_id=op_id, node_id=node_id, state="requested"), 202

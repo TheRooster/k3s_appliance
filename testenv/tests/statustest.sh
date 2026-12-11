@@ -8,7 +8,7 @@ sql() { su_sql 2 "$1"; }
 # ports LIST: set admin2's internal_admin_tcp_ports through the write path. Prints True or the error.
 ports() { vm 2 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) ADMIN_DSN=\"host=10.10.0.1 user=postgres dbname=kea\" PYTHONPATH=/opt/k8s-appliance/lib python3 -c \"
 import os, psycopg2
-from reconciler.pipeline import update_config_data
+from appliance_common.pipeline import update_config_data
 conn = psycopg2.connect(os.environ[\\\"ADMIN_DSN\\\"])
 try:
     print(update_config_data(conn, \\\"iptables\\\", \\\"admin2\\\", lambda d: dict(d, internal_admin_tcp_ports=[$1])))

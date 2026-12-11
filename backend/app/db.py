@@ -6,12 +6,14 @@ import time
 import psycopg2
 from flask import g
 
+from appliance_common import db as common_db
+
 
 def connect(attempts=3):
     """Open a connection. Retries briefly, then raises psycopg2.OperationalError."""
     for n in range(attempts):
         try:
-            return psycopg2.connect(os.environ["ADMIN_DSN"], connect_timeout=3)
+            return common_db.connect(os.environ["ADMIN_DSN"], timeout=3)
         except psycopg2.OperationalError:
             if n == attempts - 1:
                 raise

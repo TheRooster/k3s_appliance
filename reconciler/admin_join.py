@@ -23,10 +23,9 @@ import time
 
 import psycopg2
 
-from reconciler.pipeline import update_config_data
+from appliance_common import JOIN_CHANNEL, node_id, tokens
+from appliance_common.db import connect
 
-CHANNEL = "admin_join"
-NODE_ID_FILE = os.environ.get("NODE_ID_FILE", "/etc/k8s-appliance/node-id")
 PLAY_INPUTS = os.environ.get("PLAY_INPUTS", "/var/lib/k8s-appliance/install/play-inputs.json")
 SSH_KEY = os.environ.get("APPLIANCE_SSH_KEY", "/etc/k8s-appliance/secrets/appliance_ssh_key")
 KNOWN_HOSTS = os.environ.get("ADMIN_JOIN_KNOWN_HOSTS", "/etc/k8s-appliance/admin-join/known_hosts")
@@ -47,14 +46,14 @@ class Conn:
 
     def __init__(self, dsn):
         self.dsn = dsn
-        self.c = psycopg2.connect(dsn, connect_timeout=5)
+        self.c = connect(dsn)
 
     def _ensure(self):
         end = time.monotonic() + self.RECONNECT_SECONDS
         while True:
             try:
                 if self.c.closed:
-                    self.c = psycopg2.connect(self.dsn, connect_timeout=5)
+                    self.c = connect(self.dsn)
                 with self.c.cursor() as cur:
                     cur.execute("SELECT 1")
                 self.c.rollback()
@@ -82,11 +81,6 @@ class Conn:
     def rollback(self):
         if not self.c.closed:
             self.c.rollback()
-
-
-def node_id():
-    with open(NODE_ID_FILE) as f:
-        return f.read().strip()
 
 
 def _update(cur, table, key, key_value, cols, holder):
@@ -208,7 +202,7 @@ class Lease(threading.Thread):
         while not self.done.wait(LEASE_SECONDS / 6):
             try:
                 if c is None or c.closed:
-                    c = psycopg2.connect(self.dsn, connect_timeout=5)
+                    c = connect(self.dsn)
                 with c, c.cursor() as cur:
                     cur.execute("UPDATE %s SET lease_until = now() + make_interval(secs => %%s) WHERE %s = %%s "
                                 "AND state = 'running' AND controller = %%s AND lease_until > now() RETURNING 1"
@@ -320,11 +314,7 @@ def remove_worker(conn, me, op_id, node_id, force):
         kubectl("delete", "node", name, "--ignore-not-found")
         kubectl("delete", "secret", "-n", "kube-system", "%s.node-password.k3s" % name, "--ignore-not-found")
         done.append(name)
-    # Bootstrap tokens live on the nginx allowlist (backend tokens.py, same data shape).
-    def drop_tokens(data):
-        kept = {t: n for t, n in data.get("tokens", {}).items() if n != node_id}
-        return None if len(kept) == len(data.get("tokens", {})) else dict(data, tokens=kept)
-    update_config_data(conn, "nginx", "global", drop_tokens)
+    tokens.revoke_for_node(conn, node_id)
     with conn, conn.cursor() as cur:
         for mac in macs:
             cur.execute("DELETE FROM lease4 WHERE hwaddr = decode(replace(%s, ':', ''), 'hex')", (mac,))
@@ -677,7 +667,7 @@ def drain(conn, me):
                 lease.stop()
         # Wake the other nodes: the next item may be theirs.
         with conn, conn.cursor() as cur:
-            cur.execute("SELECT pg_notify(%s, '')", (CHANNEL,))
+            cur.execute("SELECT pg_notify(%s, '')", (JOIN_CHANNEL,))
 
 
 def main():
@@ -687,10 +677,10 @@ def main():
     while True:
         try:
             conn = Conn(os.environ["ADMIN_JOIN_DSN"])
-            listen = psycopg2.connect(os.environ["ADMIN_JOIN_DSN"], connect_timeout=5)
+            listen = connect(os.environ["ADMIN_JOIN_DSN"])
             listen.autocommit = True
             with listen.cursor() as cur:
-                cur.execute("LISTEN %s" % CHANNEL)
+                cur.execute("LISTEN %s" % JOIN_CHANNEL)
             log.info("connected, controller %s", me)
             fail_interrupted(conn, me)
             while True:

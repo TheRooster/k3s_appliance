@@ -16,11 +16,12 @@ import secrets
 import psycopg2.errors
 from flask import Blueprint, current_app, jsonify, request, session
 
+from appliance_common import JOIN_CHANNEL, node_id
+
 from . import auth
 from .db import get_db
 
 TOKEN_MINUTES = 15
-CHANNEL = "admin_join"
 HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 IFACE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 HOST_KEY = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]+={0,2}$")
@@ -40,11 +41,6 @@ def fingerprint(host_key):
     """OpenSSH SHA256 fingerprint of a public key line, as ssh-keygen -lf prints it."""
     blob = base64.b64decode(host_key.split()[1])
     return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
-
-
-def _node_id():
-    with open(current_app.config["NODE_ID_FILE"]) as f:
-        return f.read().strip()
 
 
 def _pubkey():
@@ -117,7 +113,7 @@ def cleanup_join(join_id):
                         "VALUES ('cleanup_join', %s, %s, %s) RETURNING op_id",
                         (str(join_id), force, session["user"]))
             op_id = cur.fetchone()[0]
-            cur.execute("SELECT pg_notify(%s, '')", (CHANNEL,))
+            cur.execute("SELECT pg_notify(%s, '')", (JOIN_CHANNEL,))
     except psycopg2.errors.UniqueViolation:
         return jsonify(error="a cleanup of join %d is already queued or running" % join_id), 409
     return jsonify(op_id=op_id, join_id=join_id, hostname=join[0], state="requested"), 202
@@ -153,7 +149,7 @@ def remove_admin_node(node):
                         "VALUES ('remove_admin', %s, %s, %s) RETURNING op_id",
                         (node, force, session["user"]))
             op_id = cur.fetchone()[0]
-            cur.execute("SELECT pg_notify(%s, '')", (CHANNEL,))
+            cur.execute("SELECT pg_notify(%s, '')", (JOIN_CHANNEL,))
     except psycopg2.errors.UniqueViolation:
         return jsonify(error="a removal of %s is already queued or running" % node), 409
     return jsonify(op_id=op_id, node_id=node, state="requested"), 202
@@ -188,7 +184,7 @@ def issue_join():
         cur.execute(
             """INSERT INTO admin_join_tokens (token_hash, address, controller, created_by, expires_at)
                VALUES (%s, %s, %s, %s, now() + make_interval(mins => %s)) RETURNING join_id, expires_at""",
-            (token_hash(token), address, _node_id(), session["user"], TOKEN_MINUTES))
+            (token_hash(token), address, node_id(current_app.config["NODE_ID_FILE"]), session["user"], TOKEN_MINUTES))
         join_id, expires = cur.fetchone()
     prefix = ipaddress.ip_network(cfg["INTERNAL_CIDR"]).prefixlen
     command = ("sudo bash installer/install.sh --mode join --peer %s --address %s/%d --pubkey '%s' --token %s"
@@ -207,7 +203,7 @@ def confirm_join(join_id):
         row = cur.fetchone()
         if row is None:
             return jsonify(error="no pending request with this id, or the token expired"), 409
-        cur.execute("SELECT pg_notify(%s, %s)", (CHANNEL, row[0]))
+        cur.execute("SELECT pg_notify(%s, %s)", (JOIN_CHANNEL, row[0]))
     return jsonify(join_id=join_id, state="confirmed")
 
 

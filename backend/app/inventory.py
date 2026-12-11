@@ -16,7 +16,8 @@ import uuid
 from flask import Blueprint, jsonify, request
 from psycopg2.extras import Json
 
-from . import tokens
+from appliance_common import tokens
+
 from .db import get_db
 
 bp = Blueprint("inventory", __name__, url_prefix="/inventory")

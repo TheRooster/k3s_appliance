@@ -9,7 +9,9 @@ import re
 
 from flask import Blueprint, Response, current_app, request
 
-from . import bootstrap, inventory, tokens
+from appliance_common import tokens
+
+from . import bootstrap, inventory
 from .db import get_db
 
 bp = Blueprint("ipxe", __name__, url_prefix="/ipxe")

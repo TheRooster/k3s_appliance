@@ -29,6 +29,7 @@ import time
 
 import psycopg2
 
+from appliance_common.db import connect
 from reconciler.apps import find_bin, run
 
 STATE_DIR = os.environ.get("IPTABLES_STATE_DIR", "/var/lib/k8s-appliance/iptables")
@@ -99,7 +100,7 @@ def _tcp(ip, port):
 
 def _db(dsn):
     try:
-        conn = psycopg2.connect(dsn, connect_timeout=3)
+        conn = connect(dsn, timeout=3)
         try:
             with conn.cursor() as cur:
                 cur.execute("SELECT 1")

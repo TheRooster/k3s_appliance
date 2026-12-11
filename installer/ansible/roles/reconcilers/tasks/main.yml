@@ -32,6 +32,16 @@
     mode: "0644"
     force: false
 
+# The reconcilers, node sync, the join service and the backend import this package.
+- name: Copy the shared package when it changed
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: sync_dir
+  vars:
+    sync_src: "{{ repo_dir }}/appliance_common"
+    sync_dest: "{{ appliance_lib_dir }}/appliance_common"
+    sync_notify: [Restart reconcilers, Restart backend]
+
 - name: Copy the reconciler package when it changed
   ansible.builtin.include_role:
     name: common

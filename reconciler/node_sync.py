@@ -19,6 +19,8 @@ import urllib.request
 
 import psycopg2
 
+from appliance_common.db import connect
+
 log = logging.getLogger("node_sync")
 LABEL = "appliance/node-id"
 
@@ -109,7 +111,7 @@ def main():
             found = None
         try:
             if conn is None or conn.closed:
-                conn = psycopg2.connect(os.environ["NODE_SYNC_DSN"], connect_timeout=5)
+                conn = connect(os.environ["NODE_SYNC_DSN"])
             if found is not None:
                 n = sync(conn, found)
                 if n:

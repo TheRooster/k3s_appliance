@@ -1,7 +1,8 @@
 import jinja2
 import pytest
 
-from reconciler import admin_join, pipeline
+from appliance_common import pipeline
+from reconciler import admin_join
 
 NODES = [("admin1", "10.10.0.2", "enp0s2", 150, "ssh-ed25519 AAA1"),
          ("admin2", "10.10.0.3", "enp0s2", 140, "ssh-ed25519 AAA2")]

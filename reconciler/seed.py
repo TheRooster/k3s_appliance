@@ -5,10 +5,9 @@ import argparse
 import json
 import os
 
-import psycopg2
-
+from appliance_common.db import connect
+from appliance_common.pipeline import set_template, set_template_and_data
 from reconciler.apps import APPS
-from reconciler.pipeline import set_template, set_template_and_data
 
 
 def main():
@@ -22,7 +21,7 @@ def main():
     version = APPS[args.app].version()
     if version is None:
         raise SystemExit("%s is not installed, cannot read its version" % args.app)
-    conn = psycopg2.connect(os.environ["ADMIN_DSN"])
+    conn = connect(os.environ["ADMIN_DSN"])
     with open(args.template) as f:
         template = f.read()
     if not args.data:

@@ -12,7 +12,7 @@ num() { echo "${1#admin}"; }
 SP=$S/mvp-nginx.py
 cat > $SP <<'PY'
 import os, sys, psycopg2
-from reconciler.pipeline import update_config_data
+from appliance_common.pipeline import update_config_data
 change = eval("lambda d: " + sys.stdin.read())
 try:
     print(update_config_data(psycopg2.connect(os.environ["ADMIN_DSN"]), "nginx", "global", change))

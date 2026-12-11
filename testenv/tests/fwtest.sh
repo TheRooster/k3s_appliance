@@ -9,7 +9,7 @@ SD=/var/lib/k8s-appliance/iptables
 # ports LIST: set admin2's internal_admin_tcp_ports through the write path.
 ports() { vm 1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) ADMIN_DSN=\"host=10.10.0.1 user=postgres dbname=kea\" PYTHONPATH=/opt/k8s-appliance/lib python3 -c \"
 import os, psycopg2
-from reconciler.pipeline import update_config_data
+from appliance_common.pipeline import update_config_data
 conn = psycopg2.connect(os.environ[\\\"ADMIN_DSN\\\"])
 print(update_config_data(conn, \\\"iptables\\\", \\\"admin2\\\", lambda d: dict(d, internal_admin_tcp_ports=[$1])))\"'"; }
 status() { sql "select status from config_apply_status where app_name = 'iptables' and node_id = 'admin2'"; }

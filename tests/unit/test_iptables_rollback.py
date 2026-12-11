@@ -2,9 +2,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from appliance_common.pipeline import digest
 from reconciler import daemon, iptables_guard
 from reconciler.apps import Iptables
-from reconciler.pipeline import digest
 
 RULES = "*filter\nCOMMIT\n"
 

@@ -7,7 +7,7 @@ A token expires TOKEN_TTL seconds after it was issued. Its issue time sits besid
 expired token, and every token change drops the expired ones from both."""
 import time
 
-from .config_store import update_config_data
+from .pipeline import update_config_data
 
 APP, SCOPE = "nginx", "global"
 TOKEN_TTL = 15 * 60

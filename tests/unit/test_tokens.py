@@ -1,6 +1,6 @@
 import time
 
-from app import tokens
+from appliance_common import tokens
 
 
 def data(**issued):

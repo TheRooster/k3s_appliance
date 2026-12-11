@@ -10,7 +10,7 @@ import json
 from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 
-CHANNEL = "config_changed"
+from . import CONFIG_CHANNEL
 
 
 def render(template, data):
@@ -24,7 +24,7 @@ def digest(text):
 
 
 def _notify(cur, app, scope):
-    cur.execute("SELECT pg_notify(%s, %s)", (CHANNEL, json.dumps({"app": app, "scope": scope})))
+    cur.execute("SELECT pg_notify(%s, %s)", (CONFIG_CHANNEL, json.dumps({"app": app, "scope": scope})))
 
 
 def _refresh(cur, app, scope):

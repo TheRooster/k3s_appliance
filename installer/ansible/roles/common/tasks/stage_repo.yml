@@ -4,7 +4,7 @@
 - name: Pack the repository on the controller
   ansible.builtin.shell: |
     cd {{ repo_dir | quote }}
-    set -- installer templates backend reconciler migrations alembic.ini
+    set -- installer templates backend reconciler appliance_common migrations alembic.ini
     find "$@" -type f ! -path '*/__pycache__/*' ! -name '._*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64
     tar --exclude __pycache__ --exclude '._*' -czf {{ stage_repo_tar }} "$@"
   delegate_to: "{{ controller_host }}"

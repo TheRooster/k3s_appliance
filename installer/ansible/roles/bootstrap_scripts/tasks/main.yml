@@ -36,7 +36,7 @@
     python3 - {{ repo_dir }}/templates/bootstrap/alpine.j2 <<'PY'
     import os, sys
     import psycopg2
-    from reconciler.pipeline import set_template
+    from appliance_common.pipeline import set_template
     set_template(psycopg2.connect(os.environ["ADMIN_DSN"]), "bootstrap-script", "alpine", open(sys.argv[1]).read())
     PY
   environment: "{{ pg_env | combine({'ADMIN_DSN': 'dbname=' ~ app_db_name, 'PYTHONPATH': appliance_lib_dir}) }}"
