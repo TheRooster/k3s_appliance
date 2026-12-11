@@ -16,6 +16,11 @@ for opts in "" "--check --diff"; do
   check "re-run $opts" "$($T ssh "cd ~/repo && sudo bash installer/install.sh --non-interactive $opts 2>&1" 2>/dev/null | grep -o 'changed=[0-9]*' | tail -1)" changed=0
 done
 echo "=== J1"; $D/j1test.sh 2>&1 | grep -E "PASS|FAIL|final state|fatal|admin[12] +:" || { echo "=== J1 FAILED, stopping"; exit 1; }
+# J1 ends with a real join, and J1b needs an admin2 without an install: remove it and wipe its disk.
+echo "=== remove admin2"
+check "removal of admin2" "$(remove admin2 '{"force": false}' 1)" done
+wipe 2
+wait_until 300 "cloud-init on admin2" "vm 2 'cloud-init status --wait' >/dev/null"
 echo "=== J1b"; $D/j1btest.sh 2>&1 | grep -E "PASS|FAIL|install.sh:|DONE|localhost" || { echo "=== J1b FAILED, stopping"; exit 1; }
 echo "=== join admin2"; JOIN_ADMIN=2 $D/jointest.sh 2>&1 | grep -E "PASS|FAIL|SKIP" || { echo "=== join FAILED"; exit 1; }
 echo "=== FULLTEST END"
