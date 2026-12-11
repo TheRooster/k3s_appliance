@@ -16,35 +16,12 @@
   changed_when: false
   check_mode: false
 
-- name: Generate the Kea database password once
+- name: Create the Kea database role
   ansible.builtin.include_role:
     name: common
-    tasks_from: secret
+    tasks_from: db_role
   vars:
-    secret_name: kea_db_password
-
-# The login probe also corrects a password that drifted from the secret file. Only a refused
-# login resets it. Any other error (a busy or moving leader) fails this try, and the task retries.
-- name: Create the Kea database role, or reset its password when login fails
-  ansible.builtin.shell: |
-    out="$(PGUSER={{ app_db_user }} PGPASSWORD="$KEA_PW" PGCONNECT_TIMEOUT=10 psql -d postgres -tAc 'select 1' 2>&1)" && exit 0
-    case "$out" in
-      *"password authentication failed"*|*'role "{{ app_db_user }}" does not exist'*) ;;
-      *) echo "login probe for {{ app_db_user }} failed: $out" >&2; exit 1 ;;
-    esac
-    psql -d postgres -v ON_ERROR_STOP=1 -qtA -v pw="$KEA_PW" <<'SQL'
-    SELECT 'CREATE ROLE {{ app_db_user }} LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{{ app_db_user }}')\gexec
-    ALTER ROLE {{ app_db_user }} PASSWORD :'pw';
-    SQL
-    echo changed
-  environment: "{{ pg_env | combine({'KEA_PW': secret_kea_db_password}) }}"
-  run_once: true
-  register: app_db_role
-  until: app_db_role.rc == 0
-  retries: 5
-  delay: 6
-  changed_when: "'changed' in app_db_role.stdout"
-  no_log: true
+    db_role: "{{ app_db_user }}"
 
 - name: Create the Kea database
   ansible.builtin.shell: |

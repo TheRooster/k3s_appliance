@@ -12,7 +12,7 @@
     PATH="$PATH:/usr/sbin:/sbin"
     command -v nologin
     command -v gunicorn
-    /usr/local/bin/k3s --version | awk 'NR == 1 { print $3 }'
+    {{ k3s_bin }} --version | awk 'NR == 1 { print $3 }'
   register: backend_probe
   changed_when: false
   check_mode: false

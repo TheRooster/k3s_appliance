@@ -1,23 +1,26 @@
 ---
 # Table privileges, granted only when one is missing.
-# Vars: grants (list of {role, table, privs}, privs as "SELECT, INSERT"), grants_db.
+# Vars: grants (list of {role, table, privs, columns}, privs as "SELECT, INSERT"), grants_db.
+# With columns (a list), the privileges apply to those columns only.
 - name: Grant the missing table privileges in {{ grants_db }}
   ansible.builtin.shell: |
     q() { psql -v ON_ERROR_STOP=1 -qtA -d {{ grants_db }} "$@"; }
     # One row per privilege: has_table_privilege with a list is true when any one is held.
     missing="$(q -c "SELECT count(*) FROM (VALUES
       {{ rows | join(', ') }}
-      ) v(r, t, p) WHERE NOT has_table_privilege(r, t, p)")"
+      ) v(r, t, c, p) WHERE NOT CASE WHEN c IS NULL THEN has_table_privilege(r, t, p)
+      ELSE has_column_privilege(r, t, c, p) END")"
     [ "$missing" = 0 ] && exit 0
     q <<'SQL'
     {% for g in grants %}
-    GRANT {{ g.privs }} ON {{ g.table }} TO {{ g.role }};
+    {% set cols = ' (' ~ g.columns | join(', ') ~ ')' if g.columns is defined else '' %}
+    GRANT {% for p in g.privs.split(',') %}{{ p | trim }}{{ cols }}{{ ', ' if not loop.last }}{% endfor %} ON {{ g.table }} TO {{ g.role }};
     {% endfor %}
     SQL
     echo changed
   vars:
     rows: >-
-      {% set out = [] %}{% for g in grants %}{% for p in g.privs.split(',') %}{% set _ = out.append("('" ~ g.role ~ "', '" ~ g.table ~ "', '" ~ (p | trim) ~ "')") %}{% endfor %}{% endfor %}{{ out }}
+      {% set out = [] %}{% for g in grants %}{% for p in g.privs.split(',') %}{% for c in g.columns | default([none]) %}{% set _ = out.append("('" ~ g.role ~ "', '" ~ g.table ~ "', " ~ ("NULL" if c is none else "'" ~ c ~ "'") ~ ", '" ~ (p | trim) ~ "')") %}{% endfor %}{% endfor %}{% endfor %}{{ out }}
   environment: "{{ pg_env }}"
   run_once: true
   register: common_grants

@@ -18,7 +18,7 @@
 
 # Read-only k3s access: get and list on nodes, and a token Secret that does not expire.
 - name: Apply the k3s service account, role and token Secret
-  ansible.builtin.command: /usr/local/bin/k3s kubectl apply -f -
+  ansible.builtin.command: "{{ k3s_bin }} kubectl apply -f -"
   args:
     stdin: |
       apiVersion: v1
@@ -53,7 +53,7 @@
 
 - name: Read the service account token
   ansible.builtin.command: >-
-    /usr/local/bin/k3s kubectl -n kube-system get secret appliance-node-sync-token -o jsonpath={.data.token}
+    {{ k3s_bin }} kubectl -n kube-system get secret appliance-node-sync-token -o jsonpath={.data.token}
   register: node_sync_token
   until: node_sync_token.stdout | length > 0
   retries: 20
@@ -65,7 +65,7 @@
 # The CA that signs the k3s API certificate.
 - name: Read the k3s API CA
   ansible.builtin.command: >-
-    /usr/local/bin/k3s kubectl -n kube-system get configmap kube-root-ca.crt -o 'jsonpath={.data.ca\.crt}'
+    {{ k3s_bin }} kubectl -n kube-system get configmap kube-root-ca.crt -o 'jsonpath={.data.ca\.crt}'
   register: node_sync_ca
   changed_when: false
   failed_when: node_sync_ca.rc != 0 or 'BEGIN CERTIFICATE' not in node_sync_ca.stdout
@@ -105,30 +105,24 @@
 # It reads node_id and k8s_ready, and writes the two readiness columns, status and updated_at. For the cleanup of
 # stale discovered nodes it reads the columns of that test and the Kea leases, and deletes rows.
 - name: Grant the readiness column privileges
-  ansible.builtin.shell: |
-    q() { psql -v ON_ERROR_STOP=1 -qtA -d {{ node_sync_db }} "$@"; }
-    missing="$(q -c "SELECT (SELECT count(*) FROM (VALUES
-      ('node_id', 'SELECT'), ('k8s_ready', 'SELECT'), ('k8s_ready', 'UPDATE'), ('k8s_ready_changed_at', 'UPDATE'),
-      ('k8s_ready_changed_at', 'SELECT'), ('updated_at', 'SELECT'), ('status', 'UPDATE'), ('updated_at', 'UPDATE'),
-      ('status', 'SELECT'), ('pre_config', 'SELECT'), ('last_seen_at', 'SELECT'), ('current_mac', 'SELECT')
-      ) v(c, p) WHERE NOT has_column_privilege('node_sync', 'worker_nodes', c, p))
-      + (SELECT count(*) FROM (VALUES ('worker_nodes', 'DELETE'), ('worker_node_mac_history', 'DELETE'),
-      ('lease4', 'SELECT')) t(t, p) WHERE NOT has_table_privilege('node_sync', t, p))
-      + (SELECT count(*) WHERE NOT has_column_privilege('node_sync', 'worker_node_mac_history', 'node_id', 'SELECT'))")"
-    [ "$missing" = 0 ] && exit 0
-    q <<'SQL'
-    GRANT SELECT (node_id, k8s_ready, k8s_ready_changed_at, status, pre_config, last_seen_at, current_mac, updated_at)
-      ON worker_nodes TO node_sync;
-    GRANT UPDATE (k8s_ready, k8s_ready_changed_at, status, updated_at) ON worker_nodes TO node_sync;
-    GRANT DELETE ON worker_nodes, worker_node_mac_history TO node_sync;
-    GRANT SELECT (node_id) ON worker_node_mac_history TO node_sync;
-    GRANT SELECT ON lease4 TO node_sync;
-    SQL
-    echo changed
-  environment: "{{ pg_env }}"
-  run_once: true
-  register: node_sync_grants
-  changed_when: "'changed' in node_sync_grants.stdout"
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_grants
+  vars:
+    grants_db: "{{ node_sync_db }}"
+    grants:
+      - role: node_sync
+        table: worker_nodes
+        privs: SELECT
+        columns: [node_id, k8s_ready, k8s_ready_changed_at, status, pre_config, last_seen_at, current_mac, updated_at]
+      - role: node_sync
+        table: worker_nodes
+        privs: UPDATE
+        columns: [k8s_ready, k8s_ready_changed_at, status, updated_at]
+      - { role: node_sync, table: worker_nodes, privs: DELETE }
+      - { role: node_sync, table: worker_node_mac_history, privs: DELETE }
+      - { role: node_sync, table: worker_node_mac_history, privs: SELECT, columns: [node_id] }
+      - { role: node_sync, table: lease4, privs: SELECT }
 
 - name: Write the node sync environment
   ansible.builtin.copy:
