@@ -75,6 +75,13 @@ def reconcile(conn, spec, node):
 
     live = read_live(spec.config_path)
     drift = False
+    if want == spec.rejected():
+        # This config cut the node off once. Wait for different data.
+        have = status_row(conn, spec.name, node)
+        if have is None or have[1] != "error":
+            set_status(conn, spec.name, node, version, "error", message="config %s was rolled back, waiting for a change "
+                       "of the data" % want[:12])
+        return "skipped, rolled back earlier"
     if live is not None and digest(live) == want:
         drift = spec.drifted()
         if not drift:
@@ -82,13 +89,6 @@ def reconcile(conn, spec, node):
             if have != (want, "ok", version):
                 set_status(conn, spec.name, node, version, "ok", want)
             return "in sync"
-    elif want == spec.rejected():
-        # This config cut the node off once. Wait for different data.
-        have = status_row(conn, spec.name, node)
-        if have is None or have[1] != "error":
-            set_status(conn, spec.name, node, version, "error", message="config %s was rolled back, waiting for a change "
-                       "of the data" % want[:12])
-        return "skipped, rolled back earlier"
 
     with conn, conn.cursor() as cur:
         cur.execute("SELECT data FROM config_data WHERE app_name = %s AND scope = %s",
@@ -122,6 +122,7 @@ def reconcile(conn, spec, node):
     guard = spec.guard(conn, node)
     if guard is not None:
         guard.probe()
+    spec.begin(want, live)
     os.replace(tmp, spec.config_path)
     ok, out = spec.apply()
     if ok and guard is not None:
@@ -135,6 +136,9 @@ def reconcile(conn, spec, node):
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(live)
             os.replace(tmp, spec.config_path)
+        else:
+            os.unlink(spec.config_path)
+        spec.abort()
         set_status(conn, spec.name, node, version, "error", message="apply failed: %s" % out)
         return "error, apply failed"
     spec.accepted(want)
@@ -155,6 +159,8 @@ def wanted(spec, node, payload):
 def run(spec):
     interval = float(os.environ.get("RECONCILE_INTERVAL", "300"))
     node = node_id()
+    # Before the database: an apply that never finished may be what keeps it unreachable.
+    spec.recover()
     while True:
         try:
             conn = psycopg2.connect(os.environ["RECONCILER_DSN"], connect_timeout=5)

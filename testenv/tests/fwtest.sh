@@ -63,6 +63,18 @@ wait_until 90 "applied" "[ \"\$(applied)\" = \"\$(want)\" ] && [ \"\$(status)\" 
 check "port 9999 rule gone" "$(rule 'dport 9999')" 0
 check "rejected hash cleared" "$(vm 2 "sudo test -e $SD/rejected && echo yes || echo no")" no
 
+echo "=== daemon killed between apply and confirm"
+t=$(date -u '+%Y-%m-%d %H:%M:%S')
+check "write" "$(ports "22, 5432, 8008, 10250")" True
+# The closing rules hold confirm() for 15 s, so the pending marker is there long enough.
+vm 2 "for i in \$(seq 60); do sudo test -e $SD/pending && break; sleep 1; done; sudo systemctl kill -s KILL iptables-reconciler"
+wait_until 90 "etcd rule restored" "[ \"\$(rule 'dport 2379')\" = 1 ]"
+check "logged the recovery" "$(journal "$t" | grep -c 'did not finish')" 1
+check "no pending marker" "$(vm 2 "sudo test -e $SD/pending && echo yes || echo no")" no
+check "rejected hash stored" "$(vm 2 "sudo cat $SD/rejected")" "$(want)"
+check "write" "$(ports "$ORIG")" True
+wait_until 90 "applied" "[ \"\$(applied)\" = \"\$(want)\" ] && [ \"\$(status)\" = ok ]"
+
 echo "=== rule deleted by hand"
 t=$(date -u '+%Y-%m-%d %H:%M:%S')
 vm 2 'sudo iptables -D APPL-INPUT -p icmp -j ACCEPT'

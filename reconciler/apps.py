@@ -70,6 +70,15 @@ class App:
         """An object with probe() and confirm(), or None."""
         return None
 
+    def begin(self, want, previous):
+        """Called before the new file replaces previous (None when there was no file)."""
+
+    def abort(self):
+        """The apply failed and the previous file is back."""
+
+    def recover(self):
+        """At start: undo an apply that began and never ended."""
+
     def accepted(self, want):
         pass
 
@@ -149,6 +158,18 @@ class Iptables(App):
     def guard(self, conn, node):
         from reconciler import iptables_guard
         return iptables_guard.Guard(conn, node, os.environ["RECONCILER_DSN"])
+
+    def begin(self, want, previous):
+        from reconciler import iptables_guard
+        iptables_guard.begin(want, previous)
+
+    def abort(self):
+        from reconciler import iptables_guard
+        iptables_guard.end()
+
+    def recover(self):
+        from reconciler import iptables_guard
+        iptables_guard.recover(self.config_path)
 
     def accepted(self, want):
         from reconciler import iptables_guard

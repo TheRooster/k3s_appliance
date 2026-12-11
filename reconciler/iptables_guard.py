@@ -14,11 +14,14 @@ State in STATE_DIR (local disk, readable without the database):
   rejected    the config hash that was rolled back; the reconciler skips it until the data changes
   kernel      hash of the kernel's APPL- rules after the last apply; a different hash means
               someone changed the live rules, and the reconciler applies the file again
+  pending     the config hash being applied, there from before the apply until it ends
+  pre.file    the rules file from before that apply, absent when there was none
 """
 import hashlib
 import logging
 import os
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -107,6 +110,11 @@ def _db(dsn):
         return False
 
 
+def _restore():
+    with open(_path("pre.rules")) as f:
+        return run([find_bin("iptables-restore")], stdin=f)
+
+
 class Guard:
     def __init__(self, conn, node, dsn):
         self.dsn, self.peers, self.me = dsn, [], None
@@ -186,17 +194,49 @@ class Guard:
             if time.monotonic() > end:
                 break
             time.sleep(2)
-        with open(_path("pre.rules")) as f:
-            proc = run([find_bin("iptables-restore")], stdin=f)
+        proc = _restore()
         restored = "restored the rules from before the apply" if proc.returncode == 0 else \
             "restoring the rules from before the apply FAILED (%s), use the console" % proc.stderr.strip()
         return False, "rolled back: %s stopped answering after the apply; %s" % (", ".join(sorted(lost)), restored)
 
 
+def begin(want, previous):
+    """Record on disk that an apply is under way, so a restart can undo it."""
+    if previous is None:
+        _clear("pre.file")
+    else:
+        _write("pre.file", previous)
+    _write("pending", want)
+
+
+def end():
+    _clear("pending")
+
+
+def recover(config_path):
+    """Undo an apply that never ended (crash, kill, power loss): the rules are unconfirmed."""
+    want = _read("pending")
+    if want is None:
+        return
+    proc = _restore()
+    if proc.returncode != 0:
+        raise RuntimeError("cannot restore the rules from before an unfinished apply: %s" % proc.stderr.strip())
+    try:
+        shutil.move(_path("pre.file"), config_path)     # read at boot, so it must not keep the bad rules
+    except FileNotFoundError:
+        if os.path.exists(config_path):
+            os.unlink(config_path)
+    reject(want)
+    end()
+    log.error("an apply of config %s did not finish, restored the rules from before it", want[:12])
+
+
 def reject(want):
     _write("rejected", want)
+    _clear("pending")
 
 
 def accept():
     _clear("rejected")
     record_kernel()
+    _clear("pending")
