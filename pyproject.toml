@@ -1,0 +1,13 @@
+[tool.ruff]
+# EL9 nodes run Python 3.9.
+target-version = "py39"
+line-length = 120
+extend-exclude = ["testenv/.state"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+pythonpath = [".", "backend"]
+
+[tool.ruff.lint]
+# Errors, likely bugs and import order. The code formats strings with % on purpose.
+select = ["E", "F", "W", "B", "I"]

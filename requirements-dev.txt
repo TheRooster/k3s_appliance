@@ -1,0 +1,7 @@
+# Lint and unit test tools, installed into .venv by `make venv`. Runtime packages come from the distribution.
+-r requirements.txt
+ansible-core==2.15.13
+ansible-lint==6.22.2
+pytest==8.4.2
+ruff==0.17.7
+shellcheck-py==0.11.0.1

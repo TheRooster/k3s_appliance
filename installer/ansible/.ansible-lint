@@ -1,0 +1,4 @@
+---
+# remove_admin.yml takes its target as an extra var.
+extra_vars:
+  remove_target: lint-placeholder

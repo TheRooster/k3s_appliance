@@ -26,3 +26,13 @@ local connection. Every role converges: a re-run after a failure finishes the in
 node reports `changed=0`. A different CIDR, VIP or interface is refused. Generated secrets live in
 `/etc/k8s-appliance/secrets/` and stay the same across runs. The admin password is needed only until the first
 admin user exists. Play output goes to `/var/log/k8s-appliance-install.log`.
+
+## Checks
+
+```
+make test    # unit tests, no VM needed
+make lint    # ruff, shellcheck, ansible syntax check and ansible-lint
+```
+
+Both create `.venv` on the first run. The VM tests are in `testenv/tests/`. They need `TEST_ADMIN_PASSWORD`, the admin
+UI password of the test cluster. `testenv/tests/fulltest.sh` destroys the admin1 and admin2 disks.

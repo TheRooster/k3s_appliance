@@ -1,0 +1,28 @@
+import jinja2
+import pytest
+
+from reconciler import admin_join, pipeline
+
+NODES = [("admin1", "10.10.0.2", "enp0s2", 150, "ssh-ed25519 AAA1"),
+         ("admin2", "10.10.0.3", "enp0s2", 140, "ssh-ed25519 AAA2")]
+
+
+def test_render_is_deterministic_and_refuses_missing_keys():
+    assert pipeline.render("a={{ a }}\n", {"a": 1}) == "a=1\n"
+    with pytest.raises(jinja2.UndefinedError):
+        pipeline.render("{{ missing }}", {})
+
+
+def test_joiner_priority_is_below_every_member():
+    assert admin_join.joiner_priority(NODES) == 130
+    assert admin_join.joiner_priority([]) == 150
+    assert admin_join.joiner_priority([("a", "", "", 5, "")]) == 1
+
+
+def test_build_inventory_pins_every_remote_host():
+    inventory, pins = admin_join.build_inventory(
+        "admin1", NODES, joiner=("admin3", "10.10.0.4", "enp0s2", "ssh-ed25519 AAA3"), joiner_prio=130)
+    hosts = inventory["all"]["hosts"]
+    assert hosts["admin1"]["ansible_connection"] == "local"
+    assert hosts["admin3"]["mode"] == "join"
+    assert pins == "10.10.0.3 ssh-ed25519 AAA2\n10.10.0.4 ssh-ed25519 AAA3\n"
