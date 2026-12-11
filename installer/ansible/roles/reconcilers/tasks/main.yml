@@ -1,7 +1,7 @@
 ---
 # Step 11: reconciliation daemons for haproxy, keepalived, iptables and nginx (design doc 8).
 # Package copy, two database roles, one restricted service account, four units, and the seeds
-# for the nginx, iptables and keepalived templates. Only iptables-reconciler runs as root.
+# for the nginx, iptables and keepalived templates. The iptables and keepalived reconcilers run as root.
 # haproxy has no template until the haproxy role. Its daemon waits and logs until then.
 - name: Install the reconciler dependencies
   ansible.builtin.package:
@@ -62,10 +62,22 @@
       - { role: reconciler, table: config_rendered, privs: SELECT }
       - { role: reconciler, table: config_apply_status, privs: "SELECT, INSERT, UPDATE" }
       - { role: reconciler, table: admin_nodes, privs: SELECT }
-      - { role: appliance_admin, table: config_templates, privs: "SELECT, INSERT, UPDATE" }
+      - { role: appliance_admin, table: config_templates, privs: SELECT }
       - { role: appliance_admin, table: config_data, privs: "SELECT, INSERT, UPDATE" }
       - { role: appliance_admin, table: config_rendered, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: appliance_admin, table: config_apply_status, privs: SELECT }
+
+# Templates become config files of root services. Earlier installs let the backend role write them.
+- name: Take template writes away from the backend role
+  ansible.builtin.shell: |
+    q() { psql -v ON_ERROR_STOP=1 -qtA -d {{ reconciler_db }} -c "$1"; }
+    [ "$(q "SELECT has_table_privilege('appliance_admin', 'config_templates', 'INSERT, UPDATE')")" = f ] && exit 0
+    q 'REVOKE INSERT, UPDATE ON config_templates FROM appliance_admin'
+    echo changed
+  environment: "{{ pg_env }}"
+  run_once: true
+  register: reconcilers_revoke
+  changed_when: "'changed' in reconcilers_revoke.stdout"
 
 - name: Write the reconciler environment
   ansible.builtin.copy:
@@ -94,10 +106,18 @@
     owner: "{{ reconciler_user }}"
   loop: ["{{ appliance_etc_dir }}/managed", "{{ appliance_etc_dir }}/managed/nginx-bootstrap-tokens.map"]
 
+# keepalived runs scripts as root, so only root writes its config. Earlier installs let the service account.
+- name: Keep the keepalived config directory for root
+  ansible.builtin.file:
+    path: /etc/keepalived
+    state: directory
+    group: root
+    mode: g-w
+
 - name: Check which reconciled config directories exist
   ansible.builtin.stat:
     path: "{{ item }}"
-  loop: [/etc/haproxy, /etc/keepalived]
+  loop: [/etc/haproxy]
   register: reconcilers_dirs
 
 - name: Let the service account write the reconciled config directories
@@ -115,7 +135,7 @@
     dest: /etc/sudoers.d/k8s-reconciler
     content: |
       # Managed by installer/ansible (role reconcilers).
-      {{ reconciler_user }} ALL=(root) NOPASSWD: {{ reconcilers_bin.stdout_lines[1] }} reload nginx, {{ reconcilers_bin.stdout_lines[1] }} reload-or-restart haproxy, {{ reconcilers_bin.stdout_lines[1] }} reload keepalived, {{ reconcilers_bin.stdout_lines[2] }} -t
+      {{ reconciler_user }} ALL=(root) NOPASSWD: {{ reconcilers_bin.stdout_lines[1] }} reload nginx, {{ reconcilers_bin.stdout_lines[1] }} reload-or-restart haproxy, {{ reconcilers_bin.stdout_lines[2] }} -t
     mode: "0440"
     validate: visudo -cf %s
 
@@ -145,11 +165,9 @@
 
 - name: Seed the changed templates and their data
   ansible.builtin.shell: |
-    . {{ appliance_etc_dir }}/backend.env
-    ADMIN_DSN="$ADMIN_DSN" python3 -m reconciler.seed {{ item.item.app }} {{ repo_dir }}/templates/config/{{ item.item.app }}.j2 \
+    python3 -m reconciler.seed {{ item.item.app }} {{ repo_dir }}/templates/config/{{ item.item.app }}.j2 \
       --data {{ appliance_etc_dir }}/{{ item.item.app }}-data.json --scope {{ item.item.scope }} {{ '--keep-data' if item.item.keep else '' }}
-  environment:
-    PYTHONPATH: "{{ appliance_lib_dir }}"
+  environment: "{{ pg_env | combine({'ADMIN_DSN': 'dbname=' ~ reconciler_db, 'PYTHONPATH': appliance_lib_dir}) }}"
   loop: "{{ reconcilers_cmp.results | rejectattr('rc', 'equalto', 0) | list }}"
   loop_control:
     label: "{{ item.item.app }}"

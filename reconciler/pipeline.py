@@ -7,14 +7,15 @@ A stale version that no node runs and that fails to render loses its hash and bl
 import hashlib
 import json
 
-from jinja2 import Environment, StrictUndefined
+from jinja2 import StrictUndefined
+from jinja2.sandbox import SandboxedEnvironment
 
 CHANNEL = "config_changed"
 
 
 def render(template, data):
     """Render deterministically. Missing keys raise, so a bad template never gets a hash."""
-    env = Environment(undefined=StrictUndefined, keep_trailing_newline=True)
+    env = SandboxedEnvironment(undefined=StrictUndefined, keep_trailing_newline=True)
     return env.from_string(template).render(**(data or {}))
 
 

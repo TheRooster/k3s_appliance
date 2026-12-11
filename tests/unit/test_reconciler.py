@@ -26,3 +26,17 @@ def test_build_inventory_pins_every_remote_host():
     assert hosts["admin1"]["ansible_connection"] == "local"
     assert hosts["admin3"]["mode"] == "join"
     assert pins == "10.10.0.3 ssh-ed25519 AAA2\n10.10.0.4 ssh-ed25519 AAA3\n"
+
+
+def test_render_refuses_a_sandbox_escape():
+    with pytest.raises(jinja2.exceptions.SecurityError):
+        pipeline.render("{{ ''.__class__.__mro__ }}", {})
+
+
+def test_repository_templates_render_in_the_sandbox():
+    # The sandbox must not refuse anything a shipped template does.
+    data = {"router_id": "admin1", "curl": "/usr/bin/curl",
+            "instances": [{"name": "VI", "interface": "e0", "vrid": 51, "priority": 150, "vip": "10.0.0.1",
+                           "prefix": 24, "track_url": "http://127.0.0.1/"}]}
+    with open("templates/config/keepalived.j2") as f:
+        assert "10.0.0.1/24 dev e0" in pipeline.render(f.read(), data)

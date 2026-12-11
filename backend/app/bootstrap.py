@@ -8,7 +8,8 @@ import re
 import secrets
 
 from flask import Blueprint, Response, current_app, jsonify, request
-from jinja2 import Environment, StrictUndefined
+from jinja2 import StrictUndefined
+from jinja2.sandbox import SandboxedEnvironment
 
 from . import inventory, tokens
 from .db import get_db
@@ -36,7 +37,7 @@ def _py(value):
 
 
 def _env():
-    env = Environment(undefined=StrictUndefined, keep_trailing_newline=True)
+    env = SandboxedEnvironment(undefined=StrictUndefined, keep_trailing_newline=True)
     env.filters["py"] = _py
     return env
 

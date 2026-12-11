@@ -6,7 +6,7 @@ set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 sql() { su_sql 2 "$1"; }
 # ports LIST: set admin2's internal_admin_tcp_ports through the write path. Prints True or the error.
-ports() { vm 2 "sudo bash -c '. /etc/k8s-appliance/backend.env; ADMIN_DSN=\"\$ADMIN_DSN\" PYTHONPATH=/opt/k8s-appliance/lib python3 -c \"
+ports() { vm 2 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) ADMIN_DSN=\"host=10.10.0.1 user=postgres dbname=kea\" PYTHONPATH=/opt/k8s-appliance/lib python3 -c \"
 import os, psycopg2
 from reconciler.pipeline import update_config_data
 conn = psycopg2.connect(os.environ[\\\"ADMIN_DSN\\\"])

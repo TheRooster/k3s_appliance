@@ -4,7 +4,7 @@ After=network-online.target patroni.service
 Wants=network-online.target
 
 [Service]
-User={{ 'root' if item == 'iptables' else reconciler_user }}
+User={{ 'root' if item in ['iptables', 'keepalived'] else reconciler_user }}
 EnvironmentFile={{ appliance_etc_dir }}/reconciler.env
 Environment=PYTHONPATH={{ appliance_lib_dir }}
 ExecStart={{ ansible_python.executable }} -m reconciler.daemon {{ item }}
