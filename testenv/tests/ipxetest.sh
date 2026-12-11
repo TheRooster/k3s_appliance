@@ -3,9 +3,7 @@
 # to the worker MAC, and the script only to the address leased to the node's MAC. Then a real
 # worker reboot reaches Ready again. Needs the active worker 52:54:00:00:03:01. Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 sql() { su_sql 1 "$1"; }
 MAC=52:54:00:00:03:01; FAKE=52:54:00:00:03:09; A3=10.10.0.3
 lease() { sql "delete from lease4 where address = '$A3'::inet - '0.0.0.0'::inet; insert into lease4 (address, hwaddr, valid_lifetime, expire, subnet_id, state)

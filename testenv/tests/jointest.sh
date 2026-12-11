@@ -3,7 +3,7 @@
 # Needs: admin1 installed, admin N running with the repo in ~/repo and no install.
 # Stops at the first failed check. Every wait has a limit.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
+. "$(dirname "$0")/lib.sh"
 N=${JOIN_ADMIN:-2}; ADDR=10.10.0.$((N + 1)); HOST=admin$N
 T=testenv/testenv.sh; U=https://192.168.105.250:8443; C=/tmp/jcookie
 a1() { $T ssh "$@" 2>/dev/null; }
@@ -14,7 +14,6 @@ psql1() { printf '%s\n' "$1" | a1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appl
 susql() { printf '%s\n' "$1" | a1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d postgres'"; }
 replicas_streaming() { [ "$(susql "select count(*) from pg_stat_replication where state = 'streaming'")" = "$((N - 1))" ]; }
 api() { curl -sk -b $C -c $C -H 'Content-Type: application/json' "$@"; }
-check() { if [ "$2" = "$3" ]; then echo "PASS $1 ($2)"; else echo "FAIL $1: got '$2', want '$3'"; exit 1; fi; }
 # wait_until SECONDS DESCRIPTION COMMAND: poll every 10 s, fail at the limit.
 wait_until() { local n=$1 d=$2; shift 2; local end=$((SECONDS + n))
   until eval "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || { echo "FAIL timeout: $d"; exit 1; }; sleep 10; done; echo "PASS $d"; }
@@ -24,7 +23,7 @@ if [ -n "$(psql1 "select 1 from admin_nodes where node_id='$HOST'")" ]; then
 else
 # Earlier test tokens would hold their reserved addresses until they expire.
 psql1 "update admin_join_tokens set expires_at = now() - interval '1 minute' where state <> 'done'" >/dev/null
-api -o /dev/null -d '{"username":"admin","password":"testpass123"}' $U/api/login
+api -o /dev/null -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" $U/api/login
 CMD=$(api -X POST $U/api/admin-nodes/join | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"])')
 ID=$(psql1 "select max(join_id) from admin_join_tokens")
 check "reserved address" "$(echo "$CMD" | grep -o -- "--address [0-9./]*")" "--address $ADDR/24"

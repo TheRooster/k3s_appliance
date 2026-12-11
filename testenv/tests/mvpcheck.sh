@@ -2,16 +2,14 @@
 # MVP plan acceptance checks (specs/mvp-project-plan.md) that run against the live 4-node cluster
 # without changing it for good. Each check names its task. Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 sql() { su_sql 2 "$1"; }
 P='sudo patronictl -c /etc/patroni/config.yml'
 leader() { vm 2 "$P list -f json" | python3 -c 'import json,sys; print(next(m["Member"] for m in json.load(sys.stdin) if m["Role"] == "Leader"))'; }
 replica() { vm 2 "$P list -f json" | python3 -c 'import json,sys; print(next(m["Member"] for m in json.load(sys.stdin) if m["Role"] != "Leader"))'; }
 num() { echo "${1#admin}"; }
 # nginx_data PY: change admin2's view of the nginx global data through the write path. PY maps d to new data.
-SP=/private/tmp/claude-501/s/092159987767/scratchpad/mvp-nginx.py
+SP=$S/mvp-nginx.py
 cat > $SP <<'PY'
 import os, sys, psycopg2
 from reconciler.pipeline import update_config_data

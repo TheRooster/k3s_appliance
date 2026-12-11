@@ -3,18 +3,10 @@
 # removes admin4 again while it leads Patroni, then removes admin1 while it holds the external VIP.
 # Stops at the first failure. Every wait has a limit. STAGE=leader or STAGE=admin1 resumes.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-T=testenv/testenv.sh; S=testenv/.state; D=$S/scripts; U=https://192.168.105.250:8443; C=/tmp/d2cookie
-vm() { ADMIN=$1 $T ssh "${@:2}" 2>/dev/null; }
-check() { if [ "$2" = "$3" ]; then echo "PASS $1 ($2)"; else echo "FAIL $1: got '$2', want '$3'"; exit 1; fi; }
-wait_until() { local n=$1 d=$2; shift 2; local end=$((SECONDS + n))
-  until eval "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || { echo "FAIL timeout: $d"; exit 1; }; sleep 10; done
-  echo "PASS $d ($((n - end + SECONDS)) s)"; }
+. "$(dirname "$0")/lib.sh"
+T=testenv/testenv.sh; S=testenv/.state; U=https://192.168.105.250:8443; C=/tmp/d2cookie
 su_sql() { printf '%s\n' "$2" | vm "$1" "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d kea'"; }
-api() { curl -sk --max-time 20 -b $C -c $C -H 'Content-Type: application/json' "$@"; }
-login() { api -o /dev/null -w '%{http_code}' -d '{"username":"admin","password":"testpass123"}' $U/api/login; }
-rerun() { vm "$1" 'cd ~/repo && sudo bash installer/install.sh --non-interactive 2>&1 | grep -o "changed=[0-9]*  *unreachable=0  *failed=0"' | awk '{print $1}'; }
-deploy() { COPYFILE_DISABLE=1 tar --exclude testenv --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . \
+deploy() { COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . \
   | vm "$1" 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'; rerun "$1"; }
 E='sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/server.crt --key /etc/etcd/pki/server.key'
 leader() { vm "$1" 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print([m["Member"] for m in json.load(sys.stdin) if m["Role"]=="Leader"][0])'; }

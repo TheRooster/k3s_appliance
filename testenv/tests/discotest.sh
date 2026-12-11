@@ -3,9 +3,7 @@
 # rows (no pre-config, unseen 24 hours, no lease), and discovery refuses a new MAC at 256 waiting
 # nodes. Uses rows written by SQL and posts from admin2 under a fake lease. Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 C=/tmp/discocookie
 post() { vm 2 "curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' -d '$2' http://10.10.0.3$1"; }
 sql() { su_sql 1 "$1"; }

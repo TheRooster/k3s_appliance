@@ -3,9 +3,7 @@
 # etcd to the peers is rolled back and skipped, a fixed change applies, and a rule deleted by hand
 # comes back. Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 sql() { su_sql 1 "$1"; }
 SD=/var/lib/k8s-appliance/iptables
 # ports LIST: set admin2's internal_admin_tcp_ports through the write path.

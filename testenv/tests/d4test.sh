@@ -4,11 +4,9 @@
 # live, repeats with the node powered off (forced cleanup), then joins a wiped admin4 cleanly.
 # Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
+. "$(dirname "$0")/lib.sh"
 # The helpers of the D3 test: vm, check, wait_until, su_sql, api, login, rerun, copy_repo, kill_vm,
 # wipe, join, remove, members, gone, whole.
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
 C=/tmp/d4cookie
 # cleanup JOIN_ID BODY VIA: request the cleanup, wait, print the final state.
 cleanup() {

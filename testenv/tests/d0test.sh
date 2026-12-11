@@ -2,10 +2,8 @@
 # D0: node_ops queue. Deploys the code, then checks the one-open-op index and that an op waits
 # for a running join. Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-T=testenv/testenv.sh; D=testenv/.state/scripts
-a1() { $T ssh "$@" 2>/dev/null; }
-check() { if [ "$2" = "$3" ]; then echo "PASS $1 ($2)"; else echo "FAIL $1: got '$2', want '$3'"; exit 1; fi; }
+. "$(dirname "$0")/lib.sh"
+T=testenv/testenv.sh; a1() { $T ssh "$@" 2>/dev/null; }
 # su_sql QUERY: Postgres superuser on the leader through the VIP. be_sql QUERY: as the backend role.
 su_sql() { printf '%s\n' "$1" | a1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d kea'"; }
 be_sql() { printf '%s\n' "$1" | a1 "sudo bash -c '. /etc/k8s-appliance/backend.env; psql -w -tA \"\$ADMIN_DSN\"' 2>&1"; }

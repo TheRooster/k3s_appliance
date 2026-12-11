@@ -5,9 +5,7 @@
 # lost database. Uses ops that fail at once (unknown target), so nothing in the cluster changes.
 # Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 sql() { su_sql 2 "$1"; }
 op() { sql "select $1 from node_ops where op_id = $2"; }
 # add KIND TARGET: queue an op as the backend does, print its id.
@@ -59,7 +57,7 @@ svc start "1 3 4"
 
 echo "=== lease thread on admin2"
 # lease CASE ROW: run the Lease thread of the service on a held row with a 12 s lease, print the exit code.
-cat > /private/tmp/claude-501/s/092159987767/scratchpad/queuetest-lease.py <<'PY'
+cat > $S/queuetest-lease.py <<'PY'
 import os, time, psycopg2
 from reconciler import admin_join as a
 dsn = os.environ["ADMIN_JOIN_DSN"]
@@ -79,7 +77,7 @@ else:
     time.sleep(40)
 print("alive")
 PY
-vm 2 'cat > /tmp/queuetest-lease.py' < /private/tmp/claude-501/s/092159987767/scratchpad/queuetest-lease.py
+vm 2 'cat > /tmp/queuetest-lease.py' < $S/queuetest-lease.py
 lease() { vm 2 "sudo bash -c 'set -a; . /etc/k8s-appliance/admin-join.env; set +a; cd /tmp; LEASE_SECONDS=12 CASE=$1 ROW=$2 PYTHONPATH=/opt/k8s-appliance/lib timeout 60 python3 /tmp/queuetest-lease.py 2>&1; echo exit=\$?'"; }
 row() { sql "insert into node_ops (kind, target, controller, state, lease_until, created_by)
              values ('remove_admin', 'lease-$1', 'admin2', 'running', now() + interval '12 seconds', 'queuetest') returning op_id" | head -1; }

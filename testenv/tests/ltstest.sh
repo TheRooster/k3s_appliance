@@ -2,9 +2,7 @@
 # Alpine lts flavor: re-run every admin node with ALPINE_FLAVOR=lts, then power cycle the x86_64
 # worker. It must boot the lts kernel and rejoin Ready. Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 sql() { su_sql 2 "$1"; }
 W=b314cd51-680f-4ee4-a1bf-eaa86e33ae89
 kver() { vm 2 "sudo k3s kubectl get node node-${W:0:8} -o jsonpath='{.status.nodeInfo.kernelVersion}'"; }

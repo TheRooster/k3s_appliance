@@ -3,16 +3,11 @@
 # then without (drained, powered off, everything deleted), a pre_config worker, and the same MAC
 # booting again as a new node that joins k3s. Stops at the first failure. Every wait has a limit.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-T=testenv/testenv.sh; S=testenv/.state; D=$S/scripts; U=https://192.168.105.250:8443; C=/tmp/d1cookie
+. "$(dirname "$0")/lib.sh"
+T=testenv/testenv.sh; S=testenv/.state; U=https://192.168.105.250:8443; C=/tmp/d1cookie
 MAC=52:54:00:00:03:01; HEX=525400000301
 a1() { $T ssh "$@" 2>/dev/null; }
-check() { if [ "$2" = "$3" ]; then echo "PASS $1 ($2)"; else echo "FAIL $1: got '$2', want '$3'"; exit 1; fi; }
-wait_until() { local n=$1 d=$2; shift 2; local end=$((SECONDS + n))
-  until eval "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || { echo "FAIL timeout: $d"; exit 1; }; sleep 10; done
-  echo "PASS $d ($((n - end + SECONDS)) s)"; }
 su_sql() { printf '%s\n' "$1" | a1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d kea'"; }
-api() { curl -sk --max-time 20 -b $C -c $C -H 'Content-Type: application/json' "$@"; }
 kc() { a1 "sudo k3s kubectl $*"; }
 node_of() { su_sql "select node_id from worker_nodes where current_mac = '$MAC'" | tr -d '[:space:]'; }
 # deprov ID: request the removal, print the op id.
@@ -32,7 +27,7 @@ boot_active() {
 }
 
 $D/update.sh || exit 1
-check "login" "$(api -o /dev/null -w '%{http_code}' -d '{"username":"admin","password":"testpass123"}' $U/api/login)" 200
+check "login" "$(api -o /dev/null -w '%{http_code}' -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" $U/api/login)" 200
 check "unknown node" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/nodes/00000000-0000-0000-0000-000000000000/deprovision)" 404
 
 # STAGE=preconfig resumes with the pre_config worker already discovered.

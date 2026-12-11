@@ -2,13 +2,12 @@
 # J3: a joiner whose etcd cannot sync fails the join and leaves the cluster healthy. The same
 # token then retries after the cause is gone, and the join completes. Joins admin4.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
+. "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; U=https://192.168.105.250:8443; C=/tmp/j3cookie
 a1() { $T ssh "$@" 2>/dev/null; }
 a4() { ADMIN=4 $T ssh "$@" 2>/dev/null; }
 psql1() { printf '%s\n' "$1" | a1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d kea'"; }
 api() { curl -sk -b $C -c $C -H 'Content-Type: application/json' "$@"; }
-check() { if [ "$2" = "$3" ]; then echo "PASS $1 ($2)"; else echo "FAIL $1: got '$2', want '$3'"; exit 1; fi; }
 E='sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/server.crt --key /etc/etcd/pki/server.key'
 
 # run_join ID: start the wrapper, confirm, wait for done or failed (limit 30 min), print the state.
@@ -28,7 +27,7 @@ run_join() {
 }
 
 psql1 "update admin_join_tokens set expires_at = now() - interval '1 minute' where state <> 'done'" >/dev/null
-api -o /dev/null -d '{"username":"admin","password":"testpass123"}' $U/api/login
+api -o /dev/null -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" $U/api/login
 CMD=$(api -X POST $U/api/admin-nodes/join | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"])')
 ID=$(psql1 "select max(join_id) from admin_join_tokens")
 check "reserved address" "$(echo "$CMD" | grep -o -- "--address [0-9./]*")" "--address 10.10.0.5/24"

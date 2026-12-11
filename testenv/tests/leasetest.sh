@@ -4,9 +4,7 @@
 # (no lease, then a fake lease for another MAC), then boots a real worker to active and Ready.
 # Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 MAC=52:54:00:00:03:01
 node_of() { su_sql 1 "select node_id from worker_nodes where current_mac = '$MAC'" | tr -d '[:space:]'; }
 # boot_active: start the worker VM, pre-config it, wait for active and Ready. Prints the node id.

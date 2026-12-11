@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Host side. Clean install with A6, reruns, then the Task 19 worker tests.
 set -u
-cd /Users/jonathanroster/Projects/K8S_Appliance
+. "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; ST=testenv/.state
 vm() { $T ssh "$@" 2>/dev/null; }
 api() { vm "curl -sk -b /tmp/c -c /tmp/c -H 'Content-Type: application/json' $*"; }
@@ -13,11 +13,11 @@ wait_for() { # wait_for SECONDS DESCRIPTION COMMAND
 $T down >/dev/null 2>&1; rm -f $ST/admin.qcow2 $ST/admin-vars.fd
 $T up 2>&1 | tail -1
 COPYFILE_DISABLE=1 tar --no-xattrs --exclude testenv/.state --exclude .git -czf - . | vm 'mkdir -p ~/repo && tar -xzf - -C ~/repo 2>/dev/null'
-vm 'umask 077 && printf "CIDR=10.10.0.0/24\nEXTERNAL_VIP=10.0.2.100\nADMIN_USER=admin\nADMIN_PASSWORD=testpass123\nHA_POSTURE=single\nALPINE_ARCHES=x86_64\nALPINE_FLAVOR=virt\nALPINE_KERNEL_ARGS=console=ttyS0\n" > ~/install.conf'
+vm 'umask 077 && printf "CIDR=10.10.0.0/24\nEXTERNAL_VIP=10.0.2.100\nADMIN_USER=admin\nADMIN_PASSWORD='"$TEST_ADMIN_PASSWORD"'\nHA_POSTURE=single\nALPINE_ARCHES=x86_64\nALPINE_FLAVOR=virt\nALPINE_KERNEL_ARGS=console=ttyS0\n" > ~/install.conf'
 vm 'cd ~/repo && umask 077 && time sudo bash installer/install.sh --config ~/install.conf --non-interactive 2>&1 | grep -v Ignoring | tail -6; echo rc=${PIPESTATUS[0]}'
 vm 'cd ~/repo && for i in 1 2; do sudo bash installer/install.sh --config ~/install.conf --non-interactive 2>&1 | grep -A1 RECAP | tail -1; done'
 vm 'systemctl is-active k8s-node-sync k8s-admin-backend; ls /srv/ipxe /srv/ipxe/alpine /srv/ipxe/alpine/x86_64'
-api "-o /dev/null -w 'login %{http_code}\n' -d '{\"username\":\"admin\",\"password\":\"testpass123\"}' https://10.0.2.100:8443/api/login"
+api "-o /dev/null -w 'login %{http_code}\n' -d '{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}' https://10.0.2.100:8443/api/login"
 
 join() { # join MAC
   local mac=$1 id
@@ -51,8 +51,8 @@ vm 'cd ~/repo && sudo INSTALL_STATE_DIR=/tmp/fresh-state script -qec "bash insta
 10.10.0.0/24
 10.0.2.100
 admin
-testpass123
-testpass123
+'"$TEST_ADMIN_PASSWORD"'
+'"$TEST_ADMIN_PASSWORD"'
 single
 
 IN'

@@ -3,12 +3,10 @@
 # discovered, gets a pre-config and a reboot from the API, joins k3s Ready, and is then
 # deprovisioned through the shared operation queue. Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 sql() { su_sql 2 "$1"; }
 MAC=52:54:00:00:04:01
-APP=/private/tmp/claude-501/s/092159987767/scratchpad/ipxe-arm64.efi
+APP=$S/ipxe-arm64.efi
 row() { sql "select $1 from worker_nodes where current_mac = '$MAC'"; }
 off2() { echo quit | nc -U -w 2 $S/worker2.mon >/dev/null 2>&1; sleep 3; rm -f $S/worker2.pid; }
 

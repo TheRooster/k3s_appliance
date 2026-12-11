@@ -2,14 +2,12 @@
 # Token expiry, session limits and login limits. Needs the active worker 52:54:00:00:03:01 with a
 # pre-config. Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 C=/tmp/authcookie
 sql() { su_sql 1 "$1"; }
 code() { curl -sk --max-time 20 -o /dev/null -w '%{http_code}' "$@"; }
 me() { code -b "$1" $U/api/me; }
-login_to() { code -c "$1" -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"${2:-testpass123}\"}" $U/api/login; }
+login_to() { code -c "$1" -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"${2:-$TEST_ADMIN_PASSWORD}\"}" $U/api/login; }
 # token: ask admin2's internal nginx for the worker's iPXE script, print the bootstrap token in it.
 # The nginx-reconciler writes the token into the map a moment later, so wait for it.
 token() { local k; k=$(vm 2 "curl -s --max-time 10 'http://10.10.0.3/ipxe/node?mac=52:54:00:00:03:01&arch=x86_64'" | grep -o '/bootstrap/[A-Za-z0-9_-]*' | head -1 | cut -d/ -f3)
@@ -69,7 +67,7 @@ cookie /tmp/auth-c 3600 1740;  check "session idle 29 minutes works" "$(me /tmp/
 check "login" "$(login_to /tmp/auth-b)" 200
 check "session works" "$(me /tmp/auth-b)" 200
 sleep 1
-vm 1 "sudo bash -c '. /etc/k8s-appliance/backend.env; cd /opt/k8s-appliance/backend && ADMIN_DSN=\"\$ADMIN_DSN\" ADMIN_PASSWORD=testpass123 PYTHONPATH=/opt/k8s-appliance/lib python3 -m app.create_user admin'" >/dev/null
+vm 1 "sudo bash -c '. /etc/k8s-appliance/backend.env; cd /opt/k8s-appliance/backend && ADMIN_DSN=\"\$ADMIN_DSN\" ADMIN_PASSWORD=$TEST_ADMIN_PASSWORD PYTHONPATH=/opt/k8s-appliance/lib python3 -m app.create_user admin'" >/dev/null
 check "password change ends the session" "$(me /tmp/auth-b)" 401
 check "login after the password change" "$(login_to /tmp/auth-b)" 200
 

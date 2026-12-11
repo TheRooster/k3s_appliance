@@ -3,9 +3,7 @@
 # PXE boots ipxe-efi-x86_64.efi over TFTP (DHCP option 93 value 7), then the usual real boot follows.
 # The worker must rejoin Ready. At the end it goes back to BIOS. Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 sql() { su_sql 2 "$1"; }
 W=b314cd51-680f-4ee4-a1bf-eaa86e33ae89
 ready() { sql "select k8s_ready::text from worker_nodes where node_id = '$W'"; }

@@ -3,19 +3,12 @@
 # keeps working on admin2 and admin3, worker 2 joins, admin1 comes back as a replica, and a re-run
 # of install.sh changes nothing on any node. Stops at the first failure. Every wait has a limit.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
+. "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; S=testenv/.state; U=https://192.168.105.250:8443; C=/tmp/fcookie
-vm() { ADMIN=$1 $T ssh "${@:2}" 2>/dev/null; }
-check() { if [ "$2" = "$3" ]; then echo "PASS $1 ($2)"; else echo "FAIL $1: got '$2', want '$3'"; exit 1; fi; }
-wait_until() { local n=$1 d=$2; shift 2; local end=$((SECONDS + n))
-  until eval "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || { echo "FAIL timeout: $d"; exit 1; }; sleep 10; done
-  echo "PASS $d ($((n - end + SECONDS)) s)"; }
 # sql ADMIN_N QUERY: through the VIP with the backend DSN, never prompts.
 sql() { printf '%s\n' "$2" | vm "$1" "sudo bash -c '. /etc/k8s-appliance/backend.env; psql -w -tA \"\$ADMIN_DSN\"'"; }
 # susql ADMIN_N QUERY: as the Postgres superuser on the leader, through the VIP.
 susql() { printf '%s\n' "$2" | vm "$1" "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d postgres'"; }
-api() { curl -sk --max-time 20 -b $C -c $C -H 'Content-Type: application/json' "$@"; }
-login() { api -o /dev/null -w '%{http_code}' -d '{"username":"admin","password":"testpass123"}' $U/api/login; }
 
 # worker_flow ADMIN_N MAC [WORKER_N]: boot a worker, pre-config it through the API, wait for active and Ready.
 worker_flow() {

@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # J1 acceptance: admin1 installed, admin2 running without an install. admin2 plays the joining node with curl.
 set -u
-cd /Users/jonathanroster/Projects/K8S_Appliance
+. "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; U=https://192.168.105.250:8443; C=/tmp/j1cookie
 a1() { $T ssh "$@" 2>/dev/null; }
 a2() { ADMIN=2 $T ssh "$@" 2>/dev/null; }
 psql1() { a1 "sudo -u postgres psql -d kea -tAc \"$1\""; }
 api() { curl -sk -b $C -c $C -H 'Content-Type: application/json' "$@"; }
 # The first failed check ends the script with exit 1, so no later step waits on a broken state.
-check() { if [ "$2" = "$3" ]; then echo "PASS $1 ($2)"; else echo "FAIL $1: got '$2', want '$3'"; exit 1; fi; }
 
 RUNS0=$(a1 "sudo journalctl -u k8s-admin-join --no-pager | grep -c 'running site.yml'")
-api -o /dev/null -d '{"username":"admin","password":"testpass123"}' $U/api/login
+api -o /dev/null -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" $U/api/login
 J=$(api -X POST $U/api/admin-nodes/join); echo "$J" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("issued", d["join_id"], d["address"]); print(d["command"][:120], "...")'
 TOK=$(echo "$J" | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"].split("--token ")[1])')
 PUB=$(echo "$J" | python3 -c 'import json,sys,re; print(re.search(r"--pubkey .(ssh-ed25519 \S+ \S+).", json.load(sys.stdin)["command"]).group(1))')

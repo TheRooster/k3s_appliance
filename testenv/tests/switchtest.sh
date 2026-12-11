@@ -2,10 +2,8 @@
 # J4: Patroni switchover to TARGET (default admin2) moves the internal VIP there within 10 s,
 # and the services that write through the VIP keep working. Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
+. "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; TARGET=${TARGET:-admin2}; N=${TARGET#admin}
-vm() { ADMIN=$1 $T ssh "${@:2}" 2>/dev/null; }
-check() { if [ "$2" = "$3" ]; then echo "PASS $1 ($2)"; else echo "FAIL $1: got '$2', want '$3'"; exit 1; fi; }
 leader=$(vm 1 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print([m["Member"] for m in json.load(sys.stdin) if m["Role"]=="Leader"][0])')
 echo "leader before: $leader"
 [ "$leader" != "$TARGET" ] || { echo "FAIL $TARGET leads already"; exit 1; }
@@ -24,7 +22,7 @@ for n in 1 2 3; do
 done
 sleep 15
 check "write through the VIP" "$(vm 1 'sudo bash -c ". /etc/k8s-appliance/backend.env; psql -w \"\$ADMIN_DSN\" -tAc \"select pg_is_in_recovery()\""')" f
-check "admin UI login on the external VIP" "$(curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"username":"admin","password":"testpass123"}' https://192.168.105.250:8443/api/login)" 200
+check "admin UI login on the external VIP" "$(curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" https://192.168.105.250:8443/api/login)" 200
 check "kea running on admin1" "$(vm 1 'systemctl is-active kea-dhcp4-server')" active
 check "reconcilers ok after the switchover" "$(vm 1 'sudo bash -c ". /etc/k8s-appliance/backend.env; psql -w \"\$ADMIN_DSN\" -tAc \"select count(*) from config_apply_status where status <> '"'"'ok'"'"'\""')" 0
 echo DONE

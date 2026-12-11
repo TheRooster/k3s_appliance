@@ -2,17 +2,10 @@
 # D1b: CA key on every admin node. Clean rebuild with admin1 to admin3, then admin1 powered off
 # and admin4 joined from admin2 (which holds the external VIP). Stops at the first failure.
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-T=testenv/testenv.sh; S=testenv/.state; D=$S/scripts; U=https://192.168.105.250:8443; C=/tmp/d1bcookie
-vm() { ADMIN=$1 $T ssh "${@:2}" 2>/dev/null; }
-check() { if [ "$2" = "$3" ]; then echo "PASS $1 ($2)"; else echo "FAIL $1: got '$2', want '$3'"; exit 1; fi; }
-wait_until() { local n=$1 d=$2; shift 2; local end=$((SECONDS + n))
-  until eval "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || { echo "FAIL timeout: $d"; exit 1; }; sleep 10; done
-  echo "PASS $d ($((n - end + SECONDS)) s)"; }
+. "$(dirname "$0")/lib.sh"
+T=testenv/testenv.sh; S=testenv/.state; U=https://192.168.105.250:8443; C=/tmp/d1bcookie
 # su_sql N QUERY: Postgres superuser through the internal VIP, from admin N.
 su_sql() { printf '%s\n' "$2" | vm "$1" "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d kea'"; }
-api() { curl -sk --max-time 20 -b $C -c $C -H 'Content-Type: application/json' "$@"; }
-rerun() { vm "$1" 'cd ~/repo && sudo bash installer/install.sh --non-interactive 2>&1 | grep -o "changed=[0-9]*  *unreachable=0  *failed=0"' | awk '{print $1}'; }
 cakey() { vm "$1" 'sudo sha256sum /etc/etcd/pki/ca.key' | awk '{print $1}'; }
 E='sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/server.crt --key /etc/etcd/pki/server.key'
 
@@ -37,12 +30,12 @@ wait_until 120 "admin1 stopped" "! kill -0 \$(cat $S/admin.pid)"
 rm -f $S/admin.pid
 fi
 # deploy N: copy the repo to admin N and run install.sh there.
-deploy() { COPYFILE_DISABLE=1 tar --exclude testenv --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . \
+deploy() { COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . \
   | vm "$1" 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'; rerun "$1"; }
 # join4: issue a join on the external VIP, run the wrapper on admin4, confirm, print the final state.
 join4() {
   su_sql 2 "update admin_join_tokens set expires_at = now() - interval '1 minute' where state <> 'done'" >/dev/null
-  check "login on the external VIP" "$(api -o /dev/null -w '%{http_code}' -d '{"username":"admin","password":"testpass123"}' $U/api/login)" 200 >&2
+  check "login on the external VIP" "$(api -o /dev/null -w '%{http_code}' -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" $U/api/login)" 200 >&2
   CMD=$(api -X POST $U/api/admin-nodes/join | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"])')
   check "command names admin2 as peer" "$(echo "$CMD" | grep -o -- "--peer [0-9.]*")" "--peer 10.10.0.3" >&2
   ID=$(su_sql 2 "select max(join_id) from admin_join_tokens")
@@ -67,7 +60,7 @@ wait_until 120 "internal VIP answers" "vm 2 'ping -c1 -W1 10.10.0.1'"
 for n in 2 3; do d=$(deploy $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
 check "admin2 re-run with admin1 down" "$(rerun 2)" changed=0
 ADMIN=4 ADMIN_MEM=3072 $T up | tail -1
-COPYFILE_DISABLE=1 tar --exclude testenv --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . | vm 4 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'
+COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . | vm 4 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'
 check "join with admin1 down refused" "$(join4)" failed
 check "refusal names the down member" "$(su_sql 2 "select message like '%member is down: https://10.10.0.2:2379%Nothing was changed%' from admin_join_tokens where join_id = (select max(join_id) from admin_join_tokens)")" t
 check "no learner added" "$(members | grep -c 10.10.0.5)" 0
@@ -83,7 +76,7 @@ echo "=== admin4 wiped, keepalived stopped on admin1, join from admin2"
 echo quit | nc -U -w 2 $S/admin4.mon >/dev/null 2>&1; sleep 3
 rm -f $S/admin4.pid $S/admin4.qcow2 $S/admin4-vars.fd
 ADMIN=4 ADMIN_MEM=3072 $T up | tail -1
-COPYFILE_DISABLE=1 tar --exclude testenv --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . | vm 4 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'
+COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . | vm 4 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'
 vm 1 'sudo systemctl stop keepalived'
 wait_until 120 "external VIP on admin2" "vm 2 'ip -o -4 addr show | grep -q \" 192.168.105.250/\"'"
 wait_until 120 "internal VIP answers" "vm 2 'ping -c1 -W1 10.10.0.1'"

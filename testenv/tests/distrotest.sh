@@ -5,9 +5,7 @@
 # failure. EL9 sudo leaves /usr/local/bin out of PATH, so commands run with a fixed PATH.
 # Rocky: A=3 B=4 OTHER="debian 12". Ubuntu: A=1 B=2 IMAGE=ubuntu OTHER="rocky 9".
 set -u -o pipefail
-cd /Users/jonathanroster/Projects/K8S_Appliance
-D=testenv/.state/scripts
-eval "$(sed -n '/^T=/,/^if \[ -z "\${STAGE:-}" \]; then$/p' $D/d3test.sh | sed '$d')"
+. "$(dirname "$0")/lib.sh"
 A=${A:-3}; B=${B:-4}; IMAGE=${IMAGE:-rocky}; OTHER=${OTHER:-debian 12}
 P='sudo env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 E="$P ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/server.crt --key /etc/etcd/pki/server.key"
