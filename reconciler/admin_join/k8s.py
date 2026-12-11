@@ -1,0 +1,45 @@
+"""k3s kubectl calls and the poweroff job."""
+import json
+import os
+import shutil
+import subprocess
+
+from .errors import OpFailed
+
+# Worker deprovision (deprovision plan D1).
+NODE_LABEL = "appliance/node-id"
+POWEROFF_IMAGE = os.environ.get("POWEROFF_IMAGE", "docker.io/library/busybox:stable")
+DRAIN_TIMEOUT = int(os.environ.get("DRAIN_TIMEOUT", "300"))
+POWEROFF_WAIT = int(os.environ.get("POWEROFF_WAIT", "300"))
+
+
+def kubectl(*args, stdin=None, check=True, timeout=60):
+    """Run k3s kubectl as root with the k3s admin kubeconfig. Returns stdout."""
+    k3s = shutil.which("k3s") or "/usr/local/bin/k3s"
+    proc = subprocess.run([k3s, "kubectl"] + list(args), input=stdin, capture_output=True, text=True,
+                          timeout=timeout)
+    if check and proc.returncode != 0:
+        raise OpFailed("kubectl %s failed: %s" % (" ".join(args[:3]), (proc.stderr or proc.stdout).strip()[-800:]))
+    return proc.stdout
+
+
+def k8s_nodes(node_id):
+    """Return {name: ready} for the k3s nodes that carry this worker's node-id label."""
+    items = json.loads(kubectl("get", "nodes", "-l", "%s=%s" % (NODE_LABEL, node_id), "-o", "json"))["items"]
+    return {i["metadata"]["name"]: any(c["type"] == "Ready" and c["status"] == "True"
+                                       for c in i["status"].get("conditions", [])) for i in items}
+
+
+def poweroff_job(name, node):
+    """A Job pinned to the node (nodeName skips the scheduler, so the cordon does not stop it) that
+    powers the host off from the host's own namespaces."""
+    return {
+        "apiVersion": "batch/v1", "kind": "Job",
+        "metadata": {"name": name, "namespace": "kube-system", "labels": {"app": "appliance-poweroff"}},
+        "spec": {"backoffLimit": 0, "ttlSecondsAfterFinished": 600, "template": {"spec": {
+            "nodeName": node, "hostPID": True, "restartPolicy": "Never",
+            "tolerations": [{"operator": "Exists"}],
+            "containers": [{"name": "poweroff", "image": POWEROFF_IMAGE,
+                            "command": ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "poweroff"],
+                            "securityContext": {"privileged": True}}]}}},
+    }

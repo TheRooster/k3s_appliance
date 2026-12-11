@@ -1,0 +1,254 @@
+"""Runs one join or node operation."""
+import ipaddress
+import json
+import logging
+import shutil
+import socket
+import subprocess
+import time
+
+from appliance_common import tokens
+
+from .ansible import PLAY_INPUTS, build_inventory, joiner_priority, run_playbook
+from .db import admin_nodes
+from .errors import OpFailed
+from .etcd import etcd_unhealthy, etcdctl
+from .k8s import DRAIN_TIMEOUT, POWEROFF_WAIT, k8s_nodes, kubectl, poweroff_job
+from .queue import _update, other_work_running, set_op, set_row
+
+log = logging.getLogger("admin-join")
+
+
+def remove_worker(conn, me, op_id, node_id, force):
+    """Drain, power off, then delete the k3s node, lease, tokens and rows. Every step may repeat."""
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT status FROM worker_nodes WHERE node_id::text = %s", (node_id,))
+        row = cur.fetchone()
+        cur.execute("SELECT mac::text FROM worker_node_mac_history WHERE node_id::text = %s "
+                    "UNION SELECT current_mac::text FROM worker_nodes WHERE node_id::text = %s", (node_id, node_id))
+        macs = [r[0] for r in cur.fetchall()]
+    done = []
+    for name, ready in k8s_nodes(node_id).items():
+        set_op(conn, op_id, progress="draining %s" % name)
+        kubectl("cordon", name)
+        drain = subprocess.run([shutil.which("k3s") or "/usr/local/bin/k3s", "kubectl", "drain", name,
+                                "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=%ds" % DRAIN_TIMEOUT],
+                               capture_output=True, text=True, timeout=DRAIN_TIMEOUT + 60)
+        if drain.returncode != 0:
+            # The worker stays in service: a drain that cannot finish leaves nothing changed.
+            kubectl("uncordon", name, check=False)
+            raise OpFailed("drain of %s did not finish, the node stays in service: %s"
+                           % (name, (drain.stderr or drain.stdout).strip()[-800:]))
+        job = "appliance-poweroff-%s" % node_id[:8]
+        if ready:
+            set_op(conn, op_id, progress="powering off %s" % name)
+            kubectl("delete", "job", "-n", "kube-system", job, "--ignore-not-found")
+            kubectl("apply", "-f", "-", stdin=json.dumps(poweroff_job(job, name)))
+            end = time.monotonic() + POWEROFF_WAIT
+            while k8s_nodes(node_id).get(name):
+                if time.monotonic() > end:
+                    raise OpFailed("%s still reports Ready %d s after the poweroff job started, see job %s "
+                                   "in kube-system" % (name, POWEROFF_WAIT, job))
+                time.sleep(5)
+        set_op(conn, op_id, progress="deleting k3s node %s" % name)
+        kubectl("delete", "job", "-n", "kube-system", job, "--ignore-not-found")
+        kubectl("delete", "node", name, "--ignore-not-found")
+        kubectl("delete", "secret", "-n", "kube-system", "%s.node-password.k3s" % name, "--ignore-not-found")
+        done.append(name)
+    tokens.revoke_for_node(conn, node_id)
+    with conn, conn.cursor() as cur:
+        for mac in macs:
+            cur.execute("DELETE FROM lease4 WHERE hwaddr = decode(replace(%s, ':', ''), 'hex')", (mac,))
+        cur.execute("DELETE FROM worker_node_mac_history WHERE node_id::text = %s", (node_id,))
+        cur.execute("DELETE FROM worker_nodes WHERE node_id::text = %s", (node_id,))
+    what = "worker %s removed" % node_id
+    if row is None:
+        what += " (its row was already gone)"
+    return what + ("" if not done else ", k3s node %s powered off and deleted" % ", ".join(done))
+
+
+def answers_ssh(ip, timeout=5):
+    try:
+        socket.create_connection((ip, 22), timeout=timeout).close()
+        return True
+    except OSError:
+        return False
+
+
+def remove_admin(conn, me, op_id, target, force):
+    """Remove an admin node (deprovision plan D2): node-side steps 1 to 6 with remove_admin.yml,
+    then the database rows (step 7), then site.yml on the remaining nodes (step 8)."""
+    nodes = admin_nodes(conn)
+    row = next((n for n in nodes if n[0] == target), None)
+    if row is None:
+        raise OpFailed("%s is not an admin node" % target)
+    if target == me:
+        raise OpFailed("a node cannot run its own removal. Request it from another admin node.")
+    if len(nodes) == 1:
+        raise OpFailed("%s is the last admin node" % target)
+    busy = other_work_running(conn, op_id=op_id)
+    if busy:
+        raise OpFailed("another membership change is running (%s). Request the removal again when it ends."
+                       % ", ".join(busy))
+    if force:
+        return force_remove_admin(conn, me, op_id, nodes, row)
+    if not answers_ssh(row[1]):
+        raise OpFailed("%s does not answer on %s port 22. If it is dead, remove it with force." % (target, row[1]))
+    down = etcd_unhealthy(next(n[1] for n in nodes if n[0] == me))
+    if down:
+        raise OpFailed("etcd refuses a membership change while a member is down: %s. Start that node, or "
+                       "remove a dead node with force first. Nothing was changed." % ", ".join(down))
+    return live_remove(conn, me, op_id, nodes, row)
+
+
+def live_remove(conn, me, op_id, nodes, row):
+    """Steps 1 to 6 on the target with remove_admin.yml, then steps 7 and 8. row is
+    (node_id, internal_ip, internal_iface, vrrp_priority, ssh_host_key)."""
+    target = row[0]
+    with open(PLAY_INPUTS) as f:
+        cidr = json.load(f)["internal_cidr"]
+    vip = str(ipaddress.ip_network(cidr, strict=False).network_address + 1)
+    me_row = next(n for n in nodes if n[0] == me)
+    inventory, pins = build_inventory(me, [me_row, row])
+    progress = lambda text: set_op(conn, op_id, progress=text)  # noqa: E731
+    rc, log_path, report = run_playbook("remove_admin.yml", inventory, pins, "remove-%d" % op_id, progress,
+                                        {"remove_target": target, "internal_vip": vip})
+    if rc != 0:
+        raise OpFailed("remove_admin.yml failed (exit %d), log %s on %s:\n%s" % (rc, log_path, me, report))
+    return forget_admin(conn, me, op_id, nodes, target)
+
+
+def forget_admin(conn, me, op_id, nodes, target):
+    """Steps 7 and 8: delete the target's rows, then run site.yml on the remaining nodes, which
+    rewrites their member lists."""
+    with conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM config_apply_status WHERE node_id = %s", (target,))
+        cur.execute("DELETE FROM config_rendered WHERE scope = %s", (target,))
+        cur.execute("DELETE FROM config_data WHERE scope = %s", (target,))
+        cur.execute("DELETE FROM admin_nodes WHERE node_id = %s", (target,))
+    remaining = [n for n in nodes if n[0] != target]
+    inventory, pins = build_inventory(me, remaining)
+    log.info("op %d: %s removed, running site.yml on %d nodes", op_id, target, len(remaining))
+    rc, log_path, report = run_playbook("site.yml", inventory, pins, "remove-%d" % op_id,
+                                        lambda text: set_op(conn, op_id, progress=text))
+    if rc != 0:
+        raise OpFailed("%s is removed, but site.yml on the remaining nodes failed (exit %d), log %s on %s. "
+                       "Run install.sh on each remaining node:\n%s" % (target, rc, log_path, me, report))
+    return "%s removed. Remaining admin nodes: %s" % (target, ", ".join(n[0] for n in remaining))
+
+
+def force_remove_admin(conn, me, op_id, nodes, row):
+    """Forced removal of a dead admin node (deprovision plan D3). Nothing runs on the target: the
+    operator confirmed it is powered off. It leaves etcd and k3s, then steps 7 and 8 run. Patroni
+    drops the dead member once its key expires. The node must be wiped before it is used again."""
+    target, ip = row[0], row[1]
+    if answers_ssh(ip):
+        raise OpFailed("%s answers on %s port 22, so it is not dead. Remove it without force." % (target, ip))
+    my_ip = next(n[1] for n in nodes if n[0] == me)
+    members = json.loads(etcdctl(my_ip, "member", "list", "-w", "json"))["members"]
+    peer = "https://%s:2380" % ip
+    member = next((m for m in members if peer in m.get("peerURLs", [])), None)
+    down = etcd_unhealthy(my_ip)
+    voting = [m for m in members if not m.get("isLearner")]
+    healthy = [m for m in voting if not any(u in down for u in m.get("clientURLs", []))]
+    # A membership change needs a majority of the current voting members, so the dead one cannot vote.
+    if member is not None and len(healthy) <= len(voting) // 2:
+        raise OpFailed("only %d of %d etcd members are healthy, no majority to remove %s. Nothing was changed."
+                       % (len(healthy), len(voting), target))
+    others_down = [u for u in down if "https://%s:2379" % ip != u]
+    if member is not None:
+        set_op(conn, op_id, progress="removing %s from etcd" % target)
+        etcdctl(my_ip, "member", "remove", "%x" % member["ID"])
+    set_op(conn, op_id, progress="deleting k3s node %s" % target)
+    kubectl("delete", "node", target, "--ignore-not-found")
+    kubectl("delete", "secret", "-n", "kube-system", "%s.node-password.k3s" % target, "--ignore-not-found")
+    message = forget_admin(conn, me, op_id, nodes, target)
+    note = "" if not others_down else " Other etcd members are down too: %s." % ", ".join(others_down)
+    return message + ". Wipe %s before it is used again.%s" % (target, note)
+
+
+def cleanup_join(conn, me, op_id, target, force):
+    """Clean up the node of a failed join (deprovision plan D4). A join that failed after the etcd
+    promotion leaves the node in etcd, Patroni and k3s, with no admin_nodes row. The join row holds
+    its address and host key, so the removal paths work on it: remove_admin.yml when it answers,
+    the forced path when the operator confirmed it is powered off."""
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT hostname, host(address), internal_iface, ssh_host_key, state FROM admin_join_tokens "
+                    "WHERE join_id = %s", (int(target),))
+        join = cur.fetchone()
+    if join is None or join[0] is None:
+        raise OpFailed("join %s has no request from a node, so there is nothing to clean up" % target)
+    hostname, address, iface, host_key, state = join
+    if state != "failed":
+        raise OpFailed("join %s is %s. Only a failed join is cleaned up." % (target, state))
+    nodes = admin_nodes(conn)
+    if hostname in [n[0] for n in nodes]:
+        raise OpFailed("%s is an admin node. Remove it instead." % hostname)
+    if hostname == me:
+        raise OpFailed("a node cannot run its own cleanup")
+    busy = other_work_running(conn, op_id=op_id)
+    if busy:
+        raise OpFailed("another membership change is running (%s). Request the cleanup again when it ends."
+                       % ", ".join(busy))
+    row = (hostname, address, iface, 0, host_key)
+    if force:
+        message = force_remove_admin(conn, me, op_id, nodes, row)
+    elif not answers_ssh(address):
+        raise OpFailed("%s does not answer on %s port 22. If it is gone, clean up with force." % (hostname, address))
+    else:
+        message = live_remove(conn, me, op_id, nodes, row)
+    return "join %s: %s" % (target, message.replace("%s removed" % hostname, "half-joined %s removed" % hostname))
+
+
+# kind -> function(conn, me, op_id, target, force) that returns the done message or raises OpFailed.
+OP_HANDLERS = {"remove_worker": remove_worker, "remove_admin": remove_admin, "cleanup_join": cleanup_join}
+
+
+def run_op(conn, me, row):
+    op_id, kind, target, force = row
+    handler = OP_HANDLERS.get(kind)
+    if handler is None:
+        raise OpFailed("operation %s is not implemented" % kind)
+    log.info("op %d: %s %s%s", op_id, kind, target, " (force)" if force else "")
+    message = handler(conn, me, op_id, target, force)
+    set_op(conn, op_id, me, state="done", progress="finished", message=message)
+    log.info("op %d: done", op_id)
+
+
+def run_join(conn, me, row):
+    join_id, hostname, address, iface, host_key = row
+    nodes = admin_nodes(conn)
+    down = etcd_unhealthy(next(n[1] for n in nodes if n[0] == me))
+    if down:
+        set_row(conn, join_id, me, state="failed", progress="finished",
+                message="etcd refuses a new member while a member is down: %s. Start that admin node, or "
+                        "remove it if it is dead, then run the join command again. Nothing was changed."
+                        % ", ".join(down))
+        log.warning("join %d: refused, etcd members down: %s", join_id, down)
+        return
+    busy = other_work_running(conn, join_id=join_id)
+    if busy:
+        set_row(conn, join_id, me, state="failed", progress="finished",
+                message="another membership change is running (%s). Run the join command again when it ends."
+                        % ", ".join(busy))
+        return
+    prio = joiner_priority(nodes)
+    inventory, pins = build_inventory(me, nodes, (hostname, address, iface, host_key), prio)
+    log.info("join %d: %s at %s, running site.yml on %d nodes", join_id, hostname, address, len(nodes) + 1)
+    rc, log_path, report = run_playbook("site.yml", inventory, pins, "join-%d" % join_id,
+                                        lambda text: set_row(conn, join_id, progress=text))
+    if rc == 0:
+        # One transaction: the member row exists only if this node still held the join.
+        with conn, conn.cursor() as cur:
+            done = {"state": "done", "progress": "finished", "message": "%s joined" % hostname}
+            if not _update(cur, "admin_join_tokens", "join_id", join_id, done, me):
+                log.error("join %d: another node took over, %s is not recorded", join_id, hostname)
+                return
+            cur.execute("INSERT INTO admin_nodes (node_id, hostname, internal_ip, internal_iface, vrrp_priority, "
+                        "ssh_host_key) VALUES (%s, %s, %s, %s, %s, %s)",
+                        (hostname, hostname, address, iface, prio, host_key))
+        log.info("join %d: done", join_id)
+    else:
+        set_row(conn, join_id, me, state="failed", progress="finished",
+                message="site.yml failed (exit %d), log %s on %s:\n%s" % (rc, log_path, me, report))
+        log.warning("join %d: failed, exit %d, log %s", join_id, rc, log_path)
