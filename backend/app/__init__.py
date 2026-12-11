@@ -1,9 +1,10 @@
 """Flask admin backend. Needs ADMIN_DSN (Postgres on the shared internal address) and SECRET_KEY."""
+import hmac
 import os
 from datetime import timedelta
 
 import psycopg2
-from flask import Flask, jsonify, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory
 
 from . import admin_join, auth, bootstrap, db, inventory, ipxe, nodes
 
@@ -26,9 +27,19 @@ def create_app():
         K3S_VERSION=os.environ.get("K3S_VERSION", ""),
         BOOTSTRAP_LIB_DIR=os.environ.get("BOOTSTRAP_LIB_DIR", "/opt/k8s-appliance/bootstrap"),
         NODE_ID_FILE=os.environ.get("NODE_ID_FILE", "/etc/k8s-appliance/node-id"),
+        PROXY_SECRET=os.environ["PROXY_SECRET"],
         APPLIANCE_SSH_PUBKEY=os.environ.get("APPLIANCE_SSH_PUBKEY", "/etc/k8s-appliance/appliance_ssh_key.pub"),
     )
     app.teardown_appcontext(db.close_db)
+
+    # Any local process reaches the listen port. Only nginx can read the secret, so only its
+    # X-Appliance-Listener, X-Real-IP and X-Node-Id headers are believed.
+    @app.before_request
+    def from_nginx():
+        sent = request.headers.get("X-Appliance-Proxy", "")
+        if not hmac.compare_digest(sent.encode(), app.config["PROXY_SECRET"].encode()):
+            return jsonify(error="not found"), 404
+        return None
     app.register_blueprint(auth.bp)
     app.register_blueprint(inventory.bp)
     app.register_blueprint(nodes.bp)

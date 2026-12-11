@@ -46,6 +46,7 @@ class App:
     binary = ""
     version_flags = ("-v",)
     config_path = ""
+    mode = 0o644
 
     def version(self):
         return _version_of(self.binary, *self.version_flags)
@@ -89,6 +90,7 @@ class App:
 class Nginx(App):
     name, binary, version_flags = "nginx", "nginx", ("-v",)
     config_path = MANAGED_DIR + "/nginx-bootstrap-tokens.map"
+    mode = 0o600                    # live bootstrap tokens
 
     def validate(self, path):
         # The rendered file is only the bootstrap-token map body (design doc 8.9).

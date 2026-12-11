@@ -35,13 +35,13 @@
       {{ pg_data_dir | default('', true) or
          (getent_passwd.postgres[4] ~ '/' ~ patroni_pg.stdout_lines[1] ~ '/patroni') }}
 
-- name: Generate the Postgres superuser and replication passwords once
+- name: Generate the Postgres superuser, replication and REST API passwords once
   ansible.builtin.include_role:
     name: common
     tasks_from: secret
   vars:
     secret_name: "{{ item }}"
-  loop: [patroni_superuser_password, patroni_replication_password]
+  loop: [patroni_superuser_password, patroni_replication_password, patroni_restapi_password]
 
 # The package default cluster must go before Patroni starts, or both want port 5432.
 - name: Drop the package default cluster before the first Patroni start

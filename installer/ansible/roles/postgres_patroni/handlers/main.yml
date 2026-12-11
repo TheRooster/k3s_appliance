@@ -5,3 +5,11 @@
   ansible.builtin.systemd:
     name: patroni
     state: reloaded
+
+# New code or a new unit runs only after a restart. One node at a time.
+- name: Restart patroni process
+  ansible.builtin.systemd:
+    name: patroni
+    state: restarted
+    daemon_reload: true
+  throttle: 1

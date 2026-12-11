@@ -18,6 +18,7 @@ server {
         proxy_pass http://{{ nginx_backend_addr }};
         proxy_set_header X-Node-Id $bootstrap_node;
         proxy_set_header X-Appliance-Listener internal;
+        proxy_set_header X-Appliance-Proxy {{ secret_backend_proxy_secret }};
         proxy_set_header Host $host;
         # The backend checks this address against the Kea lease of the node's MAC.
         proxy_set_header X-Real-IP $remote_addr;
@@ -28,6 +29,7 @@ server {
         limit_except GET { deny all; }
         proxy_pass http://{{ nginx_backend_addr }};
         proxy_set_header X-Appliance-Listener internal;
+        proxy_set_header X-Appliance-Proxy {{ secret_backend_proxy_secret }};
         proxy_set_header Host $host;
         # The backend issues a bootstrap token only to the address Kea leased to the MAC.
         proxy_set_header X-Real-IP $remote_addr;
@@ -40,6 +42,7 @@ server {
         client_max_body_size 64k;
         proxy_pass http://{{ nginx_backend_addr }};
         proxy_set_header X-Appliance-Listener internal;
+        proxy_set_header X-Appliance-Proxy {{ secret_backend_proxy_secret }};
         # The backend checks this address against the Kea lease of the posted MAC.
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header Host $host;
@@ -52,6 +55,7 @@ server {
         client_max_body_size 16k;
         proxy_pass http://{{ nginx_backend_addr }};
         proxy_set_header X-Appliance-Listener internal;
+        proxy_set_header X-Appliance-Proxy {{ secret_backend_proxy_secret }};
         proxy_set_header Host $host;
     }
 

@@ -45,15 +45,29 @@
   ansible.builtin.copy:
     dest: "{{ nginx_tokens_map }}"
     content: "# token node_id;\n"
-    mode: "0644"
+    mode: "0600"
     force: false
+
+- name: Keep the token allowlist private
+  ansible.builtin.file:
+    path: "{{ nginx_tokens_map }}"
+    mode: "0600"
+
+# nginx sends it to the backend, which refuses every request without it.
+- name: Generate the backend proxy secret once
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: secret
+  vars:
+    secret_name: backend_proxy_secret
 
 - name: Write the internal nginx site
   ansible.builtin.template:
     src: k8s-appliance-internal.conf.j2
     dest: "{{ nginx_internal_conf }}"
-    mode: "0644"
+    mode: "0600"
   notify: Restart nginx
+  no_log: true
 
 - name: Retry nginx when it exits (boot race with the static address)
   ansible.builtin.include_role:

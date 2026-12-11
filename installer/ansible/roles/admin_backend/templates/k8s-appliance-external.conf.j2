@@ -21,6 +21,7 @@ server {
         limit_req_status 429;
         proxy_pass http://{{ backend_addr }};
         proxy_set_header X-Appliance-Listener external;
+        proxy_set_header X-Appliance-Proxy {{ secret_backend_proxy_secret }};
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
@@ -29,6 +30,7 @@ server {
     location / {
         proxy_pass http://{{ backend_addr }};
         proxy_set_header X-Appliance-Listener external;
+        proxy_set_header X-Appliance-Proxy {{ secret_backend_proxy_secret }};
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;

@@ -106,7 +106,7 @@ def settings_from(cfg):
 @bp.get("/bootstrap/<token>")
 def fetch(token):
     """Serve the script to the node that holds token. nginx already rejected unlisted tokens.
-    The token works once: it is removed after the script is built, before it is returned."""
+    The token works once: only the request that removes it gets the script."""
     if request.headers.get("X-Appliance-Listener") != "internal":
         return jsonify(error="not found"), 404
     db = get_db()
@@ -126,5 +126,6 @@ def fetch(token):
                                "http://%s/inventory/complete" % current_app.config["INTERNAL_IP"])
     except Unavailable as exc:
         return jsonify(error=str(exc)), 409
-    tokens.revoke(db, token)
+    if not tokens.consume(db, token):
+        return jsonify(error="not found"), 404      # another fetch of this token got there first
     return Response(script, mimetype="text/x-python", headers={"Cache-Control": "no-store"})

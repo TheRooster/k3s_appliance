@@ -24,7 +24,7 @@ CHANNEL = "admin_join"
 HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 IFACE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 HOST_KEY = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]+={0,2}$")
-# Lock id for address reservation, so two operators never get the same address.
+# Lock id for address reservation and for admin removals, so two requests never act on the same count.
 RESERVE_LOCK = 0x4a4f494e
 
 ui = Blueprint("admin_nodes", __name__, url_prefix="/api/admin-nodes")
@@ -142,6 +142,12 @@ def remove_admin_node(node):
         return jsonify(error="%s is the last admin node" % node), 409
     try:
         with db, db.cursor() as cur:
+            # Counted under a lock, so two requests cannot together remove every admin node.
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (RESERVE_LOCK,))
+            cur.execute("SELECT (SELECT count(*) FROM admin_nodes) - (SELECT count(*) FROM node_ops "
+                        "WHERE kind = 'remove_admin' AND state IN ('requested', 'running') AND target <> %s)", (node,))
+            if cur.fetchone()[0] <= 1:
+                return jsonify(error="other removals are queued, %s would be the last admin node" % node), 409
             # Any other admin node's join service may take it. A node never runs its own removal.
             cur.execute("INSERT INTO node_ops (kind, target, force, created_by) "
                         "VALUES ('remove_admin', %s, %s, %s) RETURNING op_id",

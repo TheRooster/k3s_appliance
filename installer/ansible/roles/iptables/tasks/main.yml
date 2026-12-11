@@ -7,6 +7,7 @@
 #            configures the other admin nodes over SSH). VRRP adverts pass on both sides.
 # Interface names can differ between admin nodes, so the data is per node (join path plan J5).
 #   FORWARD  internal to external, plus replies.
+#   IPv6     the external interface drops all but ICMPv6, DHCPv6 replies and sshd.
 - name: Install iptables
   ansible.builtin.package:
     name: "{{ packages.iptables }}"
@@ -89,4 +90,40 @@
   ansible.builtin.systemd:
     name: "{{ iptables_unit }}"
     enabled: true
+    daemon_reload: true
+
+# IPv6 is off on the internal interface. The external one can still have an address, and sshd,
+# the k3s API and the kubelet listen on it. A fixed rule set, outside the reconciler.
+- name: Write the ip6tables rules
+  ansible.builtin.template:
+    src: ip6tables.rules.j2
+    dest: "{{ appliance_etc_dir }}/ip6tables.rules"
+    mode: "0644"
+  register: iptables_v6_rules
+
+- name: Install the unit that loads the ip6tables rules
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/k8s-appliance-ip6tables.service
+    content: |
+      [Unit]
+      Description=K8S Appliance ip6tables rules
+      Before=network-pre.target
+      Wants=network-pre.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/sh -c 'ip6tables-restore --noflush < {{ appliance_etc_dir }}/ip6tables.rules'
+      ExecStart=/bin/sh -c 'ip6tables -C INPUT -i {{ external_iface }} -j APPL6-INPUT 2>/dev/null || ip6tables -I INPUT -i {{ external_iface }} -j APPL6-INPUT'
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+  register: iptables_v6_unit
+
+- name: Load the ip6tables rules
+  ansible.builtin.systemd:
+    name: k8s-appliance-ip6tables
+    enabled: true
+    state: "{{ 'restarted' if iptables_v6_rules is changed or iptables_v6_unit is changed else 'started' }}"
     daemon_reload: true

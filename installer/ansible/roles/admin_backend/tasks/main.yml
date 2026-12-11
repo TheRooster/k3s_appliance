@@ -60,7 +60,7 @@
 - name: Write the session key environment
   ansible.builtin.copy:
     dest: "{{ appliance_etc_dir }}/backend-secret.env"
-    content: "SECRET_KEY={{ secret_backend_session_key }}\n"
+    content: "SECRET_KEY={{ secret_backend_session_key }}\nPROXY_SECRET={{ secret_backend_proxy_secret }}\n"
     mode: "0600"
   notify: Restart backend
   no_log: true
@@ -221,5 +221,6 @@
   ansible.builtin.template:
     src: k8s-appliance-external.conf.j2
     dest: /etc/nginx/conf.d/k8s-appliance-external.conf
-    mode: "0644"
+    mode: "0600"
   notify: Restart nginx
+  no_log: true

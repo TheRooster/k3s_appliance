@@ -1,0 +1,12 @@
+# Managed by installer/ansible (role iptables). ip6tables-restore --noflush: only this chain changes.
+# The cluster is IPv4. Over IPv6 the external interface answers ICMPv6, DHCPv6 replies and sshd.
+*filter
+:APPL6-INPUT - [0:0]
+-A APPL6-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A APPL6-INPUT -p ipv6-icmp -j ACCEPT
+-A APPL6-INPUT -d fe80::/10 -p udp --dport 546 -j ACCEPT
+{% for port in iptables_probe_ssh %}
+-A APPL6-INPUT -p tcp --dport {{ port }} -j ACCEPT
+{% endfor %}
+-A APPL6-INPUT -j DROP
+COMMIT

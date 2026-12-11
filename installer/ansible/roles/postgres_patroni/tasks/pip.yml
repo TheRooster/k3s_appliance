@@ -24,7 +24,7 @@
     echo changed
   register: patroni_pip_install
   changed_when: "'changed' in patroni_pip_install.stdout"
-  notify: Restart patroni
+  notify: Restart patroni process
 
 - name: Link the Patroni commands
   ansible.builtin.file:
@@ -55,4 +55,4 @@
       [Install]
       WantedBy=multi-user.target
     mode: "0644"
-  notify: Restart patroni
+  notify: Restart patroni process

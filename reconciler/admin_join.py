@@ -89,19 +89,26 @@ def node_id():
         return f.read().strip()
 
 
-def _update(conn, table, key, key_value, cols):
+def _update(cur, table, key, key_value, cols, holder):
+    """holder: write only while the row is that node's running item. Returns the rows written."""
     sets = ", ".join("%s = %%s" % c for c in cols)
+    sql = "UPDATE %s SET %s, updated_at = now() WHERE %s = %%s" % (table, sets, key)
+    args = list(cols.values()) + [key_value]
+    if holder is not None:
+        sql += " AND state = 'running' AND controller = %s"
+        args.append(holder)
+    cur.execute(sql, args)
+    return cur.rowcount
+
+
+def set_row(conn, join_id, holder=None, **cols):
     with conn, conn.cursor() as cur:
-        cur.execute("UPDATE %s SET %s, updated_at = now() WHERE %s = %%s" % (table, sets, key),
-                    list(cols.values()) + [key_value])
+        return _update(cur, "admin_join_tokens", "join_id", join_id, cols, holder)
 
 
-def set_row(conn, join_id, **cols):
-    _update(conn, "admin_join_tokens", "join_id", join_id, cols)
-
-
-def set_op(conn, op_id, **cols):
-    _update(conn, "node_ops", "op_id", op_id, cols)
+def set_op(conn, op_id, holder=None, **cols):
+    with conn, conn.cursor() as cur:
+        return _update(cur, "node_ops", "op_id", op_id, cols, holder)
 
 
 def fail_interrupted(conn, me):
@@ -494,7 +501,7 @@ def run_op(conn, me, row):
         raise OpFailed("operation %s is not implemented" % kind)
     log.info("op %d: %s %s%s", op_id, kind, target, " (force)" if force else "")
     message = handler(conn, me, op_id, target, force)
-    set_op(conn, op_id, state="done", progress="finished", message=message)
+    set_op(conn, op_id, me, state="done", progress="finished", message=message)
     log.info("op %d: done", op_id)
 
 
@@ -598,7 +605,7 @@ def run_join(conn, me, row):
     nodes = admin_nodes(conn)
     down = etcd_unhealthy(next(n[1] for n in nodes if n[0] == me))
     if down:
-        set_row(conn, join_id, state="failed", progress="finished",
+        set_row(conn, join_id, me, state="failed", progress="finished",
                 message="etcd refuses a new member while a member is down: %s. Start that admin node, or "
                         "remove it if it is dead, then run the join command again. Nothing was changed."
                         % ", ".join(down))
@@ -606,7 +613,7 @@ def run_join(conn, me, row):
         return
     busy = other_work_running(conn, join_id=join_id)
     if busy:
-        set_row(conn, join_id, state="failed", progress="finished",
+        set_row(conn, join_id, me, state="failed", progress="finished",
                 message="another membership change is running (%s). Run the join command again when it ends."
                         % ", ".join(busy))
         return
@@ -616,14 +623,18 @@ def run_join(conn, me, row):
     rc, log_path, report = run_playbook("site.yml", inventory, pins, "join-%d" % join_id,
                                         lambda text: set_row(conn, join_id, progress=text))
     if rc == 0:
+        # One transaction: the member row exists only if this node still held the join.
         with conn, conn.cursor() as cur:
+            done = {"state": "done", "progress": "finished", "message": "%s joined" % hostname}
+            if not _update(cur, "admin_join_tokens", "join_id", join_id, done, me):
+                log.error("join %d: another node took over, %s is not recorded", join_id, hostname)
+                return
             cur.execute("INSERT INTO admin_nodes (node_id, hostname, internal_ip, internal_iface, vrrp_priority, "
                         "ssh_host_key) VALUES (%s, %s, %s, %s, %s, %s)",
                         (hostname, hostname, address, iface, prio, host_key))
-        set_row(conn, join_id, state="done", progress="finished", message="%s joined" % hostname)
         log.info("join %d: done", join_id)
     else:
-        set_row(conn, join_id, state="failed", progress="finished",
+        set_row(conn, join_id, me, state="failed", progress="finished",
                 message="site.yml failed (exit %d), log %s on %s:\n%s" % (rc, log_path, me, report))
         log.warning("join %d: failed, exit %d, log %s", join_id, rc, log_path)
 
@@ -641,7 +652,7 @@ def drain(conn, me):
             try:
                 run_join(conn, me, row)
             except (OSError, ValueError, KeyError) as exc:
-                set_row(conn, item_id, state="failed", progress="finished", message="join service error: %s" % exc)
+                set_row(conn, item_id, me, state="failed", progress="finished", message="join service error: %s" % exc)
                 log.exception("join %d: service error", item_id)
             finally:
                 lease.stop()
@@ -651,16 +662,16 @@ def drain(conn, me):
             try:
                 run_op(conn, me, row)
             except OpFailed as exc:
-                set_op(conn, item_id, state="failed", progress="finished", message=str(exc))
+                set_op(conn, item_id, me, state="failed", progress="finished", message=str(exc))
                 log.warning("op %d: failed: %s", item_id, exc)
             except psycopg2.Error as exc:
                 # An SQL error inside the op fails the op. A lost connection makes set_op raise too,
                 # and the reconnect then marks the op interrupted.
                 conn.rollback()
-                set_op(conn, item_id, state="failed", progress="finished", message="database error: %s" % exc)
+                set_op(conn, item_id, me, state="failed", progress="finished", message="database error: %s" % exc)
                 log.warning("op %d: database error: %s", item_id, exc)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-                set_op(conn, item_id, state="failed", progress="finished", message="join service error: %s" % exc)
+                set_op(conn, item_id, me, state="failed", progress="finished", message="join service error: %s" % exc)
                 log.exception("op %d: service error", item_id)
             finally:
                 lease.stop()

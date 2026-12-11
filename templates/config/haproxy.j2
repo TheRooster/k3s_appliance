@@ -1,5 +1,7 @@
 # Managed by the K8S Appliance reconciler.
 global
+    user haproxy
+    group haproxy
     log /dev/log local0
     maxconn {{ maxconn }}
 

@@ -34,9 +34,18 @@ def issue(conn, node_id, token):
     update_config_data(conn, APP, SCOPE, change)
 
 
-def revoke(conn, token):
-    """Remove one token, and any expired ones. Returns True when the data changed."""
-    return update_config_data(conn, APP, SCOPE, lambda data: _keep(data, lambda t, n: t != token))
+def consume(conn, token):
+    """Remove token. True for the one caller that removed it while it had not expired: the row lock
+    of update_config_data orders parallel fetches."""
+    found = []
+
+    def change(data):
+        live = _keep(data, lambda t, n: True) or data
+        found.append(token in live.get("tokens", {}))
+        return _keep(data, lambda t, n: t != token)
+
+    update_config_data(conn, APP, SCOPE, change)
+    return found == [True]
 
 
 def revoke_for_node(conn, node_id):

@@ -112,7 +112,7 @@ def reconcile(conn, spec, node):
     tmp = os.path.join(directory, ".%s.new" % os.path.basename(spec.config_path))
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
-    os.chmod(tmp, 0o644)
+    os.chmod(tmp, spec.mode)
     ok, out = spec.validate(tmp)
     if not ok:
         os.unlink(tmp)

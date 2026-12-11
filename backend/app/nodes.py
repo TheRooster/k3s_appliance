@@ -150,16 +150,16 @@ def set_pre_config(node):
         return jsonify(node=_row(cur.fetchone()))
 
 
-def reboot_target(hw, cidr, port):
+def reboot_target(address, cidr, port):
     """Return (ip, port) to connect to, or raise Invalid."""
     try:
-        ip = ipaddress.ip_address((hw or {}).get("ip"))
+        ip = ipaddress.ip_address(address)
         net = ipaddress.ip_network(cidr)
     except (ValueError, TypeError):
-        raise Invalid("node has no usable reported IP")
+        raise Invalid("node has no current DHCP lease")
     # The pool starts at .33. The lower addresses belong to the admin nodes and the VIP.
     if ip not in net or int(ip) < int(net.network_address) + 33:
-        raise Invalid("reported IP %s is outside the worker address pool" % ip)
+        raise Invalid("leased IP %s is outside the worker address pool" % ip)
     return str(ip), port
 
 
@@ -168,7 +168,11 @@ def reboot(node):
     node_id = _node_id(node)
     db = get_db()
     with db.cursor() as cur:
-        cur.execute("SELECT status, hw_facts FROM worker_nodes WHERE node_id = %s", (node_id,))
+        # The newest lease of the node's MAC. A worker cannot choose it, unlike the IP it reports.
+        cur.execute("""SELECT w.status, (SELECT l.address FROM lease4 l WHERE l.state = 0 AND l.expire > now()
+                              AND l.hwaddr = decode(replace(w.current_mac::text, ':', ''), 'hex')
+                              ORDER BY l.expire DESC LIMIT 1)
+                       FROM worker_nodes w WHERE w.node_id = %s""", (node_id,))
         row = cur.fetchone() if node_id else None
     if row is None:
         return jsonify(error="unknown node"), 404

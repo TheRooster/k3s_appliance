@@ -5,6 +5,10 @@ name: {{ ansible_hostname }}
 restapi:
   listen: {{ internal_ip }}:8008
   connect_address: {{ internal_ip }}:8008
+  # GET health checks stay open. Every POST, such as a switchover or restart, needs this.
+  authentication:
+    username: patroni
+    password: {{ secret_patroni_restapi_password }}
 
 etcd3:
   hosts: {{ etcd_client_urls | replace('https://', '') }}
@@ -23,18 +27,21 @@ bootstrap:
   initdb:
     - encoding: UTF8
     - data-checksums
-  pg_hba:
-    - local all all peer
-    - host all all 127.0.0.1/32 scram-sha-256
-    - host all all {{ internal_cidr }} scram-sha-256
-    - host replication replicator 127.0.0.1/32 scram-sha-256
-    - host replication replicator {{ internal_cidr }} scram-sha-256
 
 postgresql:
   listen: 127.0.0.1,{{ internal_ip }},{{ internal_vip }}:5432
   connect_address: {{ internal_ip }}:5432
   data_dir: {{ pg_data_dir_final }}
   bin_dir: {{ pg_bin_dir }}
+  # Admin nodes only. A connection from a node to the internal VIP comes from the VIP address.
+  pg_hba:
+    - local all all peer
+    - host all all 127.0.0.1/32 scram-sha-256
+    - host replication replicator 127.0.0.1/32 scram-sha-256
+{% for cidr in [internal_vip ~ '/32'] + admin_block_cidrs.split(',') %}
+    - host all all {{ cidr }} scram-sha-256
+    - host replication replicator {{ cidr }} scram-sha-256
+{% endfor %}
   authentication:
     superuser:
       username: postgres
