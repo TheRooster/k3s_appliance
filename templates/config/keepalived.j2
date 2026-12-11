@@ -1,0 +1,32 @@
+global_defs {
+    router_id {{ router_id }}
+    # keepalived 2.2.7 ends its own config test (-t) when the script user is not root.
+    script_user root
+    enable_script_security
+}
+{% for i in instances if i.track_url is defined %}
+vrrp_script chk_{{ i.name }} {
+    script "{{ curl }} -sf -o /dev/null --max-time 2 {{ i.track_url }}"
+    interval 2
+    fall 2
+    rise 1
+}
+{% endfor %}
+{% for i in instances %}
+vrrp_instance {{ i.name }} {
+    state MASTER
+    interface {{ i.interface }}
+    virtual_router_id {{ i.vrid }}
+    priority {{ i.priority }}
+    advert_int 1
+    virtual_ipaddress {
+        {{ i.vip }}/{{ i.prefix }} dev {{ i.interface }}
+    }
+{% if i.track_url is defined %}
+    # Fault while the script fails: only the node whose check passes holds the address.
+    track_script {
+        chk_{{ i.name }}
+    }
+{% endif %}
+}
+{% endfor %}

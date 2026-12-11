@@ -1,0 +1,30 @@
+---
+# Bootstrap path (design doc 4.1 and 4.2). install.sh runs this play against the local host:
+#   ansible-playbook -c local -i localhost, site.yml -e @inputs.json -e @secret.json
+# The join service k8s-admin-join runs it against every admin node, with internal_ip,
+# internal_iface and mode as host vars (join path plan J1).
+# Role order follows the installer steps, except tftp_ipxe runs before kea (the Kea boot classes
+# need its architecture map) and keepalived runs right after Patroni: every database write goes
+# to the Patroni leader through the internal VIP. A role stays empty until its refactor task ports the step.
+- name: Install the admin node
+  hosts: all
+  gather_facts: true
+  roles:
+    - common
+    - network
+    - etcd
+    - postgres_patroni
+    - keepalived
+    - app_db
+    - tftp_ipxe
+    - kea
+    - nginx_internal
+    - iptables
+    - k3s_server
+    - reconcilers
+    - haproxy
+    - admin_backend
+    - bootstrap_scripts
+    - worker_boot
+    - node_sync
+    - admin_join

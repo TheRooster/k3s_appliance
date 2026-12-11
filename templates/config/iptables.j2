@@ -1,0 +1,49 @@
+# iptables-save format, loaded with --noflush. Only APPL-* chains belong to the appliance. Rendered from config data, one deterministic output per input.
+*nat
+:PREROUTING ACCEPT [0:0]
+:INPUT ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+:APPL-POSTROUTING - [0:0]
+-A APPL-POSTROUTING -s {{ internal_cidr }} -o {{ external_iface }} -j MASQUERADE
+-A POSTROUTING -j APPL-POSTROUTING
+COMMIT
+*filter
+:INPUT DROP [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+:APPL-INPUT - [0:0]
+:APPL-FORWARD - [0:0]
+# Loopback and replies to traffic this node started.
+-A APPL-INPUT -i lo -j ACCEPT
+-A APPL-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A APPL-INPUT -p icmp -j ACCEPT
+# VRRP adverts of the other admin nodes (protocol 112), on both sides: keepalived elects by them.
+-A APPL-INPUT -i {{ internal_iface }} -p 112 -d 224.0.0.18 -j ACCEPT
+-A APPL-INPUT -i {{ external_iface }} -p 112 -d 224.0.0.18 -j ACCEPT
+# Internal side. Every rule names the internal interface, so nothing here opens the external one.
+-A APPL-INPUT -i {{ internal_iface }} -p udp --dport 67 -j ACCEPT
+{% for port in internal_client_udp_ports -%}
+-A APPL-INPUT -i {{ internal_iface }} -d {{ internal_cidr }} -p udp --dport {{ port }} -j ACCEPT
+{% endfor -%}
+{% for port in internal_client_tcp_ports -%}
+-A APPL-INPUT -i {{ internal_iface }} -d {{ internal_cidr }} -p tcp --dport {{ port }} -j ACCEPT
+{% endfor -%}
+{% for port in internal_admin_tcp_ports -%}
+-A APPL-INPUT -i {{ internal_iface }} -d {{ internal_cidr }} -m iprange --src-range {{ admin_range }} -p tcp --dport {{ port }} -j ACCEPT
+{% endfor -%}
+# External side: host ports (such as sshd) on any address of the interface.
+{% for port in external_tcp_ports -%}
+-A APPL-INPUT -i {{ external_iface }} -p tcp --dport {{ port }} -j ACCEPT
+{% endfor -%}
+# External VIP: admin UI and haproxy frontends, nothing else on that address.
+{% for port in external_vip_tcp_ports -%}
+-A APPL-INPUT -i {{ external_iface }} -d {{ external_vip }} -p tcp --dport {{ port }} -j ACCEPT
+{% endfor -%}
+# Forwarding: internal to external (NAT), plus replies. Nothing new from external to internal.
+-A APPL-FORWARD -i {{ internal_iface }} -o {{ external_iface }} -s {{ internal_cidr }} -j ACCEPT
+-A APPL-FORWARD -i {{ external_iface }} -o {{ internal_iface }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+# Hooks into the built-in chains. Chains of k3s and flannel stay untouched.
+-A INPUT -j APPL-INPUT
+-A FORWARD -j APPL-FORWARD
+COMMIT

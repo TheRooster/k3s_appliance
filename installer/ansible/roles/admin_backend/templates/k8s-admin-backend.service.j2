@@ -1,0 +1,17 @@
+[Unit]
+Description=K8S Appliance admin backend
+After=network.target
+
+[Service]
+EnvironmentFile={{ appliance_etc_dir }}/backend.env
+EnvironmentFile={{ appliance_etc_dir }}/backend-secret.env
+# The backend writes config through the shared pipeline code in the reconciler package.
+Environment=PYTHONPATH={{ appliance_lib_dir }}
+User={{ backend_user }}
+WorkingDirectory={{ backend_dir }}
+ExecStart={{ backend_probe.stdout_lines[1] }} --bind {{ backend_addr }} "app:create_app()"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

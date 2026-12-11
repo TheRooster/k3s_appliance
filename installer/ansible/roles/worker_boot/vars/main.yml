@@ -1,0 +1,8 @@
+---
+alpine_flavor_final: "{{ alpine_flavor | default('lts') }}"
+alpine_mirror_final: "{{ alpine_mirror | default('https://dl-cdn.alpinelinux.org/alpine') }}"
+# iPXE binary names state the architecture. Map them to Alpine's architecture names.
+alpine_arches_detected: >-
+  {{ (['x86_64'] if (ipxe_boot_map.values() | select('search', 'x86_64|bios-x86') | list) else [])
+     + (['aarch64'] if (ipxe_boot_map.values() | select('search', 'arm64') | list) else []) }}
+alpine_arch_list: "{{ alpine_arches.split() if alpine_arches is defined else alpine_arches_detected }}"

@@ -1,0 +1,6 @@
+---
+- name: Restart backend
+  ansible.builtin.systemd:
+    name: "{{ backend_unit }}"
+    state: restarted
+    daemon_reload: true

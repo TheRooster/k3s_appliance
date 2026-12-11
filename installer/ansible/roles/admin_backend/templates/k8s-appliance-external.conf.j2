@@ -1,0 +1,36 @@
+# Managed by installer/ansible (role admin_backend). Admin UI on the external VIP only.
+# Login posts per client address: 10 a minute, 5 more at once. The backend also limits failures
+# per username in the database, which holds across nodes when the VIP moves.
+limit_req_zone $binary_remote_addr zone=appliance_login:1m rate=10r/m;
+
+server {
+    listen {{ external_vip }}:{{ admin_ui_port }} ssl;
+    server_name _;
+    ssl_certificate {{ backend_tls_dir }}/admin-ui.crt;
+    ssl_certificate_key {{ backend_tls_dir }}/admin-ui.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # Worker inventory is an internal-side API.
+    location /inventory/ { return 404; }
+    location /bootstrap/ { return 404; }
+    location /ipxe/ { return 404; }
+    location /admin-join/ { return 404; }
+
+    location = /api/login {
+        limit_req zone=appliance_login burst=5 nodelay;
+        limit_req_status 429;
+        proxy_pass http://{{ backend_addr }};
+        proxy_set_header X-Appliance-Listener external;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location / {
+        proxy_pass http://{{ backend_addr }};
+        proxy_set_header X-Appliance-Listener external;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}

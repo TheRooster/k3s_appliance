@@ -1,0 +1,59 @@
+# Managed by installer/ansible (role nginx_internal).
+map $bootstrap_token $bootstrap_node {
+    default "";
+    include {{ nginx_tokens_map }};
+}
+
+server {
+    listen {{ internal_ip }}:80;
+    server_name _;
+
+    location /ipxe/ {
+        alias {{ nginx_ipxe_root }}/;
+        autoindex off;
+    }
+
+    location ~ "^/bootstrap/(?<bootstrap_token>[A-Za-z0-9_-]{32,128})$" {
+        if ($bootstrap_node = "") { return 404; }
+        proxy_pass http://{{ nginx_backend_addr }};
+        proxy_set_header X-Node-Id $bootstrap_node;
+        proxy_set_header X-Appliance-Listener internal;
+        proxy_set_header Host $host;
+        # The backend checks this address against the Kea lease of the node's MAC.
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    # Per-node iPXE script. The backend picks discovery or the real boot for the client MAC.
+    location = /ipxe/node {
+        limit_except GET { deny all; }
+        proxy_pass http://{{ nginx_backend_addr }};
+        proxy_set_header X-Appliance-Listener internal;
+        proxy_set_header Host $host;
+        # The backend issues a bootstrap token only to the address Kea leased to the MAC.
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    # Discovery and heartbeat posts from workers. The header tells the backend this request
+    # arrived on the internal side. Nothing a client sends can set it.
+    location /inventory/ {
+        limit_except POST { deny all; }
+        client_max_body_size 64k;
+        proxy_pass http://{{ nginx_backend_addr }};
+        proxy_set_header X-Appliance-Listener internal;
+        # The backend checks this address against the Kea lease of the posted MAC.
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Host $host;
+    }
+
+    # Admin node join (join path plan J1): request and status from a new admin node.
+    # The backend checks the token. The header marks the internal side, as for /inventory/.
+    location /admin-join/ {
+        limit_except GET POST { deny all; }
+        client_max_body_size 16k;
+        proxy_pass http://{{ nginx_backend_addr }};
+        proxy_set_header X-Appliance-Listener internal;
+        proxy_set_header Host $host;
+    }
+
+    location / { return 404; }
+}

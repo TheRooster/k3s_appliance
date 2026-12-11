@@ -1,0 +1,49 @@
+---
+# Step 12, haproxy part: one frontend on external_vip, no backends yet. The haproxy reconciler
+# owns the config file, rendered from config_data.
+- name: Install haproxy
+  ansible.builtin.package:
+    name: "{{ packages.haproxy }}"
+    state: present
+
+- name: Find the haproxy binary
+  ansible.builtin.shell: PATH="$PATH:/usr/sbin:/sbin" command -v haproxy
+  register: haproxy_bin
+  changed_when: false
+  check_mode: false
+
+# The reconciler replaces the file by rename, so its service account writes the directory.
+- name: Let the reconciler account write /etc/haproxy
+  ansible.builtin.file:
+    path: /etc/haproxy
+    state: directory
+    group: "{{ reconciler_user }}"
+    mode: "0775"
+
+- name: Write the haproxy config or seed its data
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: reconciled_config
+  vars:
+    rc_app: haproxy
+    rc_dest: /etc/haproxy/haproxy.cfg
+    rc_validate: "{{ haproxy_bin.stdout }} -c -q -f {}"
+    rc_notify: Restart haproxy
+    rc_data:
+      bind_address: "{{ external_vip }}"
+      bind_port: "{{ haproxy_port | int }}"
+      maxconn: 4096
+
+# The reconciler waits while haproxy has no template, so a new seed gets a restart.
+- name: Restart the haproxy reconciler after a new seed
+  ansible.builtin.systemd:
+    name: haproxy-reconciler
+    state: restarted
+  when: rc_data_file is changed
+
+# Debian starts haproxy when the package installs. EL9 leaves it stopped, and the reconciler's
+# first apply starts it.
+- name: Enable haproxy
+  ansible.builtin.systemd:
+    name: haproxy
+    enabled: true

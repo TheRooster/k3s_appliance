@@ -1,0 +1,16 @@
+# Managed by the K8S Appliance reconciler.
+global
+    log /dev/log local0
+    maxconn {{ maxconn }}
+
+defaults
+    log global
+    mode http
+    timeout connect 5s
+    timeout client 30s
+    timeout server 30s
+
+# Ingress frontend on the shared address. No backends exist yet, so every request gets 503.
+frontend ingress
+    bind {{ bind_address }}:{{ bind_port }}
+    http-request return status 503 content-type text/plain string "no backend configured"

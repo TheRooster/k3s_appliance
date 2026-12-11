@@ -1,0 +1,137 @@
+---
+# Step 18: worker boot flow. Publishes under ipxe_root:
+#   boot.ipxe             chains to /ipxe/node, where the backend picks discovery or real boot
+#   discover.sh           the default discovery script
+#   alpine/apkovl.tar.gz  generic overlay with the hook that fetches and runs k8s_script=URL
+#   alpine/<arch>/        Alpine netboot kernel, initramfs and modloop per architecture,
+#                         plus alpine/manifest.json for the backend
+# Architectures come from the iPXE binaries tftp_ipxe found. Optional: alpine_arches,
+# alpine_flavor (default lts, the one with hardware drivers), alpine_mirror, alpine_kernel_args,
+# reboot_port (7777), heartbeat_seconds (30). The lts modloop is about 300 MB per architecture.
+# The controller downloads from the Alpine mirror. Every other admin node downloads the same files
+# and manifest from the controller's internal nginx (join path plan, decision 2), so all admin
+# nodes serve one Alpine release.
+- name: Require a known worker architecture
+  ansible.builtin.assert:
+    that: alpine_arch_list | length > 0
+    fail_msg: No known architecture in the iPXE map. Set ALPINE_ARCHES.
+    quiet: true
+
+- name: Create the Alpine directories
+  ansible.builtin.file:
+    path: "{{ ipxe_root }}/alpine/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: "{{ [''] + alpine_arch_list }}"
+
+# The index lists version before flavor inside each entry.
+- name: Read the Alpine release from the mirror index
+  ansible.builtin.shell: |
+    curl -fsSL {{ (alpine_mirror_final ~ '/latest-stable/releases/' ~ item ~ '/latest-releases.yaml') | quote }} |
+      awk '/^-/{ v = "" } /^  version:/ { v = $2 } /flavor: alpine-netboot$/ { print v; exit }'
+  loop: "{{ alpine_arch_list }}"
+  register: worker_boot_release
+  changed_when: false
+  check_mode: false
+  failed_when: worker_boot_release.rc != 0 or not worker_boot_release.stdout
+  when: is_controller
+
+# Skip a complete file and resume a partial one. Resuming a complete file fails with HTTP 416.
+- name: Download the Alpine netboot files when size differs
+  ansible.builtin.shell: |
+    src={{ (worker_boot_src ~ item.1 ~ '-' ~ alpine_flavor_final) | quote }}
+    dest={{ (ipxe_root ~ '/alpine/' ~ item.0 ~ '/' ~ item.1 ~ '-' ~ alpine_flavor_final) | quote }}
+    want="$(curl -fsSIL "$src" | awk 'tolower($1) == "content-length:" { n = $2 + 0 } END { print n }')"
+    have="$(wc -c < "$dest" 2>/dev/null || echo 0)"
+    [ "$have" -eq "$want" ] && exit 0
+    curl -fsSL --retry 3 -C - -o "$dest" "$src"
+    chmod 0644 "$dest"
+    echo downloaded
+  loop: "{{ alpine_arch_list | product(['vmlinuz', 'initramfs', 'modloop']) | list }}"
+  loop_control:
+    label: "{{ item.0 }}/{{ item.1 }}"
+  vars:
+    worker_boot_src: >-
+      {{ (alpine_mirror_final ~ '/latest-stable/releases/' ~ item.0 ~ '/netboot/') if is_controller
+         else ('http://' ~ hostvars[controller_host].internal_ip ~ '/ipxe/alpine/' ~ item.0 ~ '/') }}
+  register: worker_boot_download
+  changed_when: "'downloaded' in worker_boot_download.stdout"
+  when: not ansible_check_mode
+
+- name: Write the Alpine manifest for the backend
+  ansible.builtin.copy:
+    dest: "{{ ipxe_root }}/alpine/manifest.json"
+    content: "{{ manifest | to_nice_json(indent=2) }}\n"
+    mode: "0644"
+  vars:
+    version: "{{ worker_boot_release.results[0].stdout | trim }}"
+    manifest:
+      repo: "{{ alpine_mirror_final }}/v{{ version.split('.')[:2] | join('.') }}/main"
+      kernel_args: "{{ alpine_kernel_args | default('') }}"
+      arches: >-
+        {% set d = {} %}{% for a in alpine_arch_list %}{% set _ = d.update({a: {
+        "kernel": "vmlinuz-" ~ alpine_flavor_final, "initrd": "initramfs-" ~ alpine_flavor_final,
+        "modloop": "modloop-" ~ alpine_flavor_final}}) %}{% endfor %}{{ d }}
+  when: is_controller
+
+- name: Copy the Alpine manifest from the controller
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: controller_file
+  vars:
+    cf_src: "{{ ipxe_root }}/alpine/manifest.json"
+    cf_mode: "0644"
+  when: not is_controller
+
+# The reboot port must match the backend's REBOOT_PORT.
+- name: Publish the discovery script
+  ansible.builtin.copy:
+    dest: "{{ ipxe_root }}/discover.sh"
+    content: >-
+      {{ lookup('file', repo_dir ~ '/templates/worker/discover.sh', rstrip=false)
+         | replace('@REBOOT_PORT@', reboot_port | default(7777) | string)
+         | replace('@HEARTBEAT_SECONDS@', heartbeat_seconds | default(30) | string) }}
+    mode: "0644"
+
+- name: Publish the iPXE entry script
+  ansible.builtin.copy:
+    dest: "{{ ipxe_root }}/boot.ipxe"
+    content: |
+      #!ipxe
+      # Every client lands here first. The backend answers with the boot for this MAC and architecture.
+      # buildarch names the iPXE binary, and a 32-bit BIOS binary runs on x86_64 hardware. The cpuid
+      # long-mode bit (extended bit 29) tells the CPU apart. Builds without cpuid keep buildarch.
+      set cpu ${buildarch}
+      cpuid --ext 29 && set cpu x86_64 || goto retry
+      :retry
+      chain --autofree http://{{ internal_ip }}/ipxe/node?mac=${net0/mac}&arch=${cpu}&buildarch=${buildarch} && exit
+      echo Boot server did not answer, retrying in 5 seconds
+      sleep 5
+      goto retry
+    mode: "0644"
+
+- name: Build the generic apkovl
+  ansible.builtin.script:
+    cmd: apkovl.py {{ (repo_dir ~ '/templates/worker/k8s-appliance.start') | quote }} {{ (ipxe_root ~ '/alpine/apkovl.tar.gz') | quote }}
+    executable: "{{ ansible_python.executable }}"
+  register: worker_boot_apkovl
+  changed_when: "'changed' in worker_boot_apkovl.stdout"
+  when: not ansible_check_mode
+
+- name: Give the backend the iPXE settings
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/k8s-admin-backend.service.d/ipxe.conf
+    content: |
+      [Service]
+      Environment=INTERNAL_IP={{ internal_ip }}
+      Environment=IPXE_ROOT={{ ipxe_root }}
+    mode: "0644"
+  notify: Restart backend
+
+# Files land through temp files and moves, which keep the label of where they were made. nginx
+# reads them only under the label the common role registered for ipxe_root (SELinux hosts).
+- name: Relabel the boot files for nginx
+  ansible.builtin.command: restorecon -RFv {{ ipxe_root | quote }}
+  register: worker_boot_relabel
+  changed_when: worker_boot_relabel.stdout | length > 0
+  when: ansible_selinux.status | default('disabled') == 'enabled'

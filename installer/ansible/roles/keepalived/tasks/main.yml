@@ -1,0 +1,82 @@
+---
+# Step 9: keepalived holds the two shared addresses of the admin node group.
+#   VI_INTERNAL  the .1 address of the internal network, which workers and every database client
+#                contact. It follows the Patroni leader (design doc 6.2): a node whose Patroni REST
+#                API does not answer GET /primary with 200 goes to FAULT and gives the address up.
+#   VI_EXTERNAL  external_vip: the haproxy frontends and the admin UI. Plain VRRP priority, from
+#                vrrp_priority (default 150). Joined nodes get a lower one (design doc 4.3 step 7).
+# Optional vrrp_id_internal (default 51) and vrrp_id_external (default 52): each must be unique
+# among the VRRP groups on its segment. The keepalived reconciler owns the file once installed.
+- name: Install keepalived
+  ansible.builtin.package:
+    name: "{{ packages.keepalived }}"
+    state: present
+
+- name: Find the keepalived and curl binaries
+  ansible.builtin.shell: |
+    PATH="$PATH:/usr/sbin:/sbin"
+    command -v keepalived
+    command -v curl
+  register: keepalived_bin
+  changed_when: false
+  check_mode: false
+
+# The join service passes vrrp_priority. A run of install.sh reads this node's row in admin_nodes,
+# and the first run of the first node, before the table exists, uses 150.
+- name: Read the VRRP priority of this node
+  ansible.builtin.shell: |
+    psql -d kea -tAc "SELECT vrrp_priority FROM admin_nodes WHERE node_id = '{{ ansible_hostname }}'" 2>/dev/null || true
+  environment: "{{ pg_env | combine({'PGCONNECT_TIMEOUT': '3'}) }}"
+  register: keepalived_prio
+  changed_when: false
+  check_mode: false
+  no_log: true
+  when: vrrp_priority is not defined
+
+- name: Write the keepalived config or seed its data
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: reconciled_config
+  vars:
+    rc_app: keepalived
+    rc_dest: /etc/keepalived/keepalived.conf
+    rc_validate: "{{ keepalived_bin.stdout_lines[0] }} -t -f {}"
+    rc_scope: "{{ ansible_hostname }}"
+    rc_notify: Restart keepalived
+    rc_data:
+      router_id: "{{ ansible_hostname }}"
+      curl: "{{ keepalived_bin.stdout_lines[1] }}"
+      instances:
+        - name: VI_INTERNAL
+          interface: "{{ internal_iface }}"
+          vrid: "{{ vrrp_id_internal | default(51) | int }}"
+          priority: 150
+          vip: "{{ internal_vip }}"
+          prefix: "{{ internal_prefix | string }}"
+          track_url: http://{{ internal_ip }}:8008/primary
+        - name: VI_EXTERNAL
+          interface: "{{ external_iface }}"
+          vrid: "{{ vrrp_id_external | default(52) | int }}"
+          priority: "{{ vrrp_priority | default(keepalived_prio.stdout | default('', true) | trim, true) | default(150, true) | int }}"
+          vip: "{{ external_vip }}"
+          prefix: "{{ ansible_default_ipv4.prefix | string }}"
+
+- name: Enable keepalived
+  ansible.builtin.systemd:
+    name: keepalived
+    enabled: true
+    state: started
+
+- name: Apply keepalived config changes now
+  ansible.builtin.meta: flush_handlers
+
+# A VRRP address appears a few seconds after keepalived starts, on this node or on another one.
+- name: Wait for both shared addresses to answer
+  ansible.builtin.command: ping -c 1 -W 1 {{ item }}
+  loop: ["{{ internal_vip }}", "{{ external_vip }}"]
+  register: keepalived_vip
+  until: keepalived_vip.rc == 0
+  retries: 30
+  delay: 2
+  changed_when: false
+  check_mode: false

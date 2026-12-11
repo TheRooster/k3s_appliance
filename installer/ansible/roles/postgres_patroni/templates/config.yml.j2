@@ -1,0 +1,44 @@
+# Managed by installer/ansible (role postgres_patroni).
+scope: k8s-appliance
+name: {{ ansible_hostname }}
+
+restapi:
+  listen: {{ internal_ip }}:8008
+  connect_address: {{ internal_ip }}:8008
+
+etcd3:
+  hosts: {{ etcd_client_urls | replace('https://', '') }}
+  protocol: https
+  cacert: {{ etcd_pki }}/ca.crt
+  cert: {{ etcd_pki }}/client-patroni.crt
+  key: {{ etcd_pki }}/client-patroni.key
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    postgresql:
+      use_pg_rewind: true
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+  pg_hba:
+    - local all all peer
+    - host all all 127.0.0.1/32 scram-sha-256
+    - host all all {{ internal_cidr }} scram-sha-256
+    - host replication replicator 127.0.0.1/32 scram-sha-256
+    - host replication replicator {{ internal_cidr }} scram-sha-256
+
+postgresql:
+  listen: 127.0.0.1,{{ internal_ip }},{{ internal_vip }}:5432
+  connect_address: {{ internal_ip }}:5432
+  data_dir: {{ pg_data_dir_final }}
+  bin_dir: {{ pg_bin_dir }}
+  authentication:
+    superuser:
+      username: postgres
+      password: {{ secret_patroni_superuser_password }}
+    replication:
+      username: replicator
+      password: {{ secret_patroni_replication_password }}

@@ -1,0 +1,6 @@
+---
+- name: Apply iptables rules
+  ansible.builtin.command: "{{ ansible_python.executable }} -m reconciler.iptables_apply {{ iptables_rules }}"
+  environment:
+    PYTHONPATH: "{{ repo_dir }}"
+    PYTHONDONTWRITEBYTECODE: "1"

@@ -1,0 +1,24 @@
+---
+# SELinux stays enforcing (user decision 2026-12-10). Each rule names the service that needs it.
+#   httpd_can_network_connect  nginx proxies to the admin backend on 127.0.0.1 (both listeners)
+#   haproxy_connect_any        haproxy forwards to the k3s API and ingress ports
+#   keepalived_connect_any     the keepalived check script asks the Patroni REST API on port 8008
+- name: Set the SELinux booleans
+  ansible.builtin.shell: |
+    for b in httpd_can_network_connect haproxy_connect_any keepalived_connect_any; do
+      getsebool "$b" >/dev/null 2>&1 || continue
+      [ "$(getsebool "$b" | awk '{ print $3 }')" = on ] && continue
+      setsebool -P "$b" on
+      echo "changed $b"
+    done
+  register: selinux_bools
+  changed_when: "'changed' in selinux_bools.stdout"
+
+# nginx serves the iPXE scripts and the Alpine boot files from ipxe_root.
+- name: Label the iPXE web root for nginx
+  ansible.builtin.shell: |
+    semanage fcontext -l | grep -qF {{ (ipxe_root ~ '(/.*)?') | quote }} && exit 0
+    semanage fcontext -a -t httpd_sys_content_t {{ (ipxe_root ~ '(/.*)?') | quote }}
+    echo changed
+  register: selinux_ipxe
+  changed_when: "'changed' in selinux_ipxe.stdout"

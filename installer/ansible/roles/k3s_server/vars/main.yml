@@ -1,0 +1,4 @@
+---
+k3s_conf: /etc/rancher/k3s/config.yaml
+k3s_bin: /usr/local/bin/k3s
+etcd_pki: /etc/etcd/pki

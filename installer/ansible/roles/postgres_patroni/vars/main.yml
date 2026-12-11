@@ -1,0 +1,3 @@
+---
+patroni_conf: /etc/patroni/config.yml
+etcd_pki: /etc/etcd/pki

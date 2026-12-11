@@ -1,0 +1,179 @@
+---
+# Live removal of one admin node (deprovision plan D2, steps 1 to 6). The join service runs this
+# on the controller with an inventory of two hosts: the controller (local) and the target (SSH),
+# with remove_target set to the target's inventory name. Every task may run again: a retried
+# removal skips what is done already. Afterwards the service deletes the database rows (step 7)
+# and runs site.yml on the remaining nodes (step 8).
+- name: Remove an admin node
+  hosts: "{{ remove_target }}"
+  gather_facts: true
+  become: true
+  vars:
+    controller: "{{ join_controller }}"
+    controller_ip: "{{ hostvars[join_controller].internal_ip }}"
+    etcd_pki: /etc/etcd/pki
+    etcdctl_env:
+      ETCDCTL_API: "3"
+      ETCDCTL_ENDPOINTS: https://{{ hostvars[join_controller].internal_ip }}:2379
+      ETCDCTL_CACERT: "{{ etcd_pki }}/ca.crt"
+      ETCDCTL_CERT: "{{ etcd_pki }}/server.crt"
+      ETCDCTL_KEY: "{{ etcd_pki }}/server.key"
+    patroni_config: /etc/patroni/config.yml
+    k3s_bin: /usr/local/bin/k3s
+  tasks:
+    - name: Read the services present on the target
+      ansible.builtin.service_facts:
+
+    # Step 2 first: the internal VIP follows the Patroni leader, so it moves only with the leader.
+    - name: Read the Patroni leader
+      ansible.builtin.shell: |
+        patronictl -c {{ patroni_config }} list -f json | python3 -c '
+        import json, sys
+        print(next((m["Member"] for m in json.load(sys.stdin) if m["Role"] == "Leader"), ""))'
+      delegate_to: "{{ controller }}"
+      register: remove_leader
+      changed_when: false
+
+    - name: Move the Patroni leader to another node
+      ansible.builtin.command: patronictl -c {{ patroni_config }} switchover --leader {{ inventory_hostname }} --force
+      delegate_to: "{{ controller }}"
+      when: remove_leader.stdout | trim == inventory_hostname
+
+    - name: Wait for a new Patroni leader
+      ansible.builtin.shell: |
+        patronictl -c {{ patroni_config }} list -f json | python3 -c '
+        import json, sys
+        leaders = [m["Member"] for m in json.load(sys.stdin) if m["Role"] == "Leader" and m["State"] == "running"]
+        sys.exit(0 if leaders and leaders[0] != "{{ inventory_hostname }}" else 1)'
+      delegate_to: "{{ controller }}"
+      register: remove_new_leader
+      until: remove_new_leader.rc == 0
+      retries: 30
+      delay: 2
+      changed_when: false
+
+    # Step 1: a stopped keepalived sends priority 0, so the other nodes take both VIPs at once.
+    - name: Stop keepalived on the target
+      ansible.builtin.systemd:
+        name: keepalived
+        state: stopped
+        enabled: false
+      when: "'keepalived.service' in ansible_facts.services"
+
+    - name: Wait for both VIPs to answer from the controller
+      ansible.builtin.command: ping -c1 -W1 {{ item }}
+      loop: ["{{ internal_vip }}", "{{ external_vip }}"]
+      delegate_to: "{{ controller }}"
+      register: remove_vips
+      until: remove_vips.rc == 0
+      retries: 30
+      delay: 2
+      changed_when: false
+
+    # Step 3. Admin nodes carry a NoSchedule taint, so only DaemonSet pods are expected here.
+    - name: Drain the target's k3s node
+      ansible.builtin.command: >-
+        {{ k3s_bin }} kubectl drain {{ inventory_hostname }} --ignore-daemonsets --delete-emptydir-data --timeout=300s
+      delegate_to: "{{ controller }}"
+      register: remove_drain
+      failed_when: remove_drain.rc != 0 and 'not found' not in remove_drain.stderr
+      changed_when: "'drained' in remove_drain.stdout"
+
+    - name: Uninstall k3s on the target
+      ansible.builtin.command: /usr/local/bin/k3s-uninstall.sh
+      args:
+        removes: /usr/local/bin/k3s-uninstall.sh
+
+    - name: Delete the target's k3s node and node password
+      ansible.builtin.command: "{{ k3s_bin }} kubectl {{ item }} --ignore-not-found"
+      loop:
+        - delete node {{ inventory_hostname }}
+        - delete secret -n kube-system {{ inventory_hostname }}.node-password.k3s
+      delegate_to: "{{ controller }}"
+      register: remove_k8s
+      changed_when: "'deleted' in remove_k8s.stdout"
+
+    # Step 4. The leader drops the replication slot once the member key is gone from etcd.
+    - name: Stop Patroni on the target
+      ansible.builtin.systemd:
+        name: patroni
+        state: stopped
+        enabled: false
+      when: "'patroni.service' in ansible_facts.services"
+
+    - name: Read the Patroni data directory
+      ansible.builtin.shell: awk '$1 == "data_dir:" { print $2; exit }' {{ patroni_config }} 2>/dev/null || true
+      register: remove_pg_data
+      changed_when: false
+
+    # Step 5. Removed while the target's etcd still runs, so every member is healthy for the change.
+    - name: Remove the target from etcd
+      ansible.builtin.shell: |
+        id="$(etcdctl member list -w json | python3 -c '
+        import json, sys
+        for m in json.load(sys.stdin)["members"]:
+            if "https://{{ internal_ip }}:2380" in m.get("peerURLs", []):
+                print("%x" % m["ID"])')"
+        [ -n "$id" ] || exit 0
+        etcdctl member remove "$id" >/dev/null
+        echo changed
+      environment: "{{ etcdctl_env }}"
+      delegate_to: "{{ controller }}"
+      register: remove_etcd
+      changed_when: "'changed' in remove_etcd.stdout"
+
+    # Step 6. A removed node keeps no cluster data, no secret and no access, so it can join again.
+    - name: Stop and disable the appliance services on the target
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      # The Kea unit name differs between packages. Only units present on the target are listed.
+      loop: >-
+        {{ ['etcd', 'haproxy', 'nginx', 'tftpd-hpa', 'kea-dhcp4-server', 'isc-kea-dhcp4-server',
+            'k8s-admin-backend', 'k8s-node-sync', 'k8s-admin-join', 'haproxy-reconciler',
+            'keepalived-reconciler', 'iptables-reconciler', 'nginx-reconciler']
+           | select('in', ansible_facts.services | map('regex_replace', '\.service$', '') | list) | list }}
+
+    - name: Remove the cluster data, secrets, code and install state of the target
+      ansible.builtin.shell: |
+        # The nginx configs name files under /etc/k8s-appliance. Left behind, they stop nginx from
+        # starting when the node joins again.
+        rm -rf /var/lib/etcd/default /etc/etcd/.configured {{ etcd_pki }} /etc/patroni \
+          /etc/k8s-appliance /var/lib/k8s-appliance /opt/k8s-appliance \
+          /etc/nginx/conf.d/k8s-appliance-external.conf /etc/nginx/conf.d/k8s-appliance-internal.conf \
+          {{ (remove_pg_data.stdout | trim | quote) if remove_pg_data.stdout | trim else '' }}
+        echo changed
+      args:
+        removes: /etc/k8s-appliance/secrets
+
+    # The key line goes last but one: this play's connection uses it. ControlPersist keeps the
+    # open connection for the remaining tasks.
+    - name: Remove the appliance SSH key from root's authorized_keys
+      ansible.builtin.shell: |
+        ak="$(getent passwd root | cut -d: -f6)/.ssh/authorized_keys"
+        grep -qF "$BLOB" "$ak" 2>/dev/null || exit 0
+        grep -vF "$BLOB" "$ak" > "$ak.new" || true
+        chmod 0600 "$ak.new"
+        mv "$ak.new" "$ak"
+        echo changed
+      environment:
+        BLOB: "{{ lookup('file', '/etc/k8s-appliance/appliance_ssh_key.pub').split()[1] }}"
+      register: remove_key
+      changed_when: "'changed' in remove_key.stdout"
+
+    - name: Remove the persistent internal address config
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/network/20-k8s-appliance-internal.network
+        - /etc/netplan/60-k8s-appliance-internal.yaml
+        - /etc/network/interfaces.d/k8s-appliance-internal
+
+    # Last: the address can go to a new admin node, so it must leave this one. The controller
+    # reaches the target on that address, so the removal runs after this connection ends.
+    - name: Remove the internal address after this connection ends
+      ansible.builtin.shell: |
+        nohup sh -c 'sleep 5; ip addr del {{ internal_ip }}/{{ internal_cidr.split("/")[1] }} dev {{ internal_iface }}' >/dev/null 2>&1 &
+      changed_when: true

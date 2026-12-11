@@ -1,0 +1,45 @@
+---
+# Config file that a reconciler owns once it is installed (design rule 3).
+# Vars: rc_app (iptables, keepalived), rc_data (dict), rc_dest, rc_validate (command, {} = file),
+# rc_scope (default global), rc_notify (handler to run when the file changes).
+# Before the reconciler exists: render and install the file here.
+# After: push changed data through the config pipeline. The reconciler renders the file.
+- name: Write the {{ rc_app }} template data
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/{{ rc_app }}-data.json"
+    content: "{{ rc_data | to_nice_json(indent=2) }}\n"
+    mode: "0644"
+  register: rc_data_file
+
+- name: Check whether the reconciler and its database settings are installed
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: ["{{ appliance_lib_dir }}/reconciler", "{{ appliance_etc_dir }}/backend.env"]
+  register: rc_installed
+
+- name: Set rc_reconciled
+  ansible.builtin.set_fact:
+    rc_reconciled: "{{ rc_installed.results | map(attribute='stat.exists') | min }}"
+
+- name: Render and install {{ rc_dest }}
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_python.executable, role_path ~ '/files/render_config.py',
+          repo_dir ~ '/templates/config/' ~ rc_app ~ '.j2', rc_data_file.dest, rc_dest, '0644']
+         + (rc_validate | split(' ')) }}
+  environment:
+    PYTHONPATH: "{{ repo_dir }}"
+    PYTHONDONTWRITEBYTECODE: "1"
+  register: rc_render
+  changed_when: "'changed' in rc_render.stdout"
+  notify: "{{ rc_notify }}"
+  when: not rc_reconciled and not ansible_check_mode
+
+- name: Seed the {{ rc_app }} data through the config pipeline
+  ansible.builtin.shell: |
+    . {{ appliance_etc_dir }}/backend.env
+    ADMIN_DSN="$ADMIN_DSN" python3 -m reconciler.seed {{ rc_app }} \
+      {{ repo_dir }}/templates/config/{{ rc_app }}.j2 --data {{ rc_data_file.dest }} --scope {{ rc_scope | default('global') }}
+  environment:
+    PYTHONPATH: "{{ appliance_lib_dir }}"
+  when: rc_reconciled and rc_data_file is changed

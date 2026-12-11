@@ -1,0 +1,3 @@
+---
+iptables_rules: /etc/k8s-appliance/iptables.rules
+iptables_unit: k8s-appliance-iptables

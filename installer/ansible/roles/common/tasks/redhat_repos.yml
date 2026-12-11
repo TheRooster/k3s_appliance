@@ -1,0 +1,44 @@
+---
+# EPEL carries Flask and gunicorn. ISC's repo carries Kea. CRB carries their build-time libraries. The Postgres
+# major comes from an AppStream module stream (pg_module_stream), enabled before any install.
+- name: Install EPEL and the dnf plugins
+  ansible.builtin.dnf:
+    name: [epel-release, dnf-plugins-core]
+    state: present
+
+- name: Enable CRB
+  ansible.builtin.shell: |
+    dnf repolist --enabled | awk '{ print $1 }' | grep -qx crb && exit 0
+    dnf config-manager --set-enabled crb
+    echo changed
+  register: common_crb
+  changed_when: "'changed' in common_crb.stdout"
+
+- name: Enable the Postgres module stream {{ pg_module_stream }}
+  ansible.builtin.shell: |
+    dnf -q module list --enabled {{ pg_module_stream.split(':')[0] | quote }} 2>/dev/null \
+      | grep -Eq "^{{ pg_module_stream.split(':')[0] }} +{{ pg_module_stream.split(':')[1] }} " && exit 0
+    dnf -y -q module reset {{ pg_module_stream.split(':')[0] | quote }}
+    dnf -y -q module enable {{ pg_module_stream | quote }}
+    echo changed
+  register: common_pgmod
+  changed_when: "'changed' in common_pgmod.stdout"
+
+- name: Trust the signing key of ISC's Kea repo
+  ansible.builtin.rpm_key:
+    key: "{{ isc_kea_gpg_key }}"
+    state: present
+
+- name: Add ISC's Kea repo
+  ansible.builtin.yum_repository:
+    name: isc-{{ isc_kea_repo }}
+    description: ISC {{ isc_kea_repo }}
+    baseurl: https://dl.cloudsmith.io/public/isc/{{ isc_kea_repo }}/rpm/el/$releasever/$basearch
+    gpgkey: "{{ isc_kea_gpg_key }}"
+    gpgcheck: true
+    repo_gpgcheck: true
+
+- name: Install the SELinux management tools
+  ansible.builtin.dnf:
+    name: [policycoreutils-python-utils, python3-libselinux]
+    state: present

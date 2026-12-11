@@ -1,0 +1,34 @@
+{# Managed by installer/ansible (role kea). #}
+{% set db = {"type": "postgresql", "host": internal_vip, "name": app_db_name | default("kea"),
+             "user": app_db_user | default("kea"), "password": secret_kea_db_password} %}
+{# iPXE sends the user class "iPXE" as four raw bytes. The RFC 3004 form has a length byte first. #}
+{% set is_ipxe = "(option[77].hex == 0x69505845 or option[77].hex == 0x0469505845)" %}
+{% set ns = namespace(classes=[{"name": "appliance-ipxe", "test": is_ipxe,
+                                "boot-file-name": "http://" ~ internal_ip ~ "/ipxe/boot.ipxe"}]) %}
+{% for file in ipxe_boot_map.values() | unique | sort %}
+{%   set codes = ipxe_boot_map | dict2items | selectattr("value", "equalto", file) | map(attribute="key") | map("int") | sort %}
+{%   set tests = [] %}
+{%   for c in codes %}{% set _ = tests.append("option[93].hex == " ~ ("0x%04x" | format(c))) %}{% endfor %}
+{%   set ns.classes = ns.classes + [{"name": "appliance-" ~ (file | splitext | first),
+                                     "test": "not " ~ is_ipxe ~ " and (" ~ (tests | join(" or ")) ~ ")",
+                                     "boot-file-name": file}] %}
+{% endfor %}
+{{ {"Dhcp4": {
+  "interfaces-config": {"interfaces": [internal_iface]},
+  "lease-database": db,
+  "hosts-database": db,
+  "valid-lifetime": 3600,
+  "subnet4": [{
+    "id": 1,
+    "subnet": internal_cidr,
+    "next-server": internal_ip,
+    "pools": [{"pool": pool_start ~ " - " ~ pool_end}],
+    "option-data": [
+      {"name": "routers", "data": internal_vip},
+      {"name": "domain-name-servers", "data": upstream_dns}
+    ]
+  }],
+  "client-classes": ns.classes,
+  "hooks-libraries": ([{"library": kea_pgsql_hook}] if kea_pgsql_hook else []),
+  "loggers": [{"name": "kea-dhcp4", "output_options": [{"output": "syslog"}], "severity": "INFO"}]
+}} | to_nice_json(indent=2) }}

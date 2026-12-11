@@ -1,0 +1,17 @@
+# Bootstrap script for node {{ node_id }}. Generated once, run once. The operations come from
+# the Alpine operation library above, and each one is safe to run again.
+set_hostname({{ hostname | py }})
+configure_network("dhcp")
+{% for package in packages -%}
+install_package({{ package | py }})
+{% endfor -%}
+write_fstab({{ mounts | py }})
+join_k3s(
+    server_url={{ k3s_server | py }},
+    token={{ k3s_token | py }},
+    node_name={{ hostname | py }},
+    labels={{ labels | py }},
+    version={{ k3s_version | py }},
+    node_password={{ node_password | py }},
+)
+report_active({{ complete_url | py }}, {{ node_id | py }})

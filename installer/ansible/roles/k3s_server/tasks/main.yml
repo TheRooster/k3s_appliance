@@ -1,0 +1,132 @@
+---
+# Step 10: k3s server on the external etcd, control-plane member, NoSchedule taint. Step 4 of 4.3:
+# a further server uses the same etcd members and the first server's token (join path plan J5).
+# Optional k3s_version pins a release (default: the stable channel of the k3s installer).
+# Traefik and servicelb are off, because haproxy is the ingress (design doc 2).
+# The k3s installer picks the binary for this host's CPU architecture.
+- name: Generate the agent token once (workers join with it, it cannot join a server)
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: secret
+  vars:
+    secret_name: k3s_agent_token
+
+# k3s keeps its tokens in etcd. A running cluster given a different agent-token starts once,
+# then refuses every later start ("cred/passwd newer than datastore").
+- name: Read the agent token of an existing cluster
+  ansible.builtin.slurp:
+    src: /var/lib/rancher/k3s/server/agent-token
+  register: k3s_existing_token
+  failed_when: false
+  no_log: true
+
+- name: Refuse an agent token that differs from the existing cluster
+  ansible.builtin.assert:
+    that: >-
+      k3s_existing_token.content is not defined or
+      (k3s_existing_token.content | b64decode | trim).split('::node:') | last == secret_k3s_agent_token
+    fail_msg: >-
+      {{ appliance_secrets_dir }}/k3s_agent_token differs from the agent token this k3s cluster
+      already uses (/var/lib/rancher/k3s/server/agent-token, the part after ::node:). k3s fails on its
+      second restart after a token change. Put the cluster's token back into the secret file, then re-run.
+    quiet: true
+
+# A node without k3s data joins the running cluster: it needs the token of a server that has data.
+- name: Check for k3s server data on this node
+  ansible.builtin.stat:
+    path: /var/lib/rancher/k3s/server/token
+  register: k3s_own_token
+
+- name: Read the server token and k3s version of the controller
+  ansible.builtin.shell: |
+    cat /var/lib/rancher/k3s/server/token
+    {{ k3s_bin }} --version | awk 'NR == 1 { print $3 }'
+  delegate_to: "{{ controller_host }}"
+  register: k3s_controller
+  changed_when: false
+  check_mode: false
+  no_log: true
+  when: not is_controller and not k3s_own_token.stat.exists
+
+- name: Set the server token and version for a joining server
+  ansible.builtin.set_fact:
+    k3s_server_token: "{{ k3s_controller.stdout_lines[0] }}"
+    k3s_version: "{{ k3s_version | default(k3s_controller.stdout_lines[1]) }}"
+  no_log: true
+  when: not is_controller and not k3s_own_token.stat.exists
+
+# A joined server keeps the token line it joined with, so a re-run does not change its config.
+- name: Read the current k3s config
+  ansible.builtin.slurp:
+    src: "{{ k3s_conf }}"
+  register: k3s_current_conf
+  failed_when: false
+  no_log: true
+
+- name: Keep the token line of a joined server
+  ansible.builtin.set_fact:
+    k3s_server_token: "{{ (k3s_current_conf.content | b64decode | regex_search('(?m)^token: (.*)$', '\\1')) | first }}"
+  no_log: true
+  when:
+    - k3s_current_conf.content is defined
+    - "k3s_current_conf.content | b64decode is search('(?m)^token: ')"
+
+- name: Create the k3s config directory
+  ansible.builtin.file:
+    path: "{{ k3s_conf | dirname }}"
+    state: directory
+    mode: "0755"
+
+- name: Write the k3s config
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ k3s_conf }}"
+    mode: "0600"
+  notify: Restart k3s
+  no_log: true
+
+- name: Download the k3s installer
+  ansible.builtin.get_url:
+    url: https://get.k3s.io
+    dest: /root/install-k3s.sh
+    mode: "0700"
+  when: not ansible_check_mode
+
+- name: Install k3s without starting it
+  ansible.builtin.command: sh /root/install-k3s.sh
+  args:
+    creates: "{{ k3s_bin }}"
+  environment: "{{ {'INSTALL_K3S_SKIP_START': 'true'} | combine({'INSTALL_K3S_VERSION': k3s_version} if k3s_version is defined else {}) }}"
+  notify: Restart k3s
+
+- name: Create the k3s unit drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/k3s.service.d
+    state: directory
+    mode: "0755"
+
+# etcd must be up before k3s reads its datastore.
+- name: Start k3s after etcd
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/k3s.service.d/etcd.conf
+    content: "[Unit]\nAfter=etcd.service\nWants=etcd.service\n"
+    mode: "0644"
+  notify: Restart k3s
+
+- name: Enable k3s
+  ansible.builtin.systemd:
+    name: k3s
+    enabled: true
+    daemon_reload: true
+
+- name: Apply k3s changes now
+  ansible.builtin.meta: flush_handlers
+
+- name: Start k3s
+  ansible.builtin.systemd:
+    name: k3s
+    state: started
+  register: k3s_start
+  until: k3s_start is succeeded
+  retries: 6
+  delay: 20

@@ -1,0 +1,22 @@
+# Managed by installer/ansible (role k3s_server).
+datastore-endpoint: {{ etcd_client_urls }}
+datastore-cafile: {{ etcd_pki }}/ca.crt
+datastore-certfile: {{ etcd_pki }}/client-k3s.crt
+datastore-keyfile: {{ etcd_pki }}/client-k3s.key
+agent-token: {{ secret_k3s_agent_token }}
+{% if k3s_server_token is defined %}
+# A further server decrypts the cluster's bootstrap data in etcd with the first server's token.
+token: {{ k3s_server_token }}
+{% endif %}
+node-ip: {{ internal_ip }}
+advertise-address: {{ internal_ip }}
+flannel-iface: {{ internal_iface }}
+tls-san:
+  - {{ internal_vip }}
+  - {{ internal_ip }}
+node-taint:
+  - node-role.kubernetes.io/control-plane:NoSchedule
+disable:
+  - traefik
+  - servicelb
+write-kubeconfig-mode: "0600"

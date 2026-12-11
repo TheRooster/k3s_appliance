@@ -1,0 +1,178 @@
+---
+# Step 19: worker readiness from k3s. A daemon copies each k3s node's Ready condition into
+# worker_nodes.k8s_ready (migration 0004, applied by app_db). It reads the k3s API with a
+# read-only service account and writes only the two readiness columns.
+# Optional node_sync_interval (seconds, default 30).
+- name: Find nologin
+  ansible.builtin.shell: PATH="$PATH:/usr/sbin:/sbin" command -v nologin
+  register: node_sync_nologin
+  changed_when: false
+  check_mode: false
+
+- name: Create the node sync service account
+  ansible.builtin.user:
+    name: "{{ node_sync_user }}"
+    system: true
+    create_home: false
+    shell: "{{ node_sync_nologin.stdout }}"
+
+# Read-only k3s access: get and list on nodes, and a token Secret that does not expire.
+- name: Apply the k3s service account, role and token Secret
+  ansible.builtin.command: /usr/local/bin/k3s kubectl apply -f -
+  args:
+    stdin: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata: { name: appliance-node-sync, namespace: kube-system }
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata: { name: appliance-node-sync }
+      rules:
+        - apiGroups: [""]
+          resources: ["nodes"]
+          verbs: ["get", "list"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata: { name: appliance-node-sync }
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: appliance-node-sync }
+      subjects:
+        - { kind: ServiceAccount, name: appliance-node-sync, namespace: kube-system }
+      ---
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: appliance-node-sync-token
+        namespace: kube-system
+        annotations: { kubernetes.io/service-account.name: appliance-node-sync }
+      type: kubernetes.io/service-account-token
+  register: node_sync_apply
+  changed_when: node_sync_apply.stdout_lines | reject('search', ' unchanged$') | list | length > 0
+  when: not ansible_check_mode
+
+- name: Read the service account token
+  ansible.builtin.command: >-
+    /usr/local/bin/k3s kubectl -n kube-system get secret appliance-node-sync-token -o jsonpath={.data.token}
+  register: node_sync_token
+  until: node_sync_token.stdout | length > 0
+  retries: 20
+  delay: 1
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+# The CA that signs the k3s API certificate.
+- name: Read the k3s API CA
+  ansible.builtin.command: >-
+    /usr/local/bin/k3s kubectl -n kube-system get configmap kube-root-ca.crt -o 'jsonpath={.data.ca\.crt}'
+  register: node_sync_ca
+  changed_when: false
+  failed_when: node_sync_ca.rc != 0 or 'BEGIN CERTIFICATE' not in node_sync_ca.stdout
+  check_mode: false
+
+- name: Create the node sync state directory
+  ansible.builtin.file:
+    path: "{{ node_sync_state_dir }}"
+    state: directory
+    owner: root
+    group: "{{ node_sync_user }}"
+    mode: "0750"
+
+- name: Write the token and CA files
+  ansible.builtin.copy:
+    dest: "{{ node_sync_state_dir }}/{{ item.name }}"
+    content: "{{ item.content }}\n"
+    owner: root
+    group: "{{ node_sync_user }}"
+    mode: "0640"
+  loop:
+    - { name: token, content: "{{ node_sync_token.stdout | b64decode }}" }
+    - { name: ca.crt, content: "{{ node_sync_ca.stdout }}" }
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Restart node sync
+  no_log: true
+
+- name: Create the node sync database role
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_role
+  vars:
+    db_role: node_sync
+    db_role_db: "{{ node_sync_db }}"
+
+# It reads node_id and k8s_ready, and writes the two readiness columns, status and updated_at. For the cleanup of
+# stale discovered nodes it reads the columns of that test and the Kea leases, and deletes rows.
+- name: Grant the readiness column privileges
+  ansible.builtin.shell: |
+    q() { psql -v ON_ERROR_STOP=1 -qtA -d {{ node_sync_db }} "$@"; }
+    missing="$(q -c "SELECT (SELECT count(*) FROM (VALUES
+      ('node_id', 'SELECT'), ('k8s_ready', 'SELECT'), ('k8s_ready', 'UPDATE'), ('k8s_ready_changed_at', 'UPDATE'),
+      ('k8s_ready_changed_at', 'SELECT'), ('updated_at', 'SELECT'), ('status', 'UPDATE'), ('updated_at', 'UPDATE'),
+      ('status', 'SELECT'), ('pre_config', 'SELECT'), ('last_seen_at', 'SELECT'), ('current_mac', 'SELECT')
+      ) v(c, p) WHERE NOT has_column_privilege('node_sync', 'worker_nodes', c, p))
+      + (SELECT count(*) FROM (VALUES ('worker_nodes', 'DELETE'), ('worker_node_mac_history', 'DELETE'),
+      ('lease4', 'SELECT')) t(t, p) WHERE NOT has_table_privilege('node_sync', t, p))
+      + (SELECT count(*) WHERE NOT has_column_privilege('node_sync', 'worker_node_mac_history', 'node_id', 'SELECT'))")"
+    [ "$missing" = 0 ] && exit 0
+    q <<'SQL'
+    GRANT SELECT (node_id, k8s_ready, k8s_ready_changed_at, status, pre_config, last_seen_at, current_mac, updated_at)
+      ON worker_nodes TO node_sync;
+    GRANT UPDATE (k8s_ready, k8s_ready_changed_at, status, updated_at) ON worker_nodes TO node_sync;
+    GRANT DELETE ON worker_nodes, worker_node_mac_history TO node_sync;
+    GRANT SELECT (node_id) ON worker_node_mac_history TO node_sync;
+    GRANT SELECT ON lease4 TO node_sync;
+    SQL
+    echo changed
+  environment: "{{ pg_env }}"
+  run_once: true
+  register: node_sync_grants
+  changed_when: "'changed' in node_sync_grants.stdout"
+
+- name: Write the node sync environment
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/node-sync.env"
+    content: |
+      NODE_SYNC_DSN=postgresql://node_sync:{{ secret_node_sync_db_password }}@{{ internal_vip }}:5432/{{ node_sync_db }}
+      NODE_SYNC_TOKEN_FILE={{ node_sync_state_dir }}/token
+      NODE_SYNC_CA_FILE={{ node_sync_state_dir }}/ca.crt
+      NODE_SYNC_INTERVAL={{ node_sync_interval | default(30) }}
+    owner: root
+    group: "{{ node_sync_user }}"
+    mode: "0640"
+  notify: Restart node sync
+  no_log: true
+
+- name: Install the node sync unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/k8s-node-sync.service
+    content: |
+      [Unit]
+      Description=K8S Appliance worker readiness sync
+      After=network-online.target patroni.service k3s.service
+      Wants=network-online.target
+
+      [Service]
+      User={{ node_sync_user }}
+      EnvironmentFile={{ appliance_etc_dir }}/node-sync.env
+      Environment=PYTHONPATH={{ appliance_lib_dir }}
+      ExecStart={{ ansible_python.executable }} -m reconciler.node_sync
+      Restart=always
+      RestartSec=5
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ProtectHome=true
+      PrivateTmp=true
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+  notify: Restart node sync
+
+- name: Enable node sync
+  ansible.builtin.systemd:
+    name: k8s-node-sync
+    enabled: true
+    state: started
+    daemon_reload: true

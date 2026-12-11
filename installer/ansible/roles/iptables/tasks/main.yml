@@ -1,0 +1,92 @@
+---
+# Step 8: baseline iptables rules (templates/config/iptables.j2). The load keeps the chains of
+# k3s and flannel. The iptables reconciler owns the rules file once it is installed.
+#   NAT      internal CIDR leaves through the external interface (masquerade)
+#   INPUT    default drop. Internal side reaches DHCP, TFTP, HTTP, k3s. etcd, Postgres, Patroni,
+#            the kubelet and sshd are open to the admin address block only (the join controller
+#            configures the other admin nodes over SSH). VRRP adverts pass on both sides.
+# Interface names can differ between admin nodes, so the data is per node (join path plan J5).
+#   FORWARD  internal to external, plus replies.
+- name: Install iptables
+  ansible.builtin.package:
+    name: "{{ packages.iptables }}"
+    state: present
+
+- name: Find iptables-restore and the sshd ports
+  ansible.builtin.shell: |
+    PATH="$PATH:/usr/sbin:/sbin"
+    command -v iptables-restore
+    {% if external_tcp_ports is defined %}echo {{ external_tcp_ports | quote }}
+    {% else %}sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }' | sort -un | paste -sd, -
+    {% endif %}
+  register: iptables_probe
+  changed_when: false
+  check_mode: false
+  failed_when: iptables_probe.stdout_lines | length != 2 or not iptables_probe.stdout_lines[1]
+
+- name: Set the sshd ports
+  ansible.builtin.set_fact:
+    iptables_probe_ssh: "{{ iptables_probe.stdout_lines[1].split(',') | map('int') | unique | sort }}"
+
+- name: Write the iptables rules or seed their data
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: reconciled_config
+  vars:
+    rc_app: iptables
+    rc_dest: "{{ iptables_rules }}"
+    rc_validate: "{{ iptables_probe.stdout_lines[0] }} --test {}"
+    rc_scope: "{{ ansible_hostname }}"
+    rc_notify: Apply iptables rules
+    rc_data:
+      internal_cidr: "{{ internal_cidr }}"
+      internal_iface: "{{ internal_iface }}"
+      external_iface: "{{ external_iface }}"
+      admin_range: "{{ admin_block_start }}-{{ admin_block_end }}"
+      internal_client_udp_ports: [69, 8472]
+      internal_client_tcp_ports: [80, 6443]
+      internal_admin_tcp_ports: "{{ ([2379, 2380, 5432, 8008, 10250] + iptables_probe_ssh) | unique | sort }}"
+      external_tcp_ports: "{{ iptables_probe_ssh }}"
+      external_vip: "{{ external_vip }}"
+      external_vip_tcp_ports: "{{ [admin_ui_port | int, haproxy_port | int] | unique | sort }}"
+
+# IPv4 forwarding is what lets the masquerade rule carry traffic.
+- name: Enable IPv4 forwarding at boot
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/90-k8s-appliance.conf
+    content: "net.ipv4.ip_forward = 1\n"
+    mode: "0644"
+
+- name: Read the live IPv4 forwarding setting
+  ansible.builtin.slurp:
+    src: /proc/sys/net/ipv4/ip_forward
+  register: iptables_forward
+
+- name: Enable IPv4 forwarding now
+  ansible.builtin.command: sysctl -q -w net.ipv4.ip_forward=1
+  when: iptables_forward.content | b64decode | trim != '1'
+  changed_when: true
+
+- name: Install the unit that loads the rules at boot
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/{{ iptables_unit }}.service
+    content: |
+      [Unit]
+      Description=K8S Appliance iptables rules
+      Before=network-pre.target
+      Wants=network-pre.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/sh -c '{{ iptables_probe.stdout_lines[0] }} < {{ iptables_rules }}'
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+
+- name: Enable the rules unit
+  ansible.builtin.systemd:
+    name: "{{ iptables_unit }}"
+    enabled: true
+    daemon_reload: true

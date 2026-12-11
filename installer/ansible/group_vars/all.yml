@@ -1,0 +1,29 @@
+---
+# Fixed paths shared by the roles. Inputs from install.sh arrive as extra vars:
+# internal_cidr, internal_ip, internal_iface, external_vip, admin_user, pg_data_dir, ha_posture,
+# mode, repo_dir, and the optional overrides (dns_servers, k3s_version, alpine_*, reboot_port,
+# reconcile_interval, node_sync_interval, poweroff_image) when the operator set them.
+appliance_etc_dir: /etc/k8s-appliance
+appliance_secrets_dir: /etc/k8s-appliance/secrets
+appliance_lib_dir: /opt/k8s-appliance/lib
+
+# Ports and addresses with defaults (overridable as extra vars).
+admin_ui_port: 8443
+haproxy_port: 8080
+backend_addr: 127.0.0.1:5000
+reconciler_user: k8s-reconciler
+backend_user: k8s-backend
+backend_dir: /opt/k8s-appliance/backend
+ipxe_root: /srv/ipxe
+
+# Multi-host runs (join path plan J2). The join service names its own node join_controller and
+# runs every admin node in one play. install.sh runs one host, which is then its own controller.
+# Secrets, the etcd CA and other shared files are created on the controller and copied from there.
+controller_host: "{{ join_controller | default(inventory_hostname) }}"
+is_controller: "{{ inventory_hostname == controller_host }}"
+# Database writes go to the Patroni leader through the internal VIP, with the superuser password.
+pg_env:
+  PGHOST: "{{ internal_vip }}"
+  PGUSER: postgres
+  PGPASSWORD: "{{ secret_patroni_superuser_password }}"
+stage_repo_tar: /var/tmp/k8s-appliance-repo.tgz

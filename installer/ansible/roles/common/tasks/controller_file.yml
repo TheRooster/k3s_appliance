@@ -1,0 +1,15 @@
+---
+# Copy a file from the controller to this host (design rules 4 and 5).
+# Vars: cf_src (path on the controller), cf_dest (default cf_src), cf_mode, cf_owner, cf_group,
+# cf_notify (optional handler). A no-op on the controller itself when cf_dest is cf_src.
+# ansible-playbook always runs on the controller (install.sh and the join service run it there),
+# so src reads the controller's file. The bytes stay exact: content= would parse JSON and rewrite it.
+- name: Write {{ cf_dest | default(cf_src) }}
+  ansible.builtin.copy:
+    src: "{{ cf_src }}"
+    dest: "{{ cf_dest | default(cf_src) }}"
+    mode: "{{ cf_mode }}"
+    owner: "{{ cf_owner | default('root') }}"
+    group: "{{ cf_group | default('root') }}"
+  notify: "{{ cf_notify | default([]) }}"
+  no_log: true

@@ -1,0 +1,12 @@
+---
+- name: Test the nginx config
+  ansible.builtin.command: nginx -t
+  changed_when: false
+  listen: Restart nginx
+
+- name: Restart the nginx service
+  ansible.builtin.systemd:
+    name: nginx
+    state: restarted
+    daemon_reload: true
+  listen: Restart nginx

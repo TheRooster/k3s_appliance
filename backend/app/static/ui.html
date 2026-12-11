@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>K8S Appliance admin</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* VOICE work: an operator console for a small cluster
+   IDEA a rack front panel: one lamp per node, colour says its state
+   PICTURE the cluster map at the top, admin nodes and workers as lamps, discovery as a meter
+   COLOUR white ground, ink #10131a, prussian #0b4f8a, green #0a7d3b, amber #b86e00, carmine #c1121f
+   TYPE system sans for text, system mono for MACs, IPs and fingerprints (the page policy allows no font hosts)
+   LAYOUT top bar; map band; panels for workers and admin nodes; one column below 900px */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1217);--panel:light-dark(#f6f8fa,#161b22);--line:light-dark(#d9dee4,#2a313b);--ink:light-dark(#10131a,#e6e9ee);--mute:light-dark(#5a6472,#98a2b0);--blue:light-dark(#0b4f8a,#6fa8e0);--green:light-dark(#0a7d3b,#3fbf6f);--amber:light-dark(#b86e00,#e6a23c);--red:light-dark(#c1121f,#f0616b);--bar:#10131a}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+.mono,code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 max(3vw,16px)}
+header{background:var(--bar);color:#fff}
+header .wrap{display:flex;align-items:center;gap:16px;min-height:56px;flex-wrap:wrap}
+header h1{font-size:18px;margin:0;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
+header .who{margin-left:auto;display:flex;align-items:center;gap:12px;color:#c9d1db}
+header button{background:transparent;color:#fff;border-color:#4a5563}
+h2{font-size:22px;margin:0;letter-spacing:-.01em}
+h3{font-size:15px;margin:22px 0 8px}
+#msg{margin:0}
+#msg:not(:empty){margin:16px 0 0;padding:10px 14px;border-radius:6px;border:1px solid var(--line);background:var(--panel)}
+#msg.ok{border-color:var(--green);color:var(--green)}
+#msg.err{border-color:var(--red);color:var(--red)}
+.err{color:var(--red)}
+.map{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,2fr) minmax(0,1fr);gap:16px;margin:20px 0}
+.rack{border:1px solid var(--line);border-radius:8px;padding:14px 16px;background:var(--panel)}
+.rack h2{font-size:13px;font-weight:600;color:var(--mute);margin-bottom:10px}
+.rack .big{font-size:32px;font-weight:700;line-height:1.05;letter-spacing:-.02em;margin-bottom:12px}
+.lamps{display:flex;flex-wrap:wrap;gap:8px}
+.lamp{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:var(--bg);font-size:13px}
+.lamp i{width:10px;height:10px;border-radius:50%;background:var(--c,var(--mute));box-shadow:0 0 0 3px color-mix(in srgb,var(--c,var(--mute)) 22%,transparent);flex:none}
+.lamp small{color:var(--mute)}
+.meter{height:10px;border-radius:5px;background:var(--line);overflow:hidden;margin:10px 0 8px}
+.meter b{display:block;height:100%;background:var(--blue)}
+.meter.full b{background:var(--red)}
+.rack p{margin:0;color:var(--mute);font-size:13px}
+section.panel{border:1px solid var(--line);border-radius:8px;margin:0 0 20px;padding:18px 20px}
+.head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.head .act{margin-left:auto}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th{font-size:12px;font-weight:600;color:var(--mute);text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+tbody tr:hover{background:var(--panel)}
+tbody tr:last-child td{border-bottom:0}
+td.none{color:var(--mute);text-align:center;padding:16px}
+td.pre{white-space:pre-wrap}
+td.fp{overflow-wrap:anywhere;max-width:22em}
+td.acts{white-space:nowrap;text-align:right}
+td small{display:block;color:var(--mute);font:12px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+td .pill+.pill{margin-left:4px}
+td.hw{min-width:11em}
+.when{white-space:nowrap}
+.pill{display:inline-block;padding:1px 9px;border-radius:10px;font-size:12px;font-weight:600;white-space:nowrap;color:var(--c);background:color-mix(in srgb,var(--c) 13%,transparent)}
+.g{--c:var(--green)}.a{--c:var(--amber)}.r{--c:var(--red)}.b{--c:var(--blue)}.m{--c:var(--mute)}
+button{font:inherit;font-size:14px;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button:hover:not(:disabled){border-color:var(--ink)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+button:disabled{opacity:.45;cursor:default}
+button.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+button.danger{color:var(--red)}
+button.danger:hover:not(:disabled){border-color:var(--red)}
+td.acts button+button{margin-left:6px}
+input,select{font:inherit;font-size:16px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+label{display:block;margin:8px 0}
+form.card{border:1px solid var(--blue);border-radius:8px;padding:16px;margin-top:16px;background:var(--panel)}
+form.card h3{margin-top:0}
+fieldset{border:1px solid var(--line);border-radius:6px;margin:10px 0;padding:10px 12px}
+.mount{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.cmd{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin-bottom:12px;background:var(--panel)}
+.cmd pre{white-space:pre-wrap;word-break:break-all;margin:8px 0 0}
+#login{max-width:360px;margin:12vh auto 0;border:1px solid var(--line);border-radius:10px;padding:24px;background:var(--panel)}
+#login h2{margin-bottom:12px}
+#login input{width:100%;margin-top:4px}
+#login button{width:100%;margin-top:12px}
+[hidden]{display:none!important}
+@media(max-width:900px){.map{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){section.panel{padding:14px}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:block;border:0;padding:4px 0;max-width:none;text-align:left}.stack td::before{content:attr(data-l);display:block;color:var(--mute);font:12px/1.4 system-ui,sans-serif}.stack td:empty{display:none}.stack td.acts{text-align:left;padding-top:8px}.stack td.acts::before,.stack td.none::before{content:none}.stack td.none{text-align:center}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="2" width="20" height="5" rx="1.5" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="1" y="9" width="20" height="5" rx="1.5" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="1" y="16" width="20" height="5" rx="1.5" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="17" cy="4.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="11.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="18.5" r="1.3" fill="#e6a23c"/></svg>K8S Appliance</h1>
+  <div class="who" id="bar" hidden>Signed in as <strong id="who"></strong> <button id="logout">Sign out</button></div>
+</div></header>
+
+<div class="wrap">
+<p id="msg" role="status"></p>
+
+<form id="login" hidden>
+  <h2>Sign in</h2>
+  <label>User <input id="login-user" name="username" autocomplete="username" required></label>
+  <label>Password <input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
+  <button class="primary">Sign in</button>
+</form>
+
+<div id="main" hidden>
+  <div class="map">
+    <div class="rack"><h2>Admin nodes</h2><div class="big" id="admin-count">0</div><div class="lamps" id="admin-lamps"></div></div>
+    <div class="rack"><h2>Workers</h2><div class="big" id="worker-count">0</div><div class="lamps" id="worker-lamps"></div></div>
+    <div class="rack"><h2>Discovery</h2><div class="big" id="disc-count">0</div><div class="meter" id="meter"><b id="meter-fill"></b></div><p id="discovery"></p></div>
+  </div>
+
+  <section class="panel">
+    <div class="head"><h2>Workers</h2></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>MAC</th><th>IP</th><th>Hardware</th><th>State</th><th>Pre-config</th><th>Seen</th><th></th></tr></thead>
+      <tbody id="nodes"></tbody>
+    </table></div>
+    <form id="pre" class="card" hidden>
+      <h3>Pre-config for <code id="pre-mac"></code></h3>
+      <label>OS <select id="pre-os" name="os"><option value="alpine">Alpine</option></select></label>
+      <fieldset><legend>Disk to mountpoint</legend><div id="mounts"></div></fieldset>
+      <button class="primary">Save pre-config</button> <button type="button" id="cancel">Cancel</button>
+    </form>
+    <h3>Worker removals, last 24 hours</h3>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Node</th><th>State</th><th>Progress</th></tr></thead>
+      <tbody id="ops"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <div class="head"><h2>Admin nodes</h2><button id="add-admin" class="act primary">Add admin node</button></div>
+    <div class="cmd" id="join-cmd" hidden>
+      Run this command as root on the new node, from the repository directory. It expires at <span id="join-exp" class="when"></span>.
+      <pre id="join-text"></pre>
+    </div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Node</th><th>Internal IP</th><th>VRRP priority</th><th>SSH host key</th><th>Joined</th><th></th></tr></thead>
+      <tbody id="admins"></tbody>
+    </table></div>
+    <h3>Removals and join cleanups, last 24 hours</h3>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Node</th><th>Forced</th><th>Run by</th><th>State</th><th>Progress</th></tr></thead>
+      <tbody id="admin-ops"></tbody>
+    </table></div>
+    <h3>Join requests, last 24 hours</h3>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Address</th><th>State</th><th>Hostname</th><th>SSH host key</th><th>Progress</th><th></th></tr></thead>
+      <tbody id="joins"></tbody>
+    </table></div>
+  </section>
+</div>
+</div>
+
+<script>
+"use strict";
+{
+const $ = (id) => document.getElementById(id);
+let editing = null;
+
+function say(text, cls) { const m = $("msg"); m.textContent = text || ""; m.className = cls || ""; }
+
+async function api(method, path, body) {
+  const opts = { method, headers: {}, credentials: "same-origin" };
+  if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+  const r = await fetch(path, opts);
+  let data = {};
+  try { data = await r.json(); } catch (e) { /* empty body */ }
+  if (r.status === 401 && path !== "/api/login") { show(false); throw new Error("sign in again"); }
+  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  return data;
+}
+
+function show(signedIn, user) {
+  $("login").hidden = signedIn; $("main").hidden = !signedIn; $("bar").hidden = !signedIn;
+  if (signedIn) $("who").textContent = user || "";
+}
+
+function td(text, cls) { const c = document.createElement("td"); c.textContent = text == null ? "" : text; if (cls) c.className = cls; return c; }
+function tdNode(node, cls) { const c = document.createElement("td"); c.append(node); if (cls) c.className = cls; return c; }
+function pill(text, cls) { const s = document.createElement("span"); s.className = "pill " + cls; s.textContent = text; return s; }
+function btn(text, cls, fn, disabled) {
+  const b = document.createElement("button"); b.type = "button"; b.textContent = text; if (cls) b.className = cls;
+  b.disabled = !!disabled; b.onclick = fn; return b;
+}
+function lamp(name, note, colour) {
+  const d = document.createElement("div"); d.className = "lamp"; d.style.setProperty("--c", "var(--" + colour + ")");
+  const i = document.createElement("i"), s = document.createElement("small");
+  s.textContent = note; d.append(i, name, s); return d;
+}
+// Local time, with the full stamp on hover.
+function when(iso) {
+  const c = td("", "when"); if (!iso) return c;
+  const d = new Date(iso);
+  c.textContent = isNaN(d) ? iso : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  c.title = iso; return c;
+}
+// Copy each column head onto its cells, for the stacked phone layout. An empty body gets one row.
+function finish(tbody, empty) {
+  const heads = [...tbody.closest("table").querySelectorAll("th")].map((h) => h.textContent);
+  if (!tbody.children.length) {
+    const tr = document.createElement("tr"), c = td(empty, "none"); c.colSpan = heads.length; tr.append(c); tbody.append(tr); return;
+  }
+  for (const tr of tbody.children) [...tr.children].forEach((c, i) => { c.dataset.l = heads[i] || ""; });
+}
+function stateCls(s) { return { done: "g", failed: "r", running: "b", queued: "a", requested: "a", issued: "m" }[s] || "m"; }
+
+function hardware(f) {
+  const parts = [];
+  if (f.cpu_cores) parts.push(f.cpu_cores + " cores" + (f.cpu_mhz ? " " + (f.cpu_mhz / 1000).toFixed(1) + " GHz" : ""));
+  if (f.memory_bytes) parts.push((f.memory_bytes / 2 ** 30).toFixed(1) + " GiB");
+  if (f.arch) parts.push(f.arch);
+  (f.disks || []).forEach((d) => parts.push("disk " + d.name + (d.size_bytes ? " " + (d.size_bytes / 2 ** 30).toFixed(0) + " GiB" : "")));
+  if ((f.other_macs || []).length) parts.push("other MACs: " + f.other_macs.join(", "));
+  return parts.join(", ");
+}
+
+function clusterState(n) {
+  if (n.k8s_ready === true) return ["Ready", "g"];
+  if (n.k8s_ready === false) return ["NotReady", "a"];
+  return ["Not joined", "m"];
+}
+
+function nodeStatus(n) {
+  if (n.status === "active") return ["Active", "g"];
+  if (n.status === "lost") return ["Lost", "r"];
+  if (n.status === "pre_config") return n.pre_config ? ["Pre-config set", "b"] : ["Waiting for pre-config", "a"];
+  return [n.status || "unknown", "m"];
+}
+
+// Lamp colour for the map: lost and not ready first, then joined, then waiting.
+function lampColour(n) {
+  if (n.status === "lost") return "red";
+  if (n.k8s_ready === false) return "amber";
+  if (n.k8s_ready === true) return "green";
+  return n.pre_config ? "blue" : "amber";
+}
+
+function describePre(p) {
+  if (!p) return "not set";
+  return p.os + (p.mounts && p.mounts.length ? ": " + p.mounts.map((m) => m.disk + " on " + m.mountpoint).join(", ") : "");
+}
+
+async function loadAdmins() {
+  const { nodes, joins, ops } = await api("GET", "/api/admin-nodes");
+  $("admin-count").textContent = nodes.length;
+  $("admin-lamps").replaceChildren(...nodes.map((n) => lamp(n.hostname, n.internal_ip, "green")));
+  const a = $("admins"); a.replaceChildren();
+  for (const n of nodes) {
+    const tr = document.createElement("tr");
+    tr.append(td(n.hostname), td(n.internal_ip, "mono"), td(n.vrrp_priority), td(n.fingerprint, "mono fp"), when(n.joined_at));
+    const act = td("", "acts");
+    act.append(btn("Remove", "", () => removeAdmin(n), nodes.length < 2),
+               btn("Remove dead node", "danger", () => forceRemoveAdmin(n), nodes.length < 2));
+    tr.append(act); a.append(tr);
+  }
+  finish(a, "No admin node.");
+  const o = $("admin-ops"); o.replaceChildren();
+  for (const r of ops) {
+    const tr = document.createElement("tr");
+    tr.append(td(r.node_id), td(r.force ? "yes" : "no"), td(r.controller || "not taken yet"), tdNode(pill(r.state, stateCls(r.state))),
+              td(r.message || r.progress || "", "pre"));
+    o.append(tr);
+  }
+  finish(o, "None in the last 24 hours.");
+  const j = $("joins"); j.replaceChildren();
+  for (const r of joins) {
+    const tr = document.createElement("tr");
+    const expired = r.expired && ["issued", "requested"].includes(r.state);
+    tr.append(td(r.address, "mono"), tdNode(pill(r.state + (expired ? " (expired)" : ""), expired ? "m" : stateCls(r.state))),
+              td(r.hostname || ""), td(r.fingerprint || "", "mono fp"), td(r.message || r.progress || "", "pre"));
+    const act = td("", "acts");
+    if (r.state === "requested" && !r.expired) act.append(btn("Confirm", "primary", () => confirmJoin(r)));
+    if (r.state === "failed" && r.hostname) {
+      act.append(btn("Clean up", "", () => cleanupJoin(r, false)), btn("Clean up (node is gone)", "danger", () => cleanupJoin(r, true)));
+    }
+    tr.append(act); j.append(tr);
+  }
+  finish(j, "None in the last 24 hours.");
+}
+
+async function removeAdmin(n) {
+  say("");
+  if (!confirm("Remove admin node " + n.hostname + " (" + n.internal_ip + ")?\nThe VIPs and the database leader move away, " +
+               "the node leaves etcd, Patroni and k3s, and its services, secrets and cluster data are deleted. " +
+               "It can join again later with a new join command.")) return;
+  try { await api("POST", "/api/admin-nodes/" + encodeURIComponent(n.node_id) + "/remove", { force: false }); say("Removal of " + n.hostname + " queued", "ok"); await loadAdmins(); }
+  catch (e) { say(e.message, "err"); }
+}
+
+async function cleanupJoin(r, force) {
+  say("");
+  const body = { force };
+  if (force) {
+    const want = r.hostname + " is powered off";
+    const typed = prompt("Cleanup of the failed join of " + r.hostname + " without the node: it leaves etcd and k3s. " +
+                         "Power it off first, then type: " + want);
+    if (typed === null) return;
+    if (typed !== want) { say("Not cleaned up: the text must be exactly \"" + want + "\"", "err"); return; }
+    body.confirm = typed;
+  } else if (!confirm("Clean up the failed join of " + r.hostname + " at " + r.address + "?\nThe node leaves etcd, Patroni " +
+                      "and k3s, and its services, secrets and cluster data are deleted. It can join again later.")) return;
+  try { await api("POST", "/api/admin-nodes/join/" + r.join_id + "/cleanup", body); say("Cleanup of " + r.hostname + " queued", "ok"); await loadAdmins(); }
+  catch (e) { say(e.message, "err"); }
+}
+
+async function forceRemoveAdmin(n) {
+  say("");
+  const want = n.hostname + " is powered off";
+  const typed = prompt("Forced removal of " + n.hostname + ". Nothing runs on the node itself: it leaves etcd and k3s, " +
+                       "and its records are deleted. A node that is still running could keep a VIP.\n" +
+                       "Power it off first, then type: " + want);
+  if (typed === null) return;
+  if (typed !== want) { say("Not removed: the text must be exactly \"" + want + "\"", "err"); return; }
+  try { await api("POST", "/api/admin-nodes/" + encodeURIComponent(n.node_id) + "/remove", { force: true, confirm: typed }); say("Forced removal of " + n.hostname + " queued", "ok"); await loadAdmins(); }
+  catch (e) { say(e.message, "err"); }
+}
+
+async function confirmJoin(r) {
+  say("");
+  if (!confirm("Join " + r.hostname + " at " + r.address + "?\nCompare this fingerprint with the one the new node printed:\n" + r.fingerprint)) return;
+  try { await api("POST", "/api/admin-nodes/join/" + r.join_id + "/confirm"); say("Join of " + r.hostname + " confirmed", "ok"); await loadAdmins(); }
+  catch (e) { say(e.message, "err"); }
+}
+
+$("add-admin").onclick = async () => {
+  say("");
+  try {
+    const r = await api("POST", "/api/admin-nodes/join");
+    $("join-text").textContent = r.command;
+    const d = new Date(r.expires_at); $("join-exp").textContent = isNaN(d) ? r.expires_at : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    $("join-cmd").hidden = false;
+    await loadAdmins();
+  } catch (e) { say(e.message, "err"); }
+};
+
+async function load() {
+  await loadAdmins();
+  const { nodes, ops, discovery: d } = await api("GET", "/api/nodes");
+  const full = d.pending >= d.max_pending;
+  $("disc-count").textContent = d.pending + " / " + d.max_pending;
+  $("meter-fill").style.width = Math.min(100, 100 * d.pending / d.max_pending) + "%";
+  $("meter").className = "meter" + (full ? " full" : "");
+  $("discovery").textContent = "Nodes waiting for pre-config. " + d.new_last_hour + " new in the last hour." +
+    (full ? " Discovery is full: new nodes are refused until rows are deprovisioned." : "") +
+    " A node with no pre-config, unseen for 24 hours and with no DHCP lease, is deleted.";
+  $("discovery").className = full ? "err" : "";
+  const ready = nodes.filter((n) => n.k8s_ready === true).length;
+  $("worker-count").textContent = nodes.length ? ready + " of " + nodes.length + " Ready" : "0";
+  $("worker-lamps").replaceChildren(...nodes.map((n) => lamp(n.label || n.current_mac, nodeStatus(n)[0], lampColour(n))));
+  const body = $("nodes"); body.replaceChildren();
+  for (const n of nodes) {
+    const f = n.hw_facts || {}, tr = document.createElement("tr");
+    const [st, sc] = nodeStatus(n), [cl, cc] = clusterState(n);
+    const mac = td(n.current_mac, "mono"), vend = document.createElement("small"); vend.textContent = n.vendor || ""; mac.append(vend);
+    const state = tdNode(pill(st, sc)); state.append(pill(cl, cc));
+    const seen = when(n.last_seen_at), first = document.createElement("small");
+    first.textContent = "found " + when(n.created_at).textContent; seen.append(first);
+    tr.append(mac, td(f.ip || "", "mono"), td(hardware(f), "hw"), state, td(describePre(n.pre_config)), seen);
+    const act = td("", "acts");
+    act.append(btn("Pre-config", "", () => openForm(n)), btn("Reboot", "", () => doReboot(n), !n.pre_config),
+               btn("Deprovision", "danger", () => deprovision(n)));
+    tr.append(act); body.append(tr);
+  }
+  finish(body, "No worker has been discovered yet. Power on a node set to boot from the network.");
+  const o = $("ops"); o.replaceChildren();
+  for (const r of ops) {
+    const tr = document.createElement("tr");
+    tr.append(td(r.node_id, "mono"), tdNode(pill(r.state, stateCls(r.state))), td(r.message || r.progress || "", "pre")); o.append(tr);
+  }
+  finish(o, "None in the last 24 hours.");
+}
+
+async function deprovision(n) {
+  say("");
+  if (!confirm("Deprovision " + n.current_mac + "?\nThe node is drained and powered off, and its record is deleted. " +
+               "Its disks keep their data. If it boots again, it appears as a new node.")) return;
+  try { await api("POST", "/api/nodes/" + n.node_id + "/deprovision"); say("Removal of " + n.current_mac + " queued", "ok"); await load(); }
+  catch (e) { say(e.message, "err"); }
+}
+
+function mountRow(disk, point, fs) {
+  const row = document.createElement("div"); row.className = "mount";
+  const d = document.createElement("input"); d.name = "disk"; d.value = disk || ""; d.placeholder = "disk, e.g. vda"; d.required = true;
+  const p = document.createElement("input"); p.name = "mountpoint"; p.value = point || ""; p.placeholder = "/var/lib/data"; p.required = true;
+  const s = document.createElement("select"); s.name = "fstype";
+  for (const f of ["ext4", "xfs"]) { const o = document.createElement("option"); o.value = o.textContent = f; s.append(o); }
+  s.value = fs || "ext4";
+  row.append(d, p, s, btn("Remove", "", () => row.remove()));
+  return row;
+}
+
+function openForm(n) {
+  editing = n; $("pre").hidden = false; $("pre-mac").textContent = n.current_mac;
+  const box = $("mounts"); box.replaceChildren();
+  const mounts = (n.pre_config && n.pre_config.mounts) || [];
+  mounts.forEach((m) => box.append(mountRow(m.disk, m.mountpoint, m.fstype)));
+  const add = btn("Add mount", "", () => box.insertBefore(mountRow(), add));
+  box.append(add);
+  $("pre").scrollIntoView({ block: "nearest" });
+}
+
+async function doReboot(n) {
+  say("");
+  try { const r = await api("POST", "/api/nodes/" + n.node_id + "/reboot"); say("Reboot sent to " + r.ip + ":" + r.port, "ok"); }
+  catch (e) { say(e.message, "err"); }
+}
+
+$("pre").onsubmit = async (ev) => {
+  ev.preventDefault(); say("");
+  const mounts = [...$("mounts").querySelectorAll("div.mount")].map((r) => ({
+    disk: r.querySelector("[name=disk]").value.trim(),
+    mountpoint: r.querySelector("[name=mountpoint]").value.trim(),
+    fstype: r.querySelector("[name=fstype]").value }));
+  try {
+    await api("PUT", "/api/nodes/" + editing.node_id + "/pre-config", { os: ev.target.os.value, mounts });
+    $("pre").hidden = true; say("Pre-config saved", "ok"); await load();
+  } catch (e) { say(e.message, "err"); }
+};
+$("cancel").onclick = () => { $("pre").hidden = true; };
+
+$("login").onsubmit = async (ev) => {
+  ev.preventDefault(); say("");
+  const f = ev.target;
+  try {
+    const r = await api("POST", "/api/login", { username: f.username.value, password: f.password.value });
+    f.password.value = ""; show(true, r.user); await load();
+  } catch (e) { say(e.message, "err"); }
+};
+$("logout").onclick = async () => { await api("POST", "/api/logout"); show(false); };
+
+(async () => {
+  try { const me = await api("GET", "/api/me"); show(true, me.user); await load(); }
+  catch (e) { show(false); }
+})();
+}
+</script>
+</body>
+</html>

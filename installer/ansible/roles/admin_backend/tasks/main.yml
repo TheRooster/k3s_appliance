@@ -1,0 +1,225 @@
+---
+# Steps 12 (backend part), 13, 14, 15, 16 (backend settings) and 17: the admin backend.
+# Code, unit and its settings, the external nginx front with a self-signed certificate, the
+# backend table privileges and the first admin user. The backend restarts once, by handler.
+- name: Install nginx, Flask and gunicorn
+  ansible.builtin.package:
+    name: "{{ packages.admin_backend }}"
+    state: present
+
+- name: Find nologin, gunicorn and k3s version
+  ansible.builtin.shell: |
+    PATH="$PATH:/usr/sbin:/sbin"
+    command -v nologin
+    command -v gunicorn
+    /usr/local/bin/k3s --version | awk 'NR == 1 { print $3 }'
+  register: backend_probe
+  changed_when: false
+  check_mode: false
+
+- name: Create the backend service account
+  ansible.builtin.user:
+    name: "{{ backend_user }}"
+    system: true
+    create_home: false
+    shell: "{{ backend_probe.stdout_lines[0] }}"
+
+- name: Copy the backend code when it changed
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: sync_dir
+  vars:
+    sync_src: "{{ repo_dir }}/backend/app"
+    sync_dest: "{{ backend_dir }}/app"
+    sync_notify: Restart backend
+
+- name: Grant the backend its tables
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_grants
+  vars:
+    grants_db: "{{ backend_db }}"
+    grants:
+      - { role: appliance_admin, table: admin_users, privs: "SELECT, INSERT, UPDATE" }
+      - { role: appliance_admin, table: worker_nodes, privs: "SELECT, INSERT, UPDATE" }
+      - { role: appliance_admin, table: worker_node_mac_history, privs: "SELECT, INSERT, UPDATE" }
+      - { role: appliance_admin, table: admin_nodes, privs: SELECT }
+      - { role: appliance_admin, table: admin_join_tokens, privs: "SELECT, INSERT, UPDATE" }
+      - { role: appliance_admin, table: node_ops, privs: "SELECT, INSERT" }
+      - { role: appliance_admin, table: lease4, privs: SELECT }
+      - { role: appliance_admin, table: login_failures, privs: "SELECT, INSERT, DELETE" }
+
+# Session signing key. Kept across runs, so logged-in sessions stay valid.
+- name: Generate the session signing key once
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: secret
+  vars:
+    secret_name: backend_session_key
+
+- name: Write the session key environment
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/backend-secret.env"
+    content: "SECRET_KEY={{ secret_backend_session_key }}\n"
+    mode: "0600"
+  notify: Restart backend
+  no_log: true
+
+# Workers get the agent token, which joins workers but not servers.
+- name: Wait for k3s to write the agent token
+  ansible.builtin.wait_for:
+    path: "{{ k3s_agent_token_file }}"
+    timeout: 120
+
+- name: Read the agent token
+  ansible.builtin.slurp:
+    src: "{{ k3s_agent_token_file }}"
+  register: backend_agent_token
+  no_log: true
+
+- name: Write the agent token environment
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/k3s-agent.env"
+    content: "K3S_AGENT_TOKEN={{ backend_agent_token.content | b64decode | trim }}\n"
+    mode: "0600"
+  notify: Restart backend
+  no_log: true
+
+- name: Install the backend unit
+  ansible.builtin.template:
+    src: k8s-admin-backend.service.j2
+    dest: /etc/systemd/system/{{ backend_unit }}.service
+    mode: "0644"
+  notify: Restart backend
+
+- name: Create the backend unit drop-in directory
+  ansible.builtin.file:
+    path: "{{ backend_dropin_dir }}"
+    state: directory
+    mode: "0755"
+
+# REBOOT_PORT is the netcat reboot listener on diskless workers. The discovery script listens
+# on the same port. Workers run the same k3s release as this node's server.
+- name: Write the backend settings
+  ansible.builtin.copy:
+    dest: "{{ backend_dropin_dir }}/{{ item.name }}.conf"
+    content: "{{ item.content }}"
+    mode: "0644"
+  loop:
+    - name: preconfig
+      content: |
+        [Service]
+        Environment=INTERNAL_CIDR={{ internal_cidr }}
+        Environment=REBOOT_PORT={{ reboot_port | default(7777) }}
+    - name: bootstrap
+      content: |
+        [Service]
+        EnvironmentFile={{ appliance_etc_dir }}/k3s-agent.env
+        Environment=K3S_SERVER_URL=https://{{ internal_vip }}:6443
+        Environment=K3S_VERSION={{ backend_probe.stdout_lines[2] }}
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Restart backend
+
+- name: Enable the backend
+  ansible.builtin.systemd:
+    name: "{{ backend_unit }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Apply backend changes now, the admin user needs the current code
+  ansible.builtin.meta: flush_handlers
+
+- name: Check whether the admin user exists
+  ansible.builtin.shell: |
+    psql -tA -d {{ backend_db }} -v u="$ADMIN_USER" <<'SQL'
+    SELECT 1 FROM admin_users WHERE username = :'u';
+    SQL
+  environment: "{{ pg_env | combine({'ADMIN_USER': admin_user}) }}"
+  run_once: true
+  register: backend_admin_exists
+  changed_when: false
+  check_mode: false
+
+- name: Require the admin password for a new admin user
+  ansible.builtin.assert:
+    that: admin_password | default('') | length >= 8
+    fail_msg: Admin user {{ admin_user }} does not exist yet. Supply an admin password of 8 characters or more.
+    quiet: true
+  when: backend_admin_exists.stdout | trim != '1'
+
+# The password goes through the environment, so it never appears in the process list.
+- name: Create the first admin user
+  ansible.builtin.shell: |
+    . {{ appliance_etc_dir }}/backend.env
+    cd {{ backend_dir }}
+    ADMIN_DSN="$ADMIN_DSN" python3 -m app.create_user {{ admin_user | quote }}
+  environment:
+    PYTHONPATH: "{{ appliance_lib_dir }}"
+    PYTHONDONTWRITEBYTECODE: "1"
+    ADMIN_PASSWORD: "{{ admin_password }}"
+  when: backend_admin_exists.stdout | trim != '1'
+  run_once: true
+  no_log: true
+
+- name: Create the install state directory
+  ansible.builtin.file:
+    path: /var/lib/k8s-appliance/install
+    state: directory
+    mode: "0700"
+
+# install.sh reads this marker: a re-run needs no admin password.
+- name: Record that the admin user exists
+  ansible.builtin.copy:
+    dest: /var/lib/k8s-appliance/install/admin-user-created
+    content: "{{ admin_user }}\n"
+    mode: "0600"
+
+- name: Create the TLS directory
+  ansible.builtin.file:
+    path: "{{ backend_tls_dir }}"
+    state: directory
+    mode: "0755"
+
+# Self-signed until an operator replaces it. One certificate for every admin node, so a VIP
+# failover shows the browser the same certificate (join path plan J2).
+- name: Create the admin UI certificate on the controller
+  ansible.builtin.command: >-
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN={{ hostvars[controller_host].ansible_hostname }}
+    -keyout {{ backend_tls_dir }}/admin-ui.key -out {{ backend_tls_dir }}/admin-ui.crt
+  args:
+    creates: "{{ backend_tls_dir }}/admin-ui.key"
+  delegate_to: "{{ controller_host }}"
+  run_once: true
+
+- name: Copy the admin UI certificate from the controller
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: controller_file
+  vars:
+    cf_src: "{{ backend_tls_dir }}/{{ item.name }}"
+    cf_mode: "{{ item.mode }}"
+    cf_notify: Restart nginx
+  loop:
+    - { name: admin-ui.key, mode: "0600" }
+    - { name: admin-ui.crt, mode: "0644" }
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Set the certificate modes
+  ansible.builtin.file:
+    path: "{{ backend_tls_dir }}/{{ item.name }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { name: admin-ui.key, mode: "0600" }
+    - { name: admin-ui.crt, mode: "0644" }
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Write the external nginx site (admin UI on the external VIP only)
+  ansible.builtin.template:
+    src: k8s-appliance-external.conf.j2
+    dest: /etc/nginx/conf.d/k8s-appliance-external.conf
+    mode: "0644"
+  notify: Restart nginx

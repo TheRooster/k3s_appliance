@@ -1,0 +1,7 @@
+---
+- name: Restart reconcilers
+  ansible.builtin.systemd:
+    name: "{{ item }}-reconciler"
+    state: restarted
+    daemon_reload: true
+  loop: "{{ reconciler_apps }}"

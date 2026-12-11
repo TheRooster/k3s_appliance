@@ -1,0 +1,180 @@
+---
+# Step 11: reconciliation daemons for haproxy, keepalived, iptables and nginx (design doc 8).
+# Package copy, two database roles, one restricted service account, four units, and the seeds
+# for the nginx, iptables and keepalived templates. Only iptables-reconciler runs as root.
+# haproxy has no template until the haproxy role. Its daemon waits and logs until then.
+- name: Install the reconciler dependencies
+  ansible.builtin.package:
+    name: "{{ packages.reconcilers }}"
+    state: present
+
+- name: Find nologin, systemctl and nginx
+  ansible.builtin.shell: |
+    PATH="$PATH:/usr/sbin:/sbin"
+    command -v nologin
+    command -v systemctl
+    command -v nginx
+  register: reconcilers_bin
+  changed_when: false
+  check_mode: false
+
+- name: Create the reconciler service account
+  ansible.builtin.user:
+    name: "{{ reconciler_user }}"
+    system: true
+    create_home: false
+    shell: "{{ reconcilers_bin.stdout_lines[0] }}"
+
+- name: Record the node id once
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/node-id"
+    content: "{{ ansible_hostname }}\n"
+    mode: "0644"
+    force: false
+
+- name: Copy the reconciler package when it changed
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: sync_dir
+  vars:
+    sync_src: "{{ repo_dir }}/reconciler"
+    sync_dest: "{{ appliance_lib_dir }}/reconciler"
+    sync_notify: Restart reconcilers
+
+- name: Create the reconciler and admin database roles
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_role
+  vars:
+    db_role: "{{ item }}"
+    db_role_db: "{{ reconciler_db }}"
+  loop: [reconciler, appliance_admin]
+
+- name: Grant the config table privileges
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_grants
+  vars:
+    grants_db: "{{ reconciler_db }}"
+    grants:
+      - { role: reconciler, table: config_templates, privs: SELECT }
+      - { role: reconciler, table: config_data, privs: SELECT }
+      - { role: reconciler, table: config_rendered, privs: SELECT }
+      - { role: reconciler, table: config_apply_status, privs: "SELECT, INSERT, UPDATE" }
+      - { role: reconciler, table: admin_nodes, privs: SELECT }
+      - { role: appliance_admin, table: config_templates, privs: "SELECT, INSERT, UPDATE" }
+      - { role: appliance_admin, table: config_data, privs: "SELECT, INSERT, UPDATE" }
+      - { role: appliance_admin, table: config_rendered, privs: "SELECT, INSERT, UPDATE, DELETE" }
+      - { role: appliance_admin, table: config_apply_status, privs: SELECT }
+
+- name: Write the reconciler environment
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/reconciler.env"
+    content: |
+      RECONCILER_DSN=postgresql://reconciler:{{ secret_reconciler_db_password }}@{{ reconciler_dsn_host }}:5432/{{ reconciler_db }}
+      RECONCILE_INTERVAL={{ reconcile_interval | default(300) }}
+    owner: root
+    group: "{{ reconciler_user }}"
+    mode: "0640"
+  notify: Restart reconcilers
+  no_log: true
+
+- name: Write the admin database environment
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/backend.env"
+    content: |
+      ADMIN_DSN=postgresql://appliance_admin:{{ secret_appliance_admin_db_password }}@{{ reconciler_dsn_host }}:5432/{{ reconciler_db }}
+    mode: "0600"
+  no_log: true
+
+# The restricted account replaces files by rename, so it owns the directories it writes to.
+- name: Give the service account the managed directory and token map
+  ansible.builtin.file:
+    path: "{{ item }}"
+    owner: "{{ reconciler_user }}"
+  loop: ["{{ appliance_etc_dir }}/managed", "{{ appliance_etc_dir }}/managed/nginx-bootstrap-tokens.map"]
+
+- name: Check which reconciled config directories exist
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/etc/haproxy, /etc/keepalived]
+  register: reconcilers_dirs
+
+- name: Let the service account write the reconciled config directories
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    group: "{{ reconciler_user }}"
+    mode: g+w
+  loop: "{{ reconcilers_dirs.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+# Reload and config test need root. These sudo rules allow nothing else.
+- name: Allow the service account to reload its services
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/k8s-reconciler
+    content: |
+      # Managed by installer/ansible (role reconcilers).
+      {{ reconciler_user }} ALL=(root) NOPASSWD: {{ reconcilers_bin.stdout_lines[1] }} reload nginx, {{ reconcilers_bin.stdout_lines[1] }} reload-or-restart haproxy, {{ reconcilers_bin.stdout_lines[1] }} reload keepalived, {{ reconcilers_bin.stdout_lines[2] }} -t
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Write the nginx template data (no tokens yet)
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/nginx-data.json"
+    content: '{"tokens": {}}'
+    mode: "0644"
+
+- name: Create the directory of seeded template copies
+  ansible.builtin.file:
+    path: "{{ reconciler_templates_dir }}"
+    state: directory
+    mode: "0755"
+
+# A template is seeded when the repository version differs from the copy seeded last time.
+# The copy is written after the seed, so a failed seed runs again on the next run.
+- name: Compare the templates with the copies seeded last time
+  ansible.builtin.command: cmp -s {{ repo_dir }}/templates/config/{{ item.app }}.j2 {{ reconciler_templates_dir }}/{{ item.app }}.j2
+  loop: "{{ reconciler_seeds }}"
+  loop_control:
+    label: "{{ item.app }}"
+  register: reconcilers_cmp
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Seed the changed templates and their data
+  ansible.builtin.shell: |
+    . {{ appliance_etc_dir }}/backend.env
+    ADMIN_DSN="$ADMIN_DSN" python3 -m reconciler.seed {{ item.item.app }} {{ repo_dir }}/templates/config/{{ item.item.app }}.j2 \
+      --data {{ appliance_etc_dir }}/{{ item.item.app }}-data.json --scope {{ item.item.scope }} {{ '--keep-data' if item.item.keep else '' }}
+  environment:
+    PYTHONPATH: "{{ appliance_lib_dir }}"
+  loop: "{{ reconcilers_cmp.results | rejectattr('rc', 'equalto', 0) | list }}"
+  loop_control:
+    label: "{{ item.item.app }}"
+
+- name: Record the seeded templates
+  ansible.builtin.copy:
+    src: "{{ repo_dir }}/templates/config/{{ item.app }}.j2"
+    dest: "{{ reconciler_templates_dir }}/{{ item.app }}.j2"
+    mode: "0644"
+  loop: "{{ reconciler_seeds }}"
+  loop_control:
+    label: "{{ item.app }}"
+
+- name: Install the reconciler units
+  ansible.builtin.template:
+    src: reconciler.service.j2
+    dest: /etc/systemd/system/{{ item }}-reconciler.service
+    mode: "0644"
+  loop: "{{ reconciler_apps }}"
+  notify: Restart reconcilers
+
+- name: Enable the reconcilers
+  ansible.builtin.systemd:
+    name: "{{ item }}-reconciler"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: "{{ reconciler_apps }}"

@@ -1,0 +1,55 @@
+---
+- name: Create the etcd account
+  ansible.builtin.user:
+    name: etcd
+    system: true
+    home: /var/lib/etcd
+    create_home: false
+    shell: /sbin/nologin
+
+- name: Create the etcd data directory
+  ansible.builtin.file:
+    path: /var/lib/etcd
+    state: directory
+    owner: etcd
+    group: etcd
+    mode: "0700"
+
+- name: Install the etcd {{ etcd_release }} binaries
+  ansible.builtin.shell: |
+    set -e
+    /usr/local/bin/etcd --version 2>/dev/null | grep -q "etcd Version: {{ etcd_release | regex_replace('^v', '') }}$" && exit 0
+    arch={{ {'aarch64': 'arm64', 'x86_64': 'amd64'}[ansible_architecture] }}
+    name=etcd-{{ etcd_release }}-linux-$arch
+    work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+    curl -fsSL --retry 3 -o "$work/$name.tar.gz" https://github.com/etcd-io/etcd/releases/download/{{ etcd_release }}/$name.tar.gz
+    tar -xzf "$work/$name.tar.gz" -C "$work"
+    install -m 0755 "$work/$name/etcd" "$work/$name/etcdctl" "$work/$name/etcdutl" /usr/local/bin/
+    restorecon -F /usr/local/bin/etcd /usr/local/bin/etcdctl /usr/local/bin/etcdutl 2>/dev/null || true
+    echo changed
+  register: etcd_release_install
+  changed_when: "'changed' in etcd_release_install.stdout"
+  notify: Restart etcd
+
+- name: Write the etcd unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/etcd.service
+    content: |
+      [Unit]
+      Description=etcd key-value store
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=notify
+      User=etcd
+      EnvironmentFile=/etc/default/etcd
+      ExecStart=/usr/local/bin/etcd
+      Restart=on-failure
+      RestartSec=5
+      LimitNOFILE=65536
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+  notify: Restart etcd

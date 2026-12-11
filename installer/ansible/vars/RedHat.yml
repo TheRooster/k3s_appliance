@@ -1,0 +1,25 @@
+---
+# Package names for the Red Hat family (Rocky, Alma, RHEL 9). Needs EPEL, CRB and ISC's Kea repo
+# (common role). EPEL's Kea links Postgres 13 libraries, which conflict with the Postgres 16 stream.
+# A cluster runs one distribution, so these versions never meet the Debian ones.
+pkg_manager: dnf
+# The AppStream module stream that supplies Postgres.
+pg_module_stream: "postgresql:16"
+# ISC's package repo for EL9 (user decision 2026-12-10). Kea 3.0 loads Postgres support as a hook.
+isc_kea_repo: kea-3-0
+isc_kea_gpg_key: https://dl.cloudsmith.io/public/isc/kea-3-0/gpg.B16C44CD45514C3C.key
+# Not packaged for EL9: etcd comes from the project's release tarball, Patroni from PyPI in a venv.
+etcd_release: v3.5.36
+patroni_pip: "patroni[etcd3]==4.1.5"
+packages:
+  etcd: [openssl, tar]
+  postgres_patroni: [postgresql-server, postgresql-contrib, python3-pip, python3-psycopg2]
+  app_db: [python3-alembic, python3-psycopg2, isc-kea-admin, isc-kea-pgsql]
+  kea: [isc-kea-dhcp4, isc-kea-pgsql]
+  tftp_ipxe: [ipxe-bootimgs-x86, ipxe-bootimgs-aarch64, tftp-server]
+  nginx_internal: [nginx]
+  iptables: [iptables-nft, python3-jinja2]
+  keepalived: [keepalived, python3-jinja2]
+  reconcilers: [python3-psycopg2, python3-jinja2, sudo]
+  haproxy: [haproxy]
+  admin_backend: [nginx, python3-flask, python3-gunicorn, openssl, hwdata]

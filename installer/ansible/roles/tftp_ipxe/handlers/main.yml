@@ -1,0 +1,11 @@
+---
+- name: Restart tftpd-hpa
+  ansible.builtin.systemd:
+    name: tftpd-hpa
+    state: restarted
+
+- name: Restart the TFTP socket
+  ansible.builtin.systemd:
+    name: tftp.socket
+    state: restarted
+    daemon_reload: true

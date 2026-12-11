@@ -1,0 +1,129 @@
+"""Per-node bootstrap script (design doc 5.3). The script is the operation library for the
+node's OS plus the call sequence rendered from the config_templates row
+('bootstrap-script', <os>) against worker_nodes.pre_config. It is built when asked and not stored."""
+import hashlib
+import hmac
+import os
+import re
+import secrets
+
+from flask import Blueprint, Response, current_app, jsonify, request
+from jinja2 import Environment, StrictUndefined
+
+from . import inventory, tokens
+from .db import get_db
+
+APP = "bootstrap-script"
+bp = Blueprint("bootstrap", __name__)
+HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+DISK = re.compile(r"^[A-Za-z0-9_.-]+$")
+PACKAGES = {"alpine": ["curl", "iptables", "ip6tables"]}
+
+
+class Unavailable(Exception):
+    """The script cannot be built. The message says why."""
+
+
+def _py(value):
+    """Python literal for str, int, list and dict values. repr() quotes any string safely."""
+    if isinstance(value, (str, int, float, bool, type(None))):
+        return repr(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_py(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join("%s: %s" % (_py(k), _py(v)) for k, v in sorted(value.items())) + "}"
+    raise TypeError("cannot render %s" % type(value).__name__)
+
+
+def _env():
+    env = Environment(undefined=StrictUndefined, keep_trailing_newline=True)
+    env.filters["py"] = _py
+    return env
+
+
+def new_token():
+    """43 URL-safe characters, 256 bits. Fits the nginx allowlist pattern [A-Za-z0-9_-]{32,128}."""
+    return secrets.token_urlsafe(32)
+
+
+def build_context(node_id, label, pre, settings, complete_url):
+    os_name = pre.get("os")
+    for m in pre.get("mounts", []):
+        if not DISK.match(m["disk"]):
+            raise Unavailable("disk name %r is not safe to use" % m["disk"])
+    hostname = label if label and HOSTNAME.match(label) else "node-" + node_id[:8]
+    if not settings.get("k3s_server") or not settings.get("k3s_token"):
+        raise Unavailable("the admin node has no k3s join settings")
+    return {
+        "node_id": node_id, "hostname": hostname, "os": os_name,
+        "packages": PACKAGES.get(os_name, []),
+        "mounts": pre.get("mounts", []),
+        "k3s_server": settings["k3s_server"], "k3s_token": settings["k3s_token"],
+        "k3s_version": settings.get("k3s_version") or None,
+        # Stable per node, so a rebooted node passes the k3s node password check under the same name.
+        "node_password": hmac.new(settings["k3s_token"].encode(), b"node-password:" + node_id.encode(),
+                                  hashlib.sha256).hexdigest(),
+        "labels": {"appliance/node-id": node_id}, "complete_url": complete_url,
+    }
+
+
+def render_script(node_id, settings, lib_dir, complete_url):
+    """Return the script text for node_id. Raise Unavailable instead of returning a partial script."""
+    db = get_db()
+    with db.cursor() as cur:
+        cur.execute("SELECT label, pre_config FROM worker_nodes WHERE node_id = %s", (node_id,))
+        row = cur.fetchone()
+        if row is None:
+            raise Unavailable("unknown node")
+        label, pre = row
+        if not pre:
+            raise Unavailable("the node has no pre_config")
+        cur.execute("SELECT template FROM config_templates WHERE app_name = %s AND app_version = %s",
+                    (APP, pre["os"]))
+        tpl = cur.fetchone()
+    if tpl is None:
+        raise Unavailable("no bootstrap template for %s" % pre["os"])
+    try:
+        with open(os.path.join(lib_dir, "%s_ops.py" % pre["os"])) as f:
+            library = f.read()
+    except OSError:
+        raise Unavailable("no operation library for %s" % pre["os"])
+    try:
+        calls = _env().from_string(tpl[0]).render(**build_context(node_id, label, pre, settings, complete_url))
+    except Unavailable:
+        raise
+    except Exception as exc:
+        raise Unavailable("template does not render: %s" % exc)
+    return library.rstrip("\n") + "\n\n\n" + calls
+
+
+def settings_from(cfg):
+    return {"k3s_server": cfg["K3S_SERVER_URL"], "k3s_token": cfg["K3S_AGENT_TOKEN"],
+            "k3s_version": cfg["K3S_VERSION"]}
+
+
+@bp.get("/bootstrap/<token>")
+def fetch(token):
+    """Serve the script to the node that holds token. nginx already rejected unlisted tokens.
+    The token works once: it is removed after the script is built, before it is returned."""
+    if request.headers.get("X-Appliance-Listener") != "internal":
+        return jsonify(error="not found"), 404
+    db = get_db()
+    node_id = tokens.lookup(db, token)
+    # The node id nginx took from its map must match the database.
+    if node_id is None or node_id != request.headers.get("X-Node-Id"):
+        return jsonify(error="not found"), 404
+    # The token stays valid when the address is wrong, so the real node can still use it.
+    with db.cursor() as cur:
+        cur.execute("SELECT current_mac::text FROM worker_nodes WHERE node_id = %s", (node_id,))
+        mac = cur.fetchone()
+    db.rollback()
+    if mac is None or inventory.leased_mac(db) != mac[0]:
+        return jsonify(error="this address has no current DHCP lease for the node's MAC"), 403
+    try:
+        script = render_script(node_id, settings_from(current_app.config), current_app.config["BOOTSTRAP_LIB_DIR"],
+                               "http://%s/inventory/complete" % current_app.config["INTERNAL_IP"])
+    except Unavailable as exc:
+        return jsonify(error=str(exc)), 409
+    tokens.revoke(db, token)
+    return Response(script, mimetype="text/x-python", headers={"Cache-Control": "no-store"})

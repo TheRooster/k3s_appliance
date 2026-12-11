@@ -1,0 +1,38 @@
+---
+# A remote admin node gets the controller's repository at the same path, repo_dir, so every role
+# reads the same templates and code there (join path plan J2). Copied only when the content differs.
+- name: Pack the repository on the controller
+  ansible.builtin.shell: |
+    cd {{ repo_dir | quote }}
+    set -- installer templates backend reconciler migrations alembic.ini
+    find "$@" -type f ! -path '*/__pycache__/*' ! -name '._*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64
+    tar --exclude __pycache__ --exclude '._*' -czf {{ stage_repo_tar }} "$@"
+  delegate_to: "{{ controller_host }}"
+  run_once: true
+  register: stage_repo_pack
+  changed_when: false
+  check_mode: false
+
+- name: Read the hash of the staged copy
+  ansible.builtin.command: cat {{ repo_dir }}/.repo-hash
+  register: stage_repo_have
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Replace the staged copy
+  when: stage_repo_have.stdout != stage_repo_pack.stdout
+  block:
+    - name: Empty {{ repo_dir }}
+      ansible.builtin.shell: rm -rf {{ repo_dir | quote }} && install -d -m 0755 {{ repo_dir | quote }}
+
+    - name: Unpack the repository
+      ansible.builtin.unarchive:
+        src: "{{ stage_repo_tar }}"
+        dest: "{{ repo_dir }}"
+
+    - name: Record the hash
+      ansible.builtin.copy:
+        dest: "{{ repo_dir }}/.repo-hash"
+        content: "{{ stage_repo_pack.stdout }}"
+        mode: "0644"

@@ -1,0 +1,24 @@
+---
+# Table privileges, granted only when one is missing.
+# Vars: grants (list of {role, table, privs}, privs as "SELECT, INSERT"), grants_db.
+- name: Grant the missing table privileges in {{ grants_db }}
+  ansible.builtin.shell: |
+    q() { psql -v ON_ERROR_STOP=1 -qtA -d {{ grants_db }} "$@"; }
+    # One row per privilege: has_table_privilege with a list is true when any one is held.
+    missing="$(q -c "SELECT count(*) FROM (VALUES
+      {{ rows | join(', ') }}
+      ) v(r, t, p) WHERE NOT has_table_privilege(r, t, p)")"
+    [ "$missing" = 0 ] && exit 0
+    q <<'SQL'
+    {% for g in grants %}
+    GRANT {{ g.privs }} ON {{ g.table }} TO {{ g.role }};
+    {% endfor %}
+    SQL
+    echo changed
+  vars:
+    rows: >-
+      {% set out = [] %}{% for g in grants %}{% for p in g.privs.split(',') %}{% set _ = out.append("('" ~ g.role ~ "', '" ~ g.table ~ "', '" ~ (p | trim) ~ "')") %}{% endfor %}{% endfor %}{{ out }}
+  environment: "{{ pg_env }}"
+  run_once: true
+  register: common_grants
+  changed_when: "'changed' in common_grants.stdout"

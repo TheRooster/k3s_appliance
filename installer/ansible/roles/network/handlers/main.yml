@@ -1,0 +1,18 @@
+---
+- name: Reload systemd-networkd
+  ansible.builtin.shell: |
+    networkctl reload
+    networkctl reconfigure {{ internal_iface | quote }}
+  failed_when: false
+
+- name: Apply netplan
+  ansible.builtin.command: netplan apply
+
+- name: Bring up the internal interface
+  ansible.builtin.command: ifup {{ internal_iface | quote }}
+  failed_when: false
+
+- name: Activate the NetworkManager connection
+  ansible.builtin.shell: |
+    nmcli connection reload
+    nmcli connection up k8s-appliance-internal

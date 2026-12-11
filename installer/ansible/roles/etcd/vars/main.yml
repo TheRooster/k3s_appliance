@@ -1,0 +1,10 @@
+---
+etcd_pki: /etc/etcd/pki
+etcd_data_dir: /var/lib/etcd/default
+# etcdctl against the controller's member (delegated tasks), with the controller's server cert.
+etcdctl_env:
+  ETCDCTL_API: "3"
+  ETCDCTL_ENDPOINTS: https://{{ hostvars[controller_host].internal_ip }}:2379
+  ETCDCTL_CACERT: "{{ etcd_pki }}/ca.crt"
+  ETCDCTL_CERT: "{{ etcd_pki }}/server.crt"
+  ETCDCTL_KEY: "{{ etcd_pki }}/server.key"

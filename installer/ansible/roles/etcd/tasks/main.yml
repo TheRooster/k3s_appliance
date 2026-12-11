@@ -1,0 +1,293 @@
+---
+# Step 3: etcd on the internal static address, with TLS. Step 2 of 4.3: a joining node becomes a
+# new member (join path plan J3). Client certs for Patroni and k3s land in /etc/etcd/pki
+# (client-patroni.*, client-k3s.*). The controller issues every leaf cert, and every admin node gets
+# a copy of the CA key, so any of them can be the controller (deprovision plan D1b). A member joins
+# as a learner and is promoted once it has synced (join path design rule 7).
+- name: Install etcd packages
+  ansible.builtin.package:
+    name: "{{ packages.etcd }}"
+    state: present
+
+# Where the distribution packages no etcd (EL9), the release binaries and a unit stand in for
+# the package: same account, data dir and /etc/default/etcd, so the rest of the role is shared.
+- name: Install etcd from the release tarball
+  ansible.builtin.include_tasks: release.yml
+  when: etcd_release is defined
+
+- name: Create the etcd PKI directory
+  ansible.builtin.file:
+    path: "{{ etcd_pki }}"
+    state: directory
+    mode: "0755"
+
+- name: Refuse a controller without the etcd CA key
+  ansible.builtin.stat:
+    path: "{{ etcd_pki }}/ca.key"
+  register: etcd_ca_key
+  delegate_to: "{{ controller_host }}"
+  run_once: true
+
+- name: Stop when the controller cannot issue certificates
+  ansible.builtin.assert:
+    that: etcd_ca_key.stat.exists or (is_controller and mode | default('bootstrap') == 'bootstrap')
+    fail_msg: >-
+      {{ controller_host }} holds no etcd CA key ({{ etcd_pki }}/ca.key). It joined before admin
+      nodes got a copy. Issue this join from the admin node that bootstrapped the cluster: that
+      join copies the key to every admin node.
+    quiet: true
+
+- name: Create the etcd CA
+  ansible.builtin.shell: |
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=k8s-appliance-etcd-ca" \
+      -keyout ca.key -out ca.crt 2>/dev/null
+    chmod 0600 ca.key
+  args:
+    chdir: "{{ etcd_pki }}"
+    creates: "{{ etcd_pki }}/ca.crt"
+  when: is_controller
+
+- name: Issue leaf certificates signed by the CA
+  ansible.builtin.shell: |
+    openssl req -newkey rsa:2048 -nodes -subj "/CN={{ item.cn }}" -keyout {{ item.name }}.key -out {{ item.name }}.csr 2>/dev/null
+    printf 'extendedKeyUsage=serverAuth,clientAuth\n%s\n' "{{ ('subjectAltName=' ~ item.san) if item.san else '' }}" > {{ item.name }}.ext
+    openssl x509 -req -in {{ item.name }}.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 \
+      -extfile {{ item.name }}.ext -out {{ item.name }}.crt 2>/dev/null
+    rm -f {{ item.name }}.csr {{ item.name }}.ext
+    chmod 0600 {{ item.name }}.key
+  args:
+    chdir: "{{ etcd_pki }}"
+    creates: "{{ etcd_pki }}/{{ item.name }}.crt"
+  loop:
+    - { name: server, cn: "etcd-{{ ansible_hostname }}", san: "IP:{{ internal_ip }},IP:127.0.0.1,DNS:{{ ansible_hostname }}" }
+    - { name: client-patroni, cn: patroni, san: "" }
+    - { name: client-k3s, cn: k3s, san: "" }
+  loop_control:
+    label: "{{ item.name }}"
+  when: is_controller
+
+# Another node gets the CA cert, the shared client certs, and a server cert issued for it on the
+# controller. A node that has its server cert already keeps it.
+- name: Check for the server certificate of this node
+  ansible.builtin.stat:
+    path: "{{ etcd_pki }}/server.crt"
+  register: etcd_server_crt
+  when: not is_controller
+
+- name: Issue the server certificate of this node on the controller
+  ansible.builtin.shell: |
+    d=issued/{{ inventory_hostname }}
+    install -d -m 0700 "$d"
+    openssl req -newkey rsa:2048 -nodes -subj "/CN=etcd-{{ ansible_hostname }}" -keyout "$d/server.key" -out "$d/server.csr" 2>/dev/null
+    printf 'extendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=IP:{{ internal_ip }},IP:127.0.0.1,DNS:{{ ansible_hostname }}\n' > "$d/server.ext"
+    # A random serial: several nodes issue with the same CA, and each keeps its own serial file.
+    openssl x509 -req -in "$d/server.csr" -CA ca.crt -CAkey ca.key -set_serial "0x$(openssl rand -hex 16)" \
+      -days 3650 -extfile "$d/server.ext" -out "$d/server.crt" 2>/dev/null
+    rm -f "$d/server.csr" "$d/server.ext"
+    chmod 0600 "$d/server.key"
+  args:
+    chdir: "{{ etcd_pki }}"
+  delegate_to: "{{ controller_host }}"
+  when: not is_controller and not etcd_server_crt.stat.exists
+
+- name: Copy the certificates from the controller
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: controller_file
+  vars:
+    cf_src: "{{ etcd_pki }}/{{ item.src }}"
+    cf_dest: "{{ etcd_pki }}/{{ item.dest }}"
+    cf_mode: "0600"
+  loop:
+    - { src: ca.crt, dest: ca.crt }
+    - { src: client-patroni.crt, dest: client-patroni.crt }
+    - { src: client-patroni.key, dest: client-patroni.key }
+    - { src: client-k3s.crt, dest: client-k3s.crt }
+    - { src: client-k3s.key, dest: client-k3s.key }
+    - { src: "issued/{{ inventory_hostname }}/server.crt", dest: server.crt }
+    - { src: "issued/{{ inventory_hostname }}/server.key", dest: server.key }
+  loop_control:
+    label: "{{ item.dest }}"
+  when: not is_controller and not etcd_server_crt.stat.exists
+
+# Every admin node holds the CA key, so a join or removal can run from any of them (D1b).
+- name: Copy the etcd CA key from the controller
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: controller_file
+  vars:
+    cf_src: "{{ etcd_pki }}/ca.key"
+    cf_mode: "0600"
+  when: not is_controller
+
+# Modes are explicit: openssl run from Ansible creates every file with mode 0600.
+- name: Set owner and mode of the CA and the server certificate
+  ansible.builtin.file:
+    path: "{{ etcd_pki }}/{{ item.name }}"
+    owner: etcd
+    group: etcd
+    mode: "{{ item.mode }}"
+  loop:
+    - { name: ca.crt, mode: "0644" }
+    - { name: server.crt, mode: "0644" }
+    - { name: server.key, mode: "0600" }
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Make the client certificates readable
+  ansible.builtin.file:
+    path: "{{ etcd_pki }}/{{ item }}"
+    mode: "0644"
+  loop: [client-patroni.crt, client-k3s.crt]
+
+# The initial-cluster settings count only for the first start of a member. A member that has
+# data keeps the lines it started with, so a re-run never rewrites them.
+- name: Read the current etcd config
+  ansible.builtin.slurp:
+    src: /etc/default/etcd
+  register: etcd_current
+  failed_when: false
+
+# The package starts a default member at install time, so member data alone proves nothing.
+# The marker is written when that default data goes and this role's config takes over.
+- name: Check for member data under this role's config
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: ["{{ etcd_data_dir }}/member", /etc/etcd/.configured]
+  register: etcd_member_check
+
+- name: Set etcd_has_member
+  ansible.builtin.set_fact:
+    etcd_has_member: "{{ etcd_member_check.results | map(attribute='stat.exists') | min }}"
+
+# A joining node starts with the current members plus itself. etcd refuses a list that differs
+# from its membership, and a dead admin node may be absent from the play.
+- name: Read the etcd members for a joining node
+  ansible.builtin.shell: |
+    etcdctl member list -w json | python3 -c '
+    import json, sys
+    me = "https://{{ internal_ip }}:2380"
+    print(",".join("%s=%s" % (m["name"], u) for m in json.load(sys.stdin)["members"]
+                   for u in m.get("peerURLs", []) if m.get("name") and u != me))'
+  environment: "{{ etcdctl_env }}"
+  delegate_to: "{{ controller_host }}"
+  register: etcd_join_members
+  changed_when: false
+  check_mode: false
+  when: mode | default('bootstrap') == 'join' and not etcd_has_member
+
+- name: Set the initial cluster settings
+  ansible.builtin.set_fact:
+    etcd_initial_cluster: >-
+      {%- if etcd_has_member and etcd_current.content is defined -%}
+      {{ (etcd_current.content | b64decode | regex_search('(?m)^ETCD_INITIAL_CLUSTER=(.*)$', '\1')) | first }}
+      {%- elif mode | default('bootstrap') == 'join' -%}
+      {{ etcd_join_members.stdout | trim }},{{ ansible_hostname }}=https://{{ internal_ip }}:2380
+      {%- else -%}
+      {{ ansible_hostname }}=https://{{ internal_ip }}:2380
+      {%- endif -%}
+    etcd_initial_state: >-
+      {%- if etcd_has_member and etcd_current.content is defined -%}
+      {{ (etcd_current.content | b64decode | regex_search('(?m)^ETCD_INITIAL_CLUSTER_STATE=(.*)$', '\1')) | first }}
+      {%- elif mode | default('bootstrap') == 'join' -%}existing
+      {%- else -%}new{%- endif -%}
+
+- name: Write the etcd config read by the packaged unit
+  ansible.builtin.template:
+    src: etcd.default.j2
+    dest: /etc/default/etcd
+    mode: "0644"
+  notify: Restart etcd
+
+# The package starts etcd with default settings at install time. That data dir holds a member
+# with the wrong name and URLs, so it goes once, before the first start with our config.
+- name: Remove the data dir of the package default member
+  ansible.builtin.shell: |
+    systemctl stop etcd
+    rm -rf {{ etcd_data_dir | quote }}
+    touch /etc/etcd/.configured
+  args:
+    creates: /etc/etcd/.configured
+  notify: Restart etcd
+
+- name: Retry etcd when it exits (boot race with the static address)
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: restart_on_failure
+  vars:
+    unit: etcd
+
+# The controller adds a joining node as a learner before that node starts etcd.
+- name: Add this node as an etcd learner on the controller
+  ansible.builtin.shell: |
+    m="$(etcdctl member list -w json)"
+    echo "$m" | grep -q '"https://{{ internal_ip }}:2380"' && exit 0
+    # etcd refuses a membership change while any member is down ("unhealthy cluster").
+    out="$(etcdctl member add {{ ansible_hostname | quote }} --peer-urls=https://{{ internal_ip }}:2380 --learner 2>&1)" || {
+      echo "etcd refused the new member: $out. Remove a dead admin node first." >&2; exit 1; }
+    echo changed
+  environment: "{{ etcdctl_env }}"
+  delegate_to: "{{ controller_host }}"
+  register: etcd_add
+  changed_when: "'changed' in etcd_add.stdout"
+  when: mode | default('bootstrap') == 'join'
+
+- name: Enable etcd
+  ansible.builtin.systemd:
+    name: etcd
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Apply etcd config changes now, Patroni needs etcd next
+  ansible.builtin.meta: flush_handlers
+
+# A learner does not count for quorum. Promotion fails until it has caught up with the leader.
+- name: Promote this node from learner to voting member
+  ansible.builtin.shell: |
+    id="$(etcdctl member list -w json | python3 -c '
+    import json, sys
+    for m in json.load(sys.stdin)["members"]:
+        if "https://{{ internal_ip }}:2380" in m.get("peerURLs", []) and m.get("isLearner"):
+            print("%x" % m["ID"])')"
+    [ -n "$id" ] || exit 0
+    etcdctl member promote "$id" >/dev/null
+    echo changed
+  environment: "{{ etcdctl_env }}"
+  delegate_to: "{{ controller_host }}"
+  register: etcd_promote
+  until: etcd_promote.rc == 0
+  retries: 30
+  delay: 2
+  changed_when: "'changed' in etcd_promote.stdout"
+  when: mode | default('bootstrap') == 'join'
+
+# This node's member answers a health check only with quorum (a linearizable read). Every member
+# is not required: a run must work while another admin node is down.
+- name: Wait for this etcd member to be healthy
+  ansible.builtin.command: etcdctl endpoint health
+  environment: "{{ etcdctl_env | combine({'ETCDCTL_ENDPOINTS': 'https://' ~ internal_ip ~ ':2379'}) }}"
+  register: etcd_health
+  until: etcd_health.rc == 0
+  retries: 30
+  delay: 2
+  changed_when: false
+  check_mode: false
+
+# Patroni and k3s list every member, so one etcd failure stops neither. The list comes from etcd,
+# so a run on one node (install.sh) sees the same members as a run over every admin node.
+- name: Read the etcd client addresses
+  ansible.builtin.shell: |
+    etcdctl member list -w json | python3 -c '
+    import json, sys
+    urls = [u for m in json.load(sys.stdin)["members"] for u in m.get("clientURLs", [])]
+    print(",".join(sorted(urls)))'
+  environment: "{{ etcdctl_env }}"
+  register: etcd_members
+  changed_when: false
+  check_mode: false
+  failed_when: etcd_members.rc != 0 or not etcd_members.stdout
+
+- name: Set the etcd client address list
+  ansible.builtin.set_fact:
+    etcd_client_urls: "{{ etcd_members.stdout | trim }}"

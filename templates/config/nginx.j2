@@ -1,0 +1,4 @@
+# Managed by the K8S Appliance reconciler. Bootstrap token allowlist: token node_id;
+{% for token, node in tokens | dictsort -%}
+{{ token }} {{ node }};
+{% endfor -%}

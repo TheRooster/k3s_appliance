@@ -1,0 +1,103 @@
+---
+# Steps 1 and 6 of 4.1, step 1 of 4.3: the static internal address of this admin node
+# (internal_ip, a host var on a join run). Writes the config of the network manager in use, so the
+# address survives a reboot, then makes sure the address is up now.
+- name: Find the network manager
+  ansible.builtin.shell: |
+    # netplan first: it renders for networkd or NetworkManager, and owns their config files.
+    if [ -d /etc/netplan ] && command -v netplan >/dev/null 2>&1; then echo netplan
+    elif systemctl is-active --quiet NetworkManager 2>/dev/null && command -v nmcli >/dev/null 2>&1; then echo nm
+    elif systemctl is-active --quiet systemd-networkd 2>/dev/null; then echo networkd
+    elif [ -f /etc/network/interfaces ]; then echo ifupdown
+    else echo none; fi
+  register: network_manager
+  changed_when: false
+  check_mode: false
+
+- name: Refuse a host without a supported network manager
+  ansible.builtin.fail:
+    msg: >-
+      No supported network manager (netplan, NetworkManager, systemd-networkd, ifupdown). Assign
+      {{ internal_ip }}/{{ internal_prefix }} to {{ internal_iface }}, then re-run.
+  when: network_manager.stdout == 'none'
+
+- name: Write the systemd-networkd unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/network/20-k8s-appliance-internal.network
+    content: |
+      [Match]
+      Name={{ internal_iface }}
+
+      [Network]
+      Address={{ internal_ip }}/{{ internal_prefix }}
+    mode: "0644"
+  when: network_manager.stdout == 'networkd'
+  notify: Reload systemd-networkd
+
+- name: Write the netplan file
+  ansible.builtin.copy:
+    dest: /etc/netplan/60-k8s-appliance-internal.yaml
+    content: |
+      network:
+        version: 2
+        ethernets:
+          {{ internal_iface }}:
+            addresses: [{{ internal_ip }}/{{ internal_prefix }}]
+    mode: "0600"
+  when: network_manager.stdout == 'netplan'
+  notify: Apply netplan
+
+# A keyfile connection, so the address survives a reboot. Static, no DHCP, no default route.
+- name: Write the NetworkManager connection
+  ansible.builtin.copy:
+    dest: /etc/NetworkManager/system-connections/k8s-appliance-internal.nmconnection
+    content: |
+      [connection]
+      id=k8s-appliance-internal
+      type=ethernet
+      interface-name={{ internal_iface }}
+      autoconnect-priority=100
+
+      [ipv4]
+      method=manual
+      address1={{ internal_ip }}/{{ internal_prefix }}
+      never-default=true
+
+      [ipv6]
+      method=disabled
+    mode: "0600"
+  when: network_manager.stdout == 'nm'
+  notify: Activate the NetworkManager connection
+
+- name: Source interfaces.d from the ifupdown config
+  ansible.builtin.lineinfile:
+    path: /etc/network/interfaces
+    regexp: interfaces\.d
+    line: source /etc/network/interfaces.d/*
+  when: network_manager.stdout == 'ifupdown'
+
+- name: Write the ifupdown stanza
+  ansible.builtin.copy:
+    dest: /etc/network/interfaces.d/k8s-appliance-internal
+    content: |
+      auto {{ internal_iface }}
+      iface {{ internal_iface }} inet static
+          address {{ internal_ip }}/{{ internal_prefix }}
+    mode: "0644"
+  when: network_manager.stdout == 'ifupdown'
+  notify: Bring up the internal interface
+
+- name: Apply the network manager changes now
+  ansible.builtin.meta: flush_handlers
+
+# Whatever the manager did, the address must be up before the services bind to it.
+- name: Make sure {{ internal_ip }} is up on {{ internal_iface }}
+  ansible.builtin.shell: |
+    has() { ip -o -4 addr show dev {{ internal_iface | quote }} | awk '{ split($4, a, "/"); print a[1] }' | grep -qx {{ internal_ip | quote }}; }
+    ip link set {{ internal_iface | quote }} up
+    has && exit 0
+    ip addr add {{ (internal_ip ~ '/' ~ internal_prefix) | quote }} dev {{ internal_iface | quote }}
+    has || { echo "could not assign {{ internal_ip }} to {{ internal_iface }}" >&2; exit 1; }
+    echo changed
+  register: network_addr
+  changed_when: "'changed' in network_addr.stdout"

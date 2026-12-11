@@ -1,0 +1,205 @@
+---
+# Join path plan J1: what a node needs to issue and run joins. The appliance SSH key pair
+# (design rule 3), the node's admin_nodes row, and the root service k8s-admin-join that runs
+# site.yml for a confirmed join request. The backend reads only the public key.
+- name: Create the secrets directory
+  ansible.builtin.file:
+    path: "{{ appliance_secrets_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# One key pair per cluster, on every admin node, so any of them can be the controller.
+- name: Generate the appliance SSH key pair once on the controller
+  ansible.builtin.command: ssh-keygen -q -t ed25519 -N '' -C k8s-appliance -f {{ admin_join_ssh_key | quote }}
+  args:
+    creates: "{{ admin_join_ssh_key }}"
+  delegate_to: "{{ controller_host }}"
+  run_once: true
+
+- name: Copy the appliance SSH key pair from the controller
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: controller_file
+  vars:
+    cf_src: "{{ item.src }}"
+    cf_dest: "{{ item.dest }}"
+    cf_mode: "{{ item.mode }}"
+  loop:
+    - { src: "{{ admin_join_ssh_key }}", dest: "{{ admin_join_ssh_key }}", mode: "0600" }
+    - { src: "{{ admin_join_ssh_key }}.pub", dest: "{{ admin_join_ssh_key }}.pub", mode: "0644" }
+    - { src: "{{ admin_join_ssh_key }}.pub", dest: "{{ admin_join_pubkey }}", mode: "0644" }
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Read the appliance SSH public key
+  ansible.builtin.slurp:
+    src: "{{ admin_join_pubkey }}"
+  register: admin_join_pub
+
+- name: Create the SSH directory of root
+  ansible.builtin.file:
+    path: /root/.ssh
+    state: directory
+    mode: "0700"
+
+# The controller of a later join reaches this node as root, from the admin block only. join.sh
+# writes the same line on a new node.
+- name: Authorize the appliance key for root from the admin block
+  ansible.builtin.lineinfile:
+    path: /root/.ssh/authorized_keys
+    regexp: "{{ (admin_join_pub.content | b64decode).split()[1] | regex_escape }}"
+    line: from="{{ admin_block_cidrs }}" {{ (admin_join_pub.content | b64decode) | trim }}
+    create: true
+    mode: "0600"
+
+- name: Create the admin join database role
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_role
+  vars:
+    db_role: admin_join
+    db_role_db: "{{ admin_join_db }}"
+
+# Kea's delete trigger on lease4 updates its lease statistics tables. Their names depend on the
+# Kea schema version, so they are read from the database.
+- name: Find the Kea lease statistics tables
+  ansible.builtin.command:
+    argv: [psql, -qtA, -d, "{{ admin_join_db }}", -c, "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'lease4%stat%' ORDER BY 1"]
+  environment: "{{ pg_env }}"
+  run_once: true
+  register: admin_join_lease_stats
+  changed_when: false
+
+- name: Grant the admin join tables
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_grants
+  vars:
+    grants_db: "{{ admin_join_db }}"
+    grants: >-
+      {% set out = admin_join_grants | list %}{% for t in admin_join_lease_stats.stdout_lines %}{% set _ = out.append({'role': 'admin_join', 'table': t, 'privs': 'SELECT, INSERT, UPDATE'}) %}{% endfor %}{{ out }}
+    admin_join_grants:
+      - { role: admin_join, table: admin_nodes, privs: "SELECT, INSERT, DELETE" }
+      - { role: admin_join, table: admin_join_tokens, privs: "SELECT, UPDATE" }
+      - { role: admin_join, table: node_ops, privs: "SELECT, UPDATE" }
+      # Worker deprovision (deprovision plan D1): rows, leases and the bootstrap token allowlist.
+      - { role: admin_join, table: worker_nodes, privs: "SELECT, DELETE" }
+      - { role: admin_join, table: worker_node_mac_history, privs: "SELECT, DELETE" }
+      - { role: admin_join, table: lease4, privs: "SELECT, DELETE" }
+      - { role: admin_join, table: config_data, privs: "SELECT, INSERT, UPDATE, DELETE" }
+      - { role: admin_join, table: config_templates, privs: SELECT }
+      - { role: admin_join, table: config_rendered, privs: "SELECT, INSERT, UPDATE, DELETE" }
+      # Admin node removal (deprovision plan D2): the removed node's per-node rows.
+      - { role: admin_join, table: config_apply_status, privs: "SELECT, DELETE" }
+
+- name: Read the node id and the SSH host key
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: ["{{ appliance_etc_dir }}/node-id", /etc/ssh/ssh_host_ed25519_key.pub]
+  register: admin_join_self
+
+# The first node records itself. Joined nodes get their row from the join service.
+- name: Record this node in admin_nodes
+  ansible.builtin.shell: |
+    PGPASSWORD="$PW" psql -h {{ internal_vip }} -U admin_join -d {{ admin_join_db }} -v ON_ERROR_STOP=1 -qtA \
+      -v id="$NODE_ID" -v ip={{ internal_ip }} -v iface={{ internal_iface }} -v key="$HOST_KEY" <<'SQL'
+    INSERT INTO admin_nodes (node_id, hostname, internal_ip, internal_iface, vrrp_priority, ssh_host_key)
+    VALUES (:'id', :'id', :'ip', :'iface', 150, :'key') ON CONFLICT DO NOTHING RETURNING 'changed';
+    SQL
+  environment:
+    PW: "{{ secret_admin_join_db_password }}"
+    NODE_ID: "{{ admin_join_self.results[0].content | b64decode | trim }}"
+    HOST_KEY: "{{ (admin_join_self.results[1].content | b64decode).split()[:2] | join(' ') }}"
+  register: admin_join_record
+  changed_when: "'changed' in admin_join_record.stdout"
+  when: mode | default('bootstrap') == 'bootstrap'
+
+- name: Create the join state and log directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop: ["{{ admin_join_state_dir }}", /var/log/k8s-admin-join]
+
+- name: Write the admin join environment
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/admin-join.env"
+    content: |
+      ADMIN_JOIN_DSN=postgresql://admin_join:{{ secret_admin_join_db_password }}@{{ internal_vip }}:5432/{{ admin_join_db }}
+      APPLIANCE_SSH_KEY={{ admin_join_ssh_key }}
+      ADMIN_JOIN_KNOWN_HOSTS={{ admin_join_state_dir }}/known_hosts
+      POWEROFF_IMAGE={{ poweroff_image | default('docker.io/library/busybox:stable') }}
+    mode: "0600"
+  notify: Restart admin join
+  no_log: true
+
+# Root: it runs ansible-playbook on this node and over SSH on the others.
+- name: Install the admin join unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/k8s-admin-join.service
+    content: |
+      [Unit]
+      Description=K8S Appliance admin node join controller
+      After=network-online.target patroni.service
+      Wants=network-online.target
+
+      [Service]
+      EnvironmentFile={{ appliance_etc_dir }}/admin-join.env
+      Environment=PYTHONPATH={{ appliance_lib_dir }}
+      Environment=ADMIN_JOIN_RUN=1
+      ExecStart={{ ansible_python.executable }} -m reconciler.admin_join
+      Restart=always
+      RestartSec=5
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+  notify: Restart admin join
+
+- name: Enable the admin join service
+  ansible.builtin.systemd:
+    name: k8s-admin-join
+    enabled: true
+    state: started
+    daemon_reload: true
+
+# A joined node gets the install inputs that install.sh records on the first node, so a later
+# install.sh run there converges this node alone (MODE=bootstrap is the local run). Never replaced.
+- name: Create the install state directory of a joined node
+  ansible.builtin.file:
+    path: "{{ admin_join_install_dir }}"
+    state: directory
+    mode: "0700"
+  when: mode | default('bootstrap') == 'join'
+
+- name: Record the install inputs of a joined node
+  ansible.builtin.copy:
+    dest: "{{ admin_join_install_dir }}/{{ item.name }}"
+    content: "{{ item.content }}"
+    mode: "0600"
+    force: false
+  loop:
+    - name: inputs
+      content: |
+        CIDR={{ internal_cidr }}
+        EXTERNAL_VIP={{ external_vip }}
+        INTERNAL_IFACE={{ internal_iface }}
+        INTERNAL_IP={{ internal_ip }}
+        ADMIN_USER={{ admin_user }}
+        PG_DATA_DIR={{ pg_data_dir | default('') }}
+        HA_POSTURE={{ ha_posture }}
+        MODE=bootstrap
+        {% for k in admin_join_passthrough if lookup('vars', k, default='') | string | length %}
+        {{ k | upper }}={{ lookup('vars', k) }}
+        {% endfor %}
+    - name: play-inputs.json
+      content: >-
+        {{ dict(admin_join_inputs | zip(admin_join_inputs | map('extract', vars)))
+           | combine({'mode': 'bootstrap'})
+           | combine(dict(admin_join_passthrough | select('in', vars) | zip(admin_join_passthrough | select('in', vars) | map('extract', vars))))
+           | to_json }}
+  loop_control:
+    label: "{{ item.name }}"
+  when: mode | default('bootstrap') == 'join'

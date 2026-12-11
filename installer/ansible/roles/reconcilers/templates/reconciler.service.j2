@@ -1,0 +1,15 @@
+[Unit]
+Description=K8S Appliance {{ item }} config reconciler
+After=network-online.target patroni.service
+Wants=network-online.target
+
+[Service]
+User={{ 'root' if item == 'iptables' else reconciler_user }}
+EnvironmentFile={{ appliance_etc_dir }}/reconciler.env
+Environment=PYTHONPATH={{ appliance_lib_dir }}
+ExecStart={{ ansible_python.executable }} -m reconciler.daemon {{ item }}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

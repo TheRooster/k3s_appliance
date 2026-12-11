@@ -1,0 +1,51 @@
+---
+# Step 16: bootstrap script generation. The operation library for the backend, and the Alpine
+# template in config_templates (app bootstrap-script, version alpine).
+- name: Create the operation library directory
+  ansible.builtin.file:
+    path: /opt/k8s-appliance/bootstrap
+    state: directory
+    mode: "0755"
+
+- name: Install the operation library
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /opt/k8s-appliance/bootstrap/
+    mode: "0644"
+  with_fileglob: "{{ repo_dir }}/templates/bootstrap/*_ops.py"
+  notify: Restart backend
+
+- name: Create the directory of stored template copies
+  ansible.builtin.file:
+    path: "{{ appliance_etc_dir }}/templates"
+    state: directory
+    mode: "0755"
+
+# Stored when the repository version differs from the copy stored last time. The copy is
+# written after the store, so a failed store runs again on the next run.
+- name: Compare the Alpine template with the copy stored last time
+  ansible.builtin.command: >-
+    cmp -s {{ repo_dir }}/templates/bootstrap/alpine.j2 {{ appliance_etc_dir }}/templates/bootstrap-alpine.j2
+  register: bootstrap_cmp
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Store the Alpine bootstrap template
+  ansible.builtin.shell: |
+    . {{ appliance_etc_dir }}/backend.env
+    ADMIN_DSN="$ADMIN_DSN" python3 - {{ repo_dir }}/templates/bootstrap/alpine.j2 <<'PY'
+    import os, sys
+    import psycopg2
+    from reconciler.pipeline import set_template
+    set_template(psycopg2.connect(os.environ["ADMIN_DSN"]), "bootstrap-script", "alpine", open(sys.argv[1]).read())
+    PY
+  environment:
+    PYTHONPATH: "{{ appliance_lib_dir }}"
+  when: bootstrap_cmp.rc != 0
+
+- name: Record the stored template
+  ansible.builtin.copy:
+    src: "{{ repo_dir }}/templates/bootstrap/alpine.j2"
+    dest: "{{ appliance_etc_dir }}/templates/bootstrap-alpine.j2"
+    mode: "0644"

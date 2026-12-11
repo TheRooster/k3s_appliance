@@ -1,0 +1,20 @@
+---
+# Copy a code directory from the repository when its content differs.
+# Vars: sync_src, sync_dest, sync_notify (handler to run after a copy).
+# __pycache__ and macOS AppleDouble files stay out of the comparison and the copy.
+- name: Compare {{ sync_dest }} with the repository
+  ansible.builtin.command: diff -rq -x __pycache__ -x '._*' {{ sync_src }} {{ sync_dest }}
+  register: common_sync_diff
+  changed_when: false
+  failed_when: common_sync_diff.rc > 1 and 'No such file' not in common_sync_diff.stderr
+  check_mode: false
+
+- name: Copy {{ sync_dest }}
+  ansible.builtin.shell: |
+    install -d -m 0755 {{ sync_dest | dirname }}
+    rm -rf {{ sync_dest }}
+    cp -R {{ sync_src }} {{ sync_dest }}
+    find {{ sync_dest }} \( -name __pycache__ -o -name '._*' \) -prune -exec rm -rf {} +
+    chmod -R u=rwX,go=rX {{ sync_dest }}
+  when: common_sync_diff.rc != 0
+  notify: "{{ sync_notify }}"

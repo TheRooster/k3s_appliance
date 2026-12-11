@@ -1,0 +1,123 @@
+---
+# Step 4: Postgres under Patroni, with etcd as the DCS. The first node bootstraps the cluster.
+# A joining node finds the leader in etcd and starts as a streaming replica (join path plan J4).
+- name: Install Postgres and Patroni
+  ansible.builtin.package:
+    name: "{{ packages.postgres_patroni }}"
+    state: present
+
+# Where the distribution packages no Patroni (EL9), a venv from PyPI and a unit stand in for it.
+- name: Install Patroni from PyPI
+  ansible.builtin.include_tasks: pip.yml
+  when: patroni_pip is defined
+
+- name: Find the Postgres server binaries, newest first
+  ansible.builtin.shell: |
+    if command -v pg_config >/dev/null 2>&1; then d="$(pg_config --bindir)"
+    else d="$(ls -d /usr/lib/postgresql/*/bin /usr/pgsql-*/bin 2>/dev/null | sort -V | tail -1)"; fi
+    [ -x "$d/postgres" ] || d="$(dirname "$(command -v postgres)")"
+    echo "$d"
+    "$d/postgres" --version | sed -E 's/[^0-9]*([0-9]+).*/\1/'
+  register: patroni_pg
+  changed_when: false
+  check_mode: false
+
+- name: Read the postgres account
+  ansible.builtin.getent:
+    database: passwd
+    key: postgres
+
+- name: Set the Postgres facts
+  ansible.builtin.set_fact:
+    pg_bin_dir: "{{ patroni_pg.stdout_lines[0] }}"
+    pg_version: "{{ patroni_pg.stdout_lines[1] }}"
+    pg_data_dir_final: >-
+      {{ pg_data_dir | default('', true) or
+         (getent_passwd.postgres[4] ~ '/' ~ patroni_pg.stdout_lines[1] ~ '/patroni') }}
+
+- name: Generate the Postgres superuser and replication passwords once
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: secret
+  vars:
+    secret_name: "{{ item }}"
+  loop: [patroni_superuser_password, patroni_replication_password]
+
+# The package default cluster must go before Patroni starts, or both want port 5432.
+- name: Drop the package default cluster before the first Patroni start
+  ansible.builtin.shell: |
+    command -v pg_lsclusters >/dev/null 2>&1 || exit 0
+    pg_lsclusters -h | awk '$2 == "main" { print $1 }' | while read -r ver; do
+      pg_dropcluster --stop "$ver" main
+    done
+  args:
+    creates: "{{ patroni_conf }}"
+
+# Postgres binds the VIP, which keepalived may assign after Postgres starts at boot.
+- name: Allow binding addresses this host does not hold yet
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/91-k8s-appliance-nonlocal-bind.conf
+    content: "net.ipv4.ip_nonlocal_bind = 1\n"
+    mode: "0644"
+
+- name: Read the live nonlocal bind setting
+  ansible.builtin.slurp:
+    src: /proc/sys/net/ipv4/ip_nonlocal_bind
+  register: patroni_nonlocal
+
+- name: Apply nonlocal bind now
+  ansible.builtin.command: sysctl -q -w net.ipv4.ip_nonlocal_bind=1
+  when: patroni_nonlocal.content | b64decode | trim != '1'
+  changed_when: true
+
+- name: Create the parent of the data directory
+  ansible.builtin.file:
+    path: "{{ pg_data_dir_final | dirname }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0700"
+
+- name: Give Patroni its etcd client certificate
+  ansible.builtin.file:
+    path: "{{ etcd_pki }}/{{ item }}"
+    owner: postgres
+    group: postgres
+  loop: [client-patroni.key, client-patroni.crt]
+
+- name: Create the Patroni config directory
+  ansible.builtin.file:
+    path: "{{ patroni_conf | dirname }}"
+    state: directory
+    mode: "0755"
+
+- name: Write the Patroni config
+  ansible.builtin.template:
+    src: config.yml.j2
+    dest: "{{ patroni_conf }}"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  notify: Restart patroni
+  no_log: true
+
+- name: Enable Patroni
+  ansible.builtin.systemd:
+    name: patroni
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Apply Patroni config changes now, the database roles need Postgres next
+  ansible.builtin.meta: flush_handlers
+
+# A joining node clones the leader with a base backup, then streams from it (4.3 step 3).
+- name: Wait for Postgres on this node to run under Patroni
+  ansible.builtin.uri:
+    url: http://{{ internal_ip }}:8008/health
+  register: patroni_health
+  until: patroni_health.status == 200
+  retries: 90
+  delay: 5
+  changed_when: false
+  check_mode: false

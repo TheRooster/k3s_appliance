@@ -1,0 +1,47 @@
+---
+# The venv sees the system psycopg2, so pip builds nothing. The unit runs Patroni as postgres,
+# like the Debian package does.
+- name: Install {{ patroni_pip }} in /opt/patroni
+  ansible.builtin.shell: |
+    set -e
+    want={{ patroni_pip | quote }}
+    [ -x /opt/patroni/bin/patroni ] && [ "$(cat /opt/patroni/.requirement 2>/dev/null)" = "$want" ] && exit 0
+    python3 -m venv --system-site-packages /opt/patroni
+    /opt/patroni/bin/pip install -q --upgrade "$want"
+    echo "$want" > /opt/patroni/.requirement
+    restorecon -RF /opt/patroni 2>/dev/null || true
+    echo changed
+  register: patroni_pip_install
+  changed_when: "'changed' in patroni_pip_install.stdout"
+  notify: Restart patroni
+
+- name: Link the Patroni commands
+  ansible.builtin.file:
+    src: /opt/patroni/bin/{{ item }}
+    dest: /usr/local/bin/{{ item }}
+    state: link
+  loop: [patroni, patronictl]
+
+- name: Write the Patroni unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/patroni.service
+    content: |
+      [Unit]
+      Description=Patroni, Postgres high availability
+      After=network-online.target etcd.service
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=postgres
+      Group=postgres
+      ExecStart=/opt/patroni/bin/patroni {{ patroni_conf }}
+      ExecReload=/bin/kill -HUP $MAINPID
+      KillMode=process
+      TimeoutSec=30
+      Restart=on-failure
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+  notify: Restart patroni

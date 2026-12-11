@@ -1,0 +1,89 @@
+---
+# Step 5: Kea DHCPv4 on the internal interface, leases and hosts in Postgres (the app_db role
+# made the role, database and schema). The boot classes come from the tftp_ipxe map
+# (was kea_boot.py): each client architecture gets its iPXE binary over TFTP, and a client that
+# already runs iPXE gets the HTTP script.
+- name: Install the Kea DHCPv4 server
+  ansible.builtin.package:
+    name: "{{ packages.kea }}"
+    state: present
+
+- name: Find the Kea binary, account and unit
+  ansible.builtin.shell: |
+    PATH="$PATH:/usr/sbin:/sbin"
+    command -v kea-dhcp4
+    for u in _kea kea; do getent passwd "$u" >/dev/null && { echo "$u"; break; }; done
+    for u in kea-dhcp4-server isc-kea-dhcp4-server kea-dhcp4; do
+      systemctl list-unit-files "$u.service" --no-legend 2>/dev/null | grep -q . && { echo "$u"; break; }
+    done
+  register: kea_probe
+  changed_when: false
+  check_mode: false
+  failed_when: kea_probe.stdout_lines | length != 3
+
+# Kea 2.7 and later load the Postgres backend as a hook. Older builds have it built in.
+- name: Find the Kea Postgres hook
+  ansible.builtin.shell: |
+    ls /usr/lib*/kea/hooks/libdhcp_pgsql.so /usr/lib/*/kea/hooks/libdhcp_pgsql.so 2>/dev/null | head -1
+  register: kea_pgsql_probe
+  changed_when: false
+  check_mode: false
+
+- name: Set the Kea facts
+  ansible.builtin.set_fact:
+    kea_bin: "{{ kea_probe.stdout_lines[0] }}"
+    kea_user: "{{ kea_probe.stdout_lines[1] }}"
+    kea_unit: "{{ kea_probe.stdout_lines[2] }}"
+    kea_pgsql_hook: "{{ kea_pgsql_probe.stdout | trim }}"
+
+- name: Require an upstream resolver for the DHCP clients
+  ansible.builtin.assert:
+    that: upstream_dns | length > 0
+    fail_msg: No upstream resolver found on this host. Set DNS_SERVERS, for example 192.0.2.53.
+    quiet: true
+
+- name: Generate the Kea database password once
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: secret
+  vars:
+    secret_name: kea_db_password
+
+- name: Write the Kea config
+  ansible.builtin.template:
+    src: kea-dhcp4.conf.j2
+    dest: "{{ kea_conf }}"
+    owner: root
+    group: "{{ kea_user }}"
+    mode: "0640"
+    # AppArmor lets kea-dhcp4 read only under /etc/kea, so the check runs on a copy there.
+    validate: >-
+      sh -c 'cp "$1" {{ kea_conf }}.check && {{ kea_bin }} -t {{ kea_conf }}.check; rc=$?;
+      rm -f {{ kea_conf }}.check; exit $rc' sh %s
+  notify: Restart kea
+  no_log: true
+
+- name: Create the Kea unit drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/{{ kea_unit }}.service.d
+    state: directory
+    mode: "0755"
+
+# Patroni being started does not mean Postgres accepts connections yet, so retry on failure.
+- name: Start Kea after Patroni and retry on failure
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/{{ kea_unit }}.service.d/override.conf
+    content: |
+      [Unit]
+      After=patroni.service
+      [Service]
+      Restart=on-failure
+      RestartSec=5
+    mode: "0644"
+  notify: Restart kea
+
+- name: Enable Kea
+  ansible.builtin.systemd:
+    name: "{{ kea_unit }}"
+    enabled: true
+    state: started

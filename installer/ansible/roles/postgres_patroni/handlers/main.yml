@@ -1,0 +1,7 @@
+---
+# A reload (SIGHUP) applies a config change without stopping Postgres. A restart of Patroni
+# would stop the leader's Postgres, and every service that writes through the VIP with it.
+- name: Restart patroni
+  ansible.builtin.systemd:
+    name: patroni
+    state: reloaded

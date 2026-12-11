@@ -1,0 +1,69 @@
+---
+# Step 7: internal nginx on the internal address only.
+#   /ipxe/       iPXE scripts and boot images
+#   /bootstrap/  per-node bootstrap scripts, gated by the token allowlist map (design doc 8.9)
+# The allowlist map starts empty. The nginx reconciler owns it after that.
+- name: Install nginx
+  ansible.builtin.package:
+    name: "{{ packages.nginx_internal }}"
+    state: present
+
+# The packaged default site listens on every address, which includes the external NIC.
+- name: Read the default site link
+  ansible.builtin.stat:
+    path: /etc/nginx/sites-enabled/default
+  register: nginx_default_site
+
+- name: Disable the packaged default site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  when:
+    - nginx_default_site.stat.islnk | default(false)
+    - nginx_default_site.stat.lnk_source == '/etc/nginx/sites-available/default'
+  notify: Restart nginx
+
+- name: Create the iPXE web root
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: ["{{ nginx_ipxe_root }}", "{{ nginx_ipxe_root }}/images", "{{ nginx_tokens_map | dirname }}"]
+
+# Architecture neutral: iPXE fills in ${buildarch}. The worker_boot role replaces the body.
+- name: Write the first iPXE script when none exists
+  ansible.builtin.copy:
+    dest: "{{ nginx_ipxe_root }}/boot.ipxe"
+    content: |
+      #!ipxe
+      echo K8S Appliance boot, client architecture ${buildarch}
+      exit
+    mode: "0644"
+    force: false
+
+- name: Create the empty token allowlist when none exists
+  ansible.builtin.copy:
+    dest: "{{ nginx_tokens_map }}"
+    content: "# token node_id;\n"
+    mode: "0644"
+    force: false
+
+- name: Write the internal nginx site
+  ansible.builtin.template:
+    src: k8s-appliance-internal.conf.j2
+    dest: "{{ nginx_internal_conf }}"
+    mode: "0644"
+  notify: Restart nginx
+
+- name: Retry nginx when it exits (boot race with the static address)
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: restart_on_failure
+  vars:
+    unit: nginx
+
+- name: Enable nginx
+  ansible.builtin.systemd:
+    name: nginx
+    enabled: true
+    state: started

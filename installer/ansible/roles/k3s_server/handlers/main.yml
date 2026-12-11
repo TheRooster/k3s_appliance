@@ -1,0 +1,13 @@
+---
+# k3s exits when etcd has no leader at start. A join makes etcd 2 members with no fault tolerance,
+# and a stall of the new member (EL9 reloads the SELinux policy when k3s-selinux installs) costs
+# quorum for about a minute. Retries cover that window.
+- name: Restart k3s
+  ansible.builtin.systemd:
+    name: k3s
+    state: restarted
+    daemon_reload: true
+  register: k3s_restart
+  until: k3s_restart is succeeded
+  retries: 6
+  delay: 20

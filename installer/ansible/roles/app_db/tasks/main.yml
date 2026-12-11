@@ -1,0 +1,101 @@
+---
+# Kea role, database and native schema (was in step 5), then the Alembic migrations
+# (was run_app_migrations in steps 13, 14 and 19).
+- name: Install kea-admin and Alembic
+  ansible.builtin.package:
+    name: "{{ packages.app_db }}"
+    state: present
+
+# Every statement here goes to the Patroni leader through the internal VIP, once per play.
+- name: Wait for the Postgres leader to accept connections
+  ansible.builtin.command: "{{ pg_bin_dir }}/pg_isready -q -h {{ internal_vip }}"
+  register: app_db_ready
+  until: app_db_ready.rc == 0
+  retries: 30
+  delay: 2
+  changed_when: false
+  check_mode: false
+
+- name: Generate the Kea database password once
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: secret
+  vars:
+    secret_name: kea_db_password
+
+# The login probe also corrects a password that drifted from the secret file. Only a refused
+# login resets it. Any other error (a busy or moving leader) fails this try, and the task retries.
+- name: Create the Kea database role, or reset its password when login fails
+  ansible.builtin.shell: |
+    out="$(PGUSER={{ app_db_user }} PGPASSWORD="$KEA_PW" PGCONNECT_TIMEOUT=10 psql -d postgres -tAc 'select 1' 2>&1)" && exit 0
+    case "$out" in
+      *"password authentication failed"*|*'role "{{ app_db_user }}" does not exist'*) ;;
+      *) echo "login probe for {{ app_db_user }} failed: $out" >&2; exit 1 ;;
+    esac
+    psql -d postgres -v ON_ERROR_STOP=1 -qtA -v pw="$KEA_PW" <<'SQL'
+    SELECT 'CREATE ROLE {{ app_db_user }} LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{{ app_db_user }}')\gexec
+    ALTER ROLE {{ app_db_user }} PASSWORD :'pw';
+    SQL
+    echo changed
+  environment: "{{ pg_env | combine({'KEA_PW': secret_kea_db_password}) }}"
+  run_once: true
+  register: app_db_role
+  until: app_db_role.rc == 0
+  retries: 5
+  delay: 6
+  changed_when: "'changed' in app_db_role.stdout"
+  no_log: true
+
+- name: Create the Kea database
+  ansible.builtin.shell: |
+    psql -d postgres -tAc "select 1 from pg_database where datname = '{{ app_db_name }}'" | grep -q 1 && exit 0
+    psql -d postgres -v ON_ERROR_STOP=1 -qc 'CREATE DATABASE {{ app_db_name }} OWNER {{ app_db_user }}'
+    echo changed
+  environment: "{{ pg_env }}"
+  run_once: true
+  no_log: true
+  register: app_db_create
+  changed_when: "'changed' in app_db_create.stdout"
+
+- name: Apply the Kea native schema when missing
+  ansible.builtin.shell: |
+    set -- pgsql -h {{ internal_vip }} -n {{ app_db_name }} -u {{ app_db_user }} -p "$KEA_PW"
+    kea-admin db-version "$@" >/dev/null 2>&1 && exit 0
+    kea-admin db-init "$@"
+    echo changed
+  environment:
+    KEA_PW: "{{ secret_kea_db_password }}"
+    PATH: "{{ ansible_env.PATH }}:/usr/sbin:/sbin"
+  run_once: true
+  register: app_db_schema
+  changed_when: "'changed' in app_db_schema.stdout"
+  no_log: true
+
+# The postgres user may not read the repository, so Alembic runs from a world-readable copy.
+- name: Copy the migrations where the postgres user can read them
+  ansible.builtin.copy:
+    src: "{{ repo_dir }}/{{ item }}"
+    dest: "{{ app_db_migrations_dir }}/"
+    mode: a+rX
+    directory_mode: "0755"
+  loop: [alembic.ini, migrations]
+
+# Alembic reads DATABASE_URL. libpq takes the password from PGPASSWORD, so it stays out of the URL.
+- name: Read the current Alembic revision
+  ansible.builtin.command: alembic current
+  args:
+    chdir: "{{ app_db_migrations_dir }}"
+  environment: "{{ pg_env | combine({'DATABASE_URL': app_db_url}) }}"
+  run_once: true
+  register: app_db_current
+  changed_when: false
+  check_mode: false
+
+- name: Apply the Alembic migrations
+  ansible.builtin.command: alembic upgrade head
+  args:
+    chdir: "{{ app_db_migrations_dir }}"
+  environment: "{{ pg_env | combine({'DATABASE_URL': app_db_url}) }}"
+  run_once: true
+  when: "'(head)' not in app_db_current.stdout"
+  changed_when: true

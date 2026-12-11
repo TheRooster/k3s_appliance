@@ -1,0 +1,33 @@
+#!/bin/sh
+# Alpine local.d hook, the only content of the generic apkovl. It fetches the script named by
+# k8s_script=URL on the kernel command line and runs it: the discovery script on first boot, the
+# per-node bootstrap script after pre-config. It works in the background so boot can finish.
+(
+  # Output goes to the log file and to the serial console, so a failed run is visible on a headless node.
+  exec > /var/log/k8s-appliance.log 2>&1
+  tail -f /var/log/k8s-appliance.log > /dev/console 2>/dev/null &
+  say() { echo "k8s-appliance hook: $*" > /dev/console 2>/dev/null; echo "hook: $*"; }
+
+  URL="$(sed -n 's/.*k8s_script=\([^ ]*\).*/\1/p' /proc/cmdline)"
+  [ -n "$URL" ] || { say "no k8s_script on the kernel command line"; exit 0; }
+
+  # ip=dhcp on the kernel command line normally configured the network already.
+  if ! ip -4 route show default | grep -q .; then
+    for n in /sys/class/net/*; do
+      i="${n##*/}"; [ "$i" = lo ] && continue
+      ip link set "$i" up
+      udhcpc -i "$i" -n -q -t 5 && break
+    done
+  fi
+
+  until wget -q -O /tmp/k8s-script "$URL"; do say "fetch of $URL failed, retrying"; sleep 5; done
+  say "fetched $URL"
+
+  # The bootstrap script is Python. The discovery script is plain sh.
+  if head -n 1 /tmp/k8s-script | grep -q python; then
+    until apk add --no-cache python3; do say "apk add python3 failed, retrying"; sleep 5; done
+    exec python3 /tmp/k8s-script
+  fi
+  exec sh /tmp/k8s-script
+) &
+exit 0

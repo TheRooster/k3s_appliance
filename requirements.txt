@@ -1,0 +1,5 @@
+alembic
+sqlalchemy
+psycopg2-binary
+flask
+jinja2

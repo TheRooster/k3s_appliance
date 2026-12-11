@@ -1,0 +1,111 @@
+---
+# Step 6: tftpd-hpa on the internal address, serving an iPXE binary for every client
+# architecture that has one: the distribution's, plus the iPXE project's arm64 build. Writes the DHCP option 93 map for the kea role.
+- name: Install iPXE and tftpd-hpa
+  ansible.builtin.package:
+    name: "{{ packages.tftp_ipxe }}"
+    state: present
+
+# Keep the account and directory the package chose.
+# tftpd-hpa (Debian) names its root in /etc/default. tftp-server (EL9) serves /var/lib/tftpboot.
+- name: Read the TFTP root from the package defaults
+  ansible.builtin.shell: |
+    TFTP_DIRECTORY={{ '/var/lib/tftpboot' if pkg_manager == 'dnf' else '/srv/tftp' }}
+    [ -r {{ tftp_defaults }} ] && . {{ tftp_defaults }}
+    echo "$TFTP_DIRECTORY"
+  register: tftp_root
+  changed_when: false
+  check_mode: false
+
+- name: Create the TFTP root
+  ansible.builtin.file:
+    path: "{{ tftp_root.stdout }}"
+    state: directory
+    mode: "0755"
+
+- name: Create the downloaded iPXE directory
+  ansible.builtin.file:
+    path: "{{ ipxe_download_dir }}"
+    state: directory
+    mode: "0755"
+
+# Every admin node serves the controller's copy, so all of them hand out the same binary.
+- name: Download the arm64 iPXE binary
+  ansible.builtin.get_url:
+    url: "{{ ipxe_arm64_url }}"
+    dest: "{{ ipxe_download_dir }}/ipxe-arm64.efi"
+    mode: "0644"
+    force: false
+  when: is_controller
+
+- name: Copy the arm64 iPXE binary from the controller
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: controller_file
+  vars:
+    cf_src: "{{ ipxe_download_dir }}/ipxe-arm64.efi"
+    cf_mode: "0644"
+  when: not is_controller
+
+- name: Copy the iPXE binaries and write the architecture map
+  ansible.builtin.script:
+    cmd: >-
+      ipxe_binaries.py {{ tftp_root.stdout | quote }} {{ ipxe_boot_map_file }} /usr/lib/ipxe /usr/share/ipxe {{ ipxe_download_dir }}
+      {{ (ipxe_extra_dir | quote) if ipxe_extra_dir is defined else '' }}
+    executable: "{{ ansible_python.executable }}"
+  register: tftp_binaries
+  changed_when: "'unchanged' not in tftp_binaries.stdout"
+  when: not ansible_check_mode
+
+# Listen on the internal address only, never on the external interface.
+- name: Bind TFTP to the internal address
+  ansible.builtin.lineinfile:
+    path: "{{ tftp_defaults }}"
+    regexp: "^TFTP_ADDRESS="
+    line: 'TFTP_ADDRESS="{{ internal_ip }}:69"'
+  notify: Restart tftpd-hpa
+  when: pkg_manager == 'apt'
+
+- name: Enable tftpd-hpa
+  ansible.builtin.systemd:
+    name: tftpd-hpa
+    enabled: true
+    state: started
+  when: pkg_manager == 'apt'
+
+# tftp-server starts from a socket unit that listens on every address. The drop-in narrows it.
+- name: Create the TFTP socket drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/tftp.socket.d
+    state: directory
+    mode: "0755"
+  when: pkg_manager == 'dnf'
+
+- name: Bind the TFTP socket to the internal address
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/tftp.socket.d/k8s-appliance.conf
+    content: |
+      [Socket]
+      ListenDatagram=
+      ListenDatagram={{ internal_ip }}:69
+      FreeBind=true
+    mode: "0644"
+  notify: Restart the TFTP socket
+  when: pkg_manager == 'dnf'
+
+- name: Enable the TFTP socket
+  ansible.builtin.systemd:
+    name: tftp.socket
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: pkg_manager == 'dnf'
+
+- name: Read the architecture map for the Kea boot classes
+  ansible.builtin.slurp:
+    src: "{{ ipxe_boot_map_file }}"
+  register: tftp_map
+
+- name: Set fact ipxe_boot_map
+  ansible.builtin.set_fact:
+    ipxe_boot_map: "{{ tftp_map.content | b64decode | from_json }}"

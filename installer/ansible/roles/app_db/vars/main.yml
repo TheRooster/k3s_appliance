@@ -1,0 +1,5 @@
+---
+app_db_name: kea
+app_db_user: kea
+app_db_migrations_dir: /opt/k8s-appliance/migrations
+app_db_url: "postgresql://postgres@{{ internal_vip }}/{{ app_db_name }}"

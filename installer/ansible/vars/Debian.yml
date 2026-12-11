@@ -1,0 +1,16 @@
+---
+# Package names for the Debian family (Debian and Ubuntu).
+# A new OS family adds vars/<ansible_os_family>.yml with the same keys.
+pkg_manager: apt
+packages:
+  etcd: [etcd-server, etcd-client, openssl]
+  postgres_patroni: [postgresql, patroni]
+  app_db: [alembic, python3-psycopg2, kea-admin]
+  kea: [kea-dhcp4-server, kea-admin]
+  tftp_ipxe: [ipxe, tftpd-hpa]
+  nginx_internal: [nginx]
+  iptables: [iptables, python3-jinja2]
+  keepalived: [keepalived, python3-jinja2]
+  reconcilers: [python3-psycopg2, python3-jinja2, sudo]
+  haproxy: [haproxy]
+  admin_backend: [nginx, python3-flask, gunicorn, openssl, ieee-data]

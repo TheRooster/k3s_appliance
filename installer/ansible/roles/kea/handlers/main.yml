@@ -1,0 +1,6 @@
+---
+- name: Restart kea
+  ansible.builtin.systemd:
+    name: "{{ kea_unit }}"
+    state: restarted
+    daemon_reload: true

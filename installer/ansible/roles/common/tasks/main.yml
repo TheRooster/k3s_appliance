@@ -1,0 +1,106 @@
+---
+- name: Refuse an OS family without a package vars file
+  ansible.builtin.fail:
+    msg: >-
+      OS family {{ ansible_os_family }} is not supported. Add
+      vars/{{ ansible_os_family }}.yml with the keys of vars/Debian.yml.
+  when: not (playbook_dir ~ '/vars/' ~ ansible_os_family ~ '.yml') is file
+
+- name: Load package names for {{ ansible_os_family }}
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/vars/{{ ansible_os_family }}.yml"
+
+# Postgres, Kea and etcd versions come from the distribution. Patroni replicates only between equal
+# Postgres majors, so a cluster runs one distribution and major release (user decision 2026-12-10).
+- name: Refuse a play over admin nodes of different distributions
+  ansible.builtin.assert:
+    that: >-
+      ansible_play_hosts | map('extract', hostvars, 'ansible_distribution') | unique | length == 1 and
+      ansible_play_hosts | map('extract', hostvars, 'ansible_distribution_major_version') | unique | length == 1
+    fail_msg: >-
+      The admin nodes run different distributions or major releases
+      ({{ ansible_play_hosts | map('extract', hostvars, 'ansible_distribution') | zip(ansible_play_hosts |
+      map('extract', hostvars, 'ansible_distribution_major_version')) | map('join', ' ') | unique | join(', ') }}).
+      Every admin node must run the same one.
+    quiet: true
+  run_once: true
+
+- name: Set up the package repositories of the Red Hat family
+  ansible.builtin.include_tasks: redhat_repos.yml
+  when: pkg_manager == 'dnf'
+
+- name: Set the SELinux rules of the appliance
+  ansible.builtin.include_tasks: selinux.yml
+  when: ansible_selinux.status | default('disabled') == 'enabled'
+
+- name: Check the inputs from install.sh
+  ansible.builtin.assert:
+    that:
+      - internal_cidr is defined
+      - internal_ip is defined
+      - internal_iface is defined
+      - external_vip is defined
+      - ansible_default_ipv4.interface is defined
+    fail_msg: Run this play through installer/install.sh, which supplies and validates the inputs.
+    quiet: true
+
+- name: Stage the controller's repository on a remote admin node
+  ansible.builtin.include_tasks: stage_repo.yml
+  when: not is_controller
+
+# install.sh refreshes the package index on its own node. A node the join service configures has
+# only the index of its image, which can lack the packages of the later roles.
+- name: Refresh the package index on a remote admin node
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  changed_when: false
+  when: not is_controller and pkg_manager == 'apt'
+
+- name: Derive the internal addresses from {{ internal_cidr }}
+  ansible.builtin.script:
+    cmd: network_facts.py {{ internal_cidr | quote }}
+    executable: "{{ ansible_python.executable }}"
+  register: common_net
+  changed_when: false
+  check_mode: false
+
+- name: Read the upstream resolvers of this host
+  ansible.builtin.shell: |
+    for f in /run/systemd/resolve/resolv.conf /etc/resolv.conf; do
+      [ -r "$f" ] || continue
+      awk '$1 == "nameserver" && $2 !~ /^(127\.|::1)/ { printf "%s%s", sep, $2; sep = ", " }' "$f"
+      exit 0
+    done
+  register: common_dns
+  changed_when: false
+  check_mode: false
+  when: dns_servers is not defined
+
+- name: Set the network facts
+  ansible.builtin.set_fact:
+    external_iface: "{{ ansible_default_ipv4.interface }}"
+    upstream_dns: "{{ dns_servers | default(common_dns.stdout) }}"
+    internal_prefix: "{{ (common_net.stdout | from_json).internal_prefix }}"
+    internal_vip: "{{ (common_net.stdout | from_json).internal_vip }}"
+    admin_block_start: "{{ (common_net.stdout | from_json).admin_block_start }}"
+    admin_block_end: "{{ (common_net.stdout | from_json).admin_block_end }}"
+    admin_block_cidrs: "{{ (common_net.stdout | from_json).admin_block_cidrs }}"
+    pool_start: "{{ (common_net.stdout | from_json).pool_start }}"
+    pool_end: "{{ (common_net.stdout | from_json).pool_end }}"
+
+- name: Show the network layout
+  ansible.builtin.debug:
+    msg: >-
+      {{ ansible_os_family }} {{ ansible_architecture }}.
+      internal {{ internal_iface }} {{ internal_ip }}/{{ internal_prefix }} VIP {{ internal_vip }},
+      pool {{ pool_start }} to {{ pool_end }}. external {{ external_iface }} VIP {{ external_vip }}.
+      upstream DNS {{ upstream_dns | default('none', true) }}.
+
+# Modes are explicit: directories that modules create on their own come out as 0700 here.
+- name: Create the appliance base directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: ["{{ appliance_etc_dir }}", "{{ appliance_lib_dir | dirname }}", "{{ appliance_lib_dir }}"]

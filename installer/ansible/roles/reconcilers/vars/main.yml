@@ -1,0 +1,10 @@
+---
+reconciler_apps: [haproxy, keepalived, iptables, nginx]
+reconciler_db: kea
+reconciler_templates_dir: /etc/k8s-appliance/templates
+reconciler_dsn_host: "{{ internal_vip }}"
+# keepalived and iptables data is per node, so their scope is this node's id. nginx keeps tokens already stored.
+reconciler_seeds:
+  - { app: nginx, scope: global, keep: true }
+  - { app: iptables, scope: "{{ ansible_hostname }}", keep: false }
+  - { app: keepalived, scope: "{{ ansible_hostname }}", keep: false }

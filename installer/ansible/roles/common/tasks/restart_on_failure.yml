@@ -1,0 +1,16 @@
+---
+# Drop-in that retries a unit when it exits, for boot races such as a service that binds an
+# address before networking assigns it. Include with vars: { unit: NAME }.
+# The caller's role defines the handler "Restart <unit>".
+- name: Create the drop-in directory for {{ unit }}
+  ansible.builtin.file:
+    path: /etc/systemd/system/{{ unit }}.service.d
+    state: directory
+    mode: "0755"
+
+- name: Retry {{ unit }} on failure
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/{{ unit }}.service.d/restart.conf
+    content: "[Service]\nRestart=on-failure\nRestartSec=5\n"
+    mode: "0644"
+  notify: Restart {{ unit }}

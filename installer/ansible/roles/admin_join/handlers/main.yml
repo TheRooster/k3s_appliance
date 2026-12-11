@@ -1,0 +1,9 @@
+---
+# A join run of the service applies this play to its own node. Restarting the service there would
+# kill that run, so the new code and unit take effect at the next install.sh run on this node.
+- name: Restart admin join
+  ansible.builtin.shell: |
+    systemctl daemon-reload
+    if systemctl is-active --quiet k8s-admin-join; then systemctl restart k8s-admin-join; fi
+  listen: Restart reconcilers
+  when: not (ansible_connection == 'local' and lookup('ansible.builtin.env', 'ADMIN_JOIN_RUN') == '1')

@@ -1,0 +1,4 @@
+---
+node_sync_user: k8s-nodesync
+node_sync_state_dir: /etc/k8s-appliance/node-sync
+node_sync_db: kea

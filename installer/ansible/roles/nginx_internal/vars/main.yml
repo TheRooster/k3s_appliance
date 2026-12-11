@@ -1,0 +1,5 @@
+---
+nginx_backend_addr: "{{ backend_addr }}"
+nginx_ipxe_root: "{{ ipxe_root }}"
+nginx_tokens_map: /etc/k8s-appliance/managed/nginx-bootstrap-tokens.map
+nginx_internal_conf: /etc/nginx/conf.d/k8s-appliance-internal.conf
