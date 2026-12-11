@@ -1,14 +1,25 @@
 ---
 # The venv sees the system psycopg2, so pip builds nothing. The unit runs Patroni as postgres,
 # like the Debian package does.
-- name: Install {{ patroni_pip }} in /opt/patroni
+- name: Create /opt/patroni
+  ansible.builtin.file:
+    path: /opt/patroni
+    state: directory
+    mode: "0755"
+
+- name: Copy the Patroni requirements with their checksums
+  ansible.builtin.copy:
+    src: "{{ patroni_pip }}"
+    dest: /opt/patroni/requirements.txt
+    mode: "0644"
+
+- name: Install Patroni in /opt/patroni
   ansible.builtin.shell: |
     set -e
-    want={{ patroni_pip | quote }}
-    [ -x /opt/patroni/bin/patroni ] && [ "$(cat /opt/patroni/.requirement 2>/dev/null)" = "$want" ] && exit 0
+    [ -x /opt/patroni/bin/patroni ] && cmp -s /opt/patroni/requirements.txt /opt/patroni/.requirement && exit 0
     python3 -m venv --system-site-packages /opt/patroni
-    /opt/patroni/bin/pip install -q --upgrade "$want"
-    echo "$want" > /opt/patroni/.requirement
+    /opt/patroni/bin/pip install -q --require-hashes -r /opt/patroni/requirements.txt
+    cp /opt/patroni/requirements.txt /opt/patroni/.requirement
     restorecon -RF /opt/patroni 2>/dev/null || true
     echo changed
   register: patroni_pip_install

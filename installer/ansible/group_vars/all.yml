@@ -1,7 +1,7 @@
 ---
 # Fixed paths shared by the roles. Inputs from install.sh arrive as extra vars:
 # internal_cidr, internal_ip, internal_iface, external_vip, admin_user, pg_data_dir, ha_posture,
-# mode, repo_dir, and the optional overrides (dns_servers, k3s_version, alpine_*, reboot_port,
+# mode, repo_dir, and the optional overrides (dns_servers, k3s_channel, k3s_version, alpine_*, reboot_port,
 # reconcile_interval, node_sync_interval, poweroff_image) when the operator set them.
 appliance_etc_dir: /etc/k8s-appliance
 appliance_secrets_dir: /etc/k8s-appliance/secrets
@@ -15,6 +15,10 @@ reconciler_user: k8s-reconciler
 backend_user: k8s-backend
 backend_dir: /opt/k8s-appliance/backend
 ipxe_root: /srv/ipxe
+
+# The k3s release channel the first server installs from, so two installs get the same minor release.
+# Joining servers and workers take the exact version of the running cluster. K3S_VERSION overrides it.
+k3s_channel: v1.37
 
 # Multi-host runs (join path plan J2). The join service names its own node join_controller and
 # runs every admin node in one play. install.sh runs one host, which is then its own controller.

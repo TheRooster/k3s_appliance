@@ -24,38 +24,35 @@
     mode: "0755"
   loop: "{{ [''] + alpine_arch_list }}"
 
-# The index lists version before flavor inside each entry.
-- name: Read the Alpine release from the mirror index
-  ansible.builtin.shell: |
-    curl -fsSL {{ (alpine_mirror_final ~ '/latest-stable/releases/' ~ item ~ '/latest-releases.yaml') | quote }} |
-      awk '/^-/{ v = "" } /^  version:/ { v = $2 } /flavor: alpine-netboot$/ { print v; exit }'
-  loop: "{{ alpine_arch_list }}"
-  register: worker_boot_release
-  changed_when: false
-  check_mode: false
-  failed_when: worker_boot_release.rc != 0 or not worker_boot_release.stdout
-  when: is_controller
+- name: Require a checksum for every Alpine file
+  ansible.builtin.assert:
+    that: (item.0 ~ '/' ~ item.1 ~ '-' ~ alpine_flavor_final) in alpine_sha256
+    fail_msg: >-
+      No sha256 for {{ item.1 }}-{{ alpine_flavor_final }} ({{ item.0 }}) of Alpine {{ alpine_version }}.
+      Add it to alpine_sha256 in roles/worker_boot/vars/main.yml.
+    quiet: true
+  loop: "{{ alpine_arch_list | product(['vmlinuz', 'initramfs', 'modloop']) | list }}"
+  loop_control:
+    label: "{{ item.0 }}/{{ item.1 }}"
 
-# Skip a complete file and resume a partial one. Resuming a complete file fails with HTTP 416.
-- name: Download the Alpine netboot files when size differs
-  ansible.builtin.shell: |
-    src={{ (worker_boot_src ~ item.1 ~ '-' ~ alpine_flavor_final) | quote }}
-    dest={{ (ipxe_root ~ '/alpine/' ~ item.0 ~ '/' ~ item.1 ~ '-' ~ alpine_flavor_final) | quote }}
-    want="$(curl -fsSIL "$src" | awk 'tolower($1) == "content-length:" { n = $2 + 0 } END { print n }')"
-    have="$(wc -c < "$dest" 2>/dev/null || echo 0)"
-    [ "$have" -eq "$want" ] && exit 0
-    curl -fsSL --retry 3 -C - -o "$dest" "$src"
-    chmod 0644 "$dest"
-    echo downloaded
+# A file with the right sum is kept. Any other file is replaced, and only after the new one checks out.
+- name: Download the Alpine netboot files
+  ansible.builtin.get_url:
+    url: "{{ worker_boot_src }}{{ item.1 }}-{{ alpine_flavor_final }}"
+    dest: "{{ ipxe_root }}/alpine/{{ item.0 }}/{{ item.1 }}-{{ alpine_flavor_final }}"
+    checksum: "sha256:{{ alpine_sha256[item.0 ~ '/' ~ item.1 ~ '-' ~ alpine_flavor_final] }}"
+    mode: "0644"
+    timeout: 120
   loop: "{{ alpine_arch_list | product(['vmlinuz', 'initramfs', 'modloop']) | list }}"
   loop_control:
     label: "{{ item.0 }}/{{ item.1 }}"
   vars:
     worker_boot_src: >-
-      {{ (alpine_mirror_final ~ '/latest-stable/releases/' ~ item.0 ~ '/netboot/') if is_controller
-         else ('http://' ~ hostvars[controller_host].internal_ip ~ '/ipxe/alpine/' ~ item.0 ~ '/') }}
+      {{ (alpine_mirror_final ~ '/' ~ alpine_branch ~ '/releases/' ~ item.0 ~ '/netboot-' ~ alpine_version ~ '/')
+         if is_controller else ('http://' ~ hostvars[controller_host].internal_ip ~ '/ipxe/alpine/' ~ item.0 ~ '/') }}
   register: worker_boot_download
-  changed_when: "'downloaded' in worker_boot_download.stdout"
+  until: worker_boot_download is succeeded
+  retries: 3
   when: not ansible_check_mode
 
 - name: Write the Alpine manifest for the backend
@@ -64,9 +61,8 @@
     content: "{{ manifest | to_nice_json(indent=2) }}\n"
     mode: "0644"
   vars:
-    version: "{{ worker_boot_release.results[0].stdout | trim }}"
     manifest:
-      repo: "{{ alpine_mirror_final }}/v{{ version.split('.')[:2] | join('.') }}/main"
+      repo: "{{ alpine_mirror_final }}/{{ alpine_branch }}/main"
       kernel_args: "{{ alpine_kernel_args | default('') }}"
       arches: >-
         {% set d = {} %}{% for a in alpine_arch_list %}{% set _ = d.update({a: {

@@ -35,7 +35,7 @@
     url: "{{ ipxe_arm64_url }}"
     dest: "{{ ipxe_download_dir }}/ipxe-arm64.efi"
     mode: "0644"
-    force: false
+    checksum: "sha256:{{ ipxe_arm64_sha256 }}"
   when: is_controller
 
 - name: Copy the arm64 iPXE binary from the controller

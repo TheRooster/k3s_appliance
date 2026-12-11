@@ -1,7 +1,7 @@
 ---
 # Step 10: k3s server on the external etcd, control-plane member, NoSchedule taint. Step 4 of 4.3:
 # a further server uses the same etcd members and the first server's token (join path plan J5).
-# Optional k3s_version pins a release (default: the stable channel of the k3s installer).
+# k3s_channel (group_vars) picks the release. Optional k3s_version pins an exact one over it.
 # Traefik and servicelb are off, because haproxy is the ingress (design doc 2).
 # The k3s installer picks the binary for this host's CPU architecture.
 - name: Generate the agent token once (workers join with it, it cannot join a server)
@@ -96,7 +96,10 @@
   ansible.builtin.command: sh /root/install-k3s.sh
   args:
     creates: "{{ k3s_bin }}"
-  environment: "{{ {'INSTALL_K3S_SKIP_START': 'true'} | combine({'INSTALL_K3S_VERSION': k3s_version} if k3s_version is defined else {}) }}"
+  environment: "{{ {'INSTALL_K3S_SKIP_START': 'true'} | combine(k3s_release) }}"
+  vars:
+    k3s_release: >-
+      {{ {'INSTALL_K3S_VERSION': k3s_version} if k3s_version is defined else {'INSTALL_K3S_CHANNEL': k3s_channel} }}
   notify: Restart k3s
 
 - name: Create the k3s unit drop-in directory

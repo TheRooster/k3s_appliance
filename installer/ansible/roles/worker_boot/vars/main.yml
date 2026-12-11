@@ -1,6 +1,23 @@
 ---
 alpine_flavor_final: "{{ alpine_flavor | default('lts') }}"
 alpine_mirror_final: "{{ alpine_mirror | default('https://dl-cdn.alpinelinux.org/alpine') }}"
+# The release the workers boot, and the sha256 of its netboot files (releases/<arch>/netboot-<version>/).
+# To upgrade, change the version and every sum.
+alpine_version: 3.25.0
+alpine_branch: "v{{ alpine_version.split('.')[:2] | join('.') }}"
+alpine_sha256:
+  x86_64/vmlinuz-lts: 3e078e6264441e019e9ed1ca55ef0cfab0bc8903e583fa52d018638e811cf8ea
+  x86_64/vmlinuz-virt: ee88f39627bb4bf684f1e8bce063070385929f1a82ae2158a513e0f680fe2d14
+  x86_64/initramfs-lts: 29a1f33ba811b925e206c5ee4b1f123f04b2a464e1082345f7f77527c1e7f748
+  x86_64/initramfs-virt: 981585eee21fa1ba4175ebf2ec0df7423127fd5300370942cf390f0181f7e8d9
+  x86_64/modloop-lts: f08985458e945cc21933d5d1750aa1ba36e3e72638ec941a87bbc2356b851be4
+  x86_64/modloop-virt: a6d494debd6e6d9e8a3b5523aa9003d425347c49ded24dc8c8471e7111e92387
+  aarch64/vmlinuz-lts: 1bde4ffd29826d96699b42486989197194bbe54662ab832a21041d20110944c2
+  aarch64/vmlinuz-virt: fac19d8a244a8bf921081ff993c299220f9eafe2410343cc9c217a745eeeaa43
+  aarch64/initramfs-lts: cf5a50b44197d479cff20d678b6cf62537257acabd5324ec828e1cf90ccaef04
+  aarch64/initramfs-virt: 65ae5fdda5e87a355b0f7636aca3d0ca386e43947a64c8dd37230ac28e16f819
+  aarch64/modloop-lts: 6b58881408f6c18e2798c59f3903ecd0fd60edffe531605bb2aef08a2494bf7e
+  aarch64/modloop-virt: 460f9c58f4b86396704ba2149aa4cd3a5048048376ff79aa95bf35cab560c99f
 # iPXE binary names state the architecture. Map them to Alpine's architecture names.
 alpine_arches_detected: >-
   {{ (['x86_64'] if (ipxe_boot_map.values() | select('search', 'x86_64|bios-x86') | list) else [])

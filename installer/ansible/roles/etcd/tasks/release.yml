@@ -15,18 +15,36 @@
     group: etcd
     mode: "0700"
 
+- name: Create the etcd download directory
+  ansible.builtin.file:
+    path: /var/lib/k8s-appliance/etcd
+    state: directory
+    mode: "0755"
+
+- name: Download the etcd {{ etcd_release }} tarball
+  ansible.builtin.get_url:
+    url: https://github.com/etcd-io/etcd/releases/download/{{ etcd_release }}/{{ etcd_tarball }}
+    dest: /var/lib/k8s-appliance/etcd/{{ etcd_tarball }}
+    checksum: "sha256:{{ etcd_release_sha256[etcd_arch] }}"
+    mode: "0644"
+  vars: &etcd_download_vars
+    etcd_arch: "{{ {'aarch64': 'arm64', 'x86_64': 'amd64'}[ansible_architecture] }}"
+    etcd_tarball: "etcd-{{ etcd_release }}-linux-{{ etcd_arch }}.tar.gz"
+  register: etcd_download
+  until: etcd_download is succeeded
+  retries: 3
+
 - name: Install the etcd {{ etcd_release }} binaries
   ansible.builtin.shell: |
     set -e
     /usr/local/bin/etcd --version 2>/dev/null | grep -q "etcd Version: {{ etcd_release | regex_replace('^v', '') }}$" && exit 0
-    arch={{ {'aarch64': 'arm64', 'x86_64': 'amd64'}[ansible_architecture] }}
-    name=etcd-{{ etcd_release }}-linux-$arch
     work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-    curl -fsSL --retry 3 -o "$work/$name.tar.gz" https://github.com/etcd-io/etcd/releases/download/{{ etcd_release }}/$name.tar.gz
-    tar -xzf "$work/$name.tar.gz" -C "$work"
+    tar -xzf /var/lib/k8s-appliance/etcd/{{ etcd_tarball }} -C "$work"
+    name={{ etcd_tarball | regex_replace('[.]tar[.]gz$', '') }}
     install -m 0755 "$work/$name/etcd" "$work/$name/etcdctl" "$work/$name/etcdutl" /usr/local/bin/
     restorecon -F /usr/local/bin/etcd /usr/local/bin/etcdctl /usr/local/bin/etcdutl 2>/dev/null || true
     echo changed
+  vars: *etcd_download_vars
   register: etcd_release_install
   changed_when: "'changed' in etcd_release_install.stdout"
   notify: Restart etcd

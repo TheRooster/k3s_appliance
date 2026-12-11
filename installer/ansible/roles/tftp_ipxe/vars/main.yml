@@ -2,6 +2,8 @@
 tftp_defaults: /etc/default/tftpd-hpa
 ipxe_boot_map_file: /etc/k8s-appliance/ipxe-boot-files.json
 # Debian ships no arm64 iPXE, so the prebuilt one from the iPXE project serves arm64 UEFI workers
-# (user decision 2026-12-10). The controller downloads it once; delete the file to fetch a newer one.
+# (user decision 2026-12-10). The controller downloads it once and checks the sum. The project rebuilds this
+# URL in place, so a failed sum on a new install means: check the new file, then update the sum.
 ipxe_download_dir: /var/lib/k8s-appliance/ipxe
 ipxe_arm64_url: https://boot.ipxe.org/arm64-efi/ipxe.efi
+ipxe_arm64_sha256: c60c1a3866f171479141fef0914d9292429a042ba06be1779365c483f928f976
