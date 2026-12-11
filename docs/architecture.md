@@ -1,0 +1,113 @@
+# Architecture
+
+## Networks
+
+```mermaid
+flowchart LR
+    users([Operator and users]) --- ext[External network]
+    ext --- evip{{External VIP}}
+    subgraph admins[Admin nodes]
+        a1[admin1 .2]
+        a2[admin2 .3]
+        a3[admin3 .4]
+    end
+    evip --- admins
+    admins --- ivip{{Internal VIP .1}}
+    ivip --- int[Internal network]
+    int --- w1[Worker]
+    int --- w2[Worker]
+```
+
+keepalived moves both VIPs between admin nodes. The internal VIP follows the Postgres leader. Admin nodes route
+and NAT traffic from the internal network to the external one. Nothing new from outside reaches the internal side.
+
+## Services on an admin node
+
+```mermaid
+flowchart TB
+    browser([Browser]) -->|8443| nginxE[nginx external]
+    worker([Worker]) -->|DHCP 67| kea[Kea]
+    worker -->|TFTP 69| tftp[tftp server]
+    worker -->|HTTP 80| nginxI[nginx internal]
+    nginxE --> backend[Flask backend 127.0.0.1:5000]
+    nginxI --> backend
+    backend --> pg[(Postgres + Patroni)]
+    kea --> pg
+    pg --> etcd[(etcd)]
+    k3s[k3s server 6443] --> etcd
+    join[k8s-admin-join] --> pg
+    sync[k8s-node-sync] --> pg
+    sync --> k3s
+    rec[reconcilers] --> pg
+    rec --> conf[haproxy, keepalived, iptables, nginx config]
+```
+
+| Service | Task |
+|---|---|
+| `k8s-admin-backend` | Admin API and UI, worker discovery, boot scripts |
+| `k8s-admin-join` | Adds and removes nodes |
+| `k8s-node-sync` | Copies k3s node status into the database, marks lost workers |
+| `*-reconciler` | One per app: haproxy, keepalived, iptables, nginx |
+| haproxy | Listens on port 8080 of the external VIP. No backends yet, so it answers 503 |
+
+## Ports
+
+| Side | Ports | Open to |
+|---|---|---|
+| External VIP | TCP 8443, 8080 | Any |
+| External interface | sshd port | Any |
+| Internal | UDP 67, 69, 8472. TCP 80, 6443 | Internal network |
+| Internal | TCP 22, 2379, 2380, 5432, 8008, 10250 | Admin addresses (`.2` to `.32`) |
+
+## Worker boot
+
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant A as Admin node
+    participant O as Operator
+    W->>A: DHCP request
+    A->>W: Address and iPXE binary (TFTP)
+    W->>A: GET /ipxe/node
+    A->>W: iPXE script, Alpine kernel and overlay
+    alt First boot
+        W->>A: Report hardware, then heartbeat
+        O->>A: Save pre-config, press Reboot
+        A->>W: Connect to the reboot port
+    else Configured node
+        W->>A: GET /bootstrap/TOKEN
+        A->>W: Boot script
+        W->>A: Join k3s, report active
+    end
+```
+
+The backend checks each worker request against the DHCP lease of its MAC address. A boot token works once.
+
+## Configuration pipeline
+
+```mermaid
+flowchart LR
+    writer[Installer or backend] --> data[(config_data)]
+    data --> hash[(config_rendered hash)]
+    data -->|NOTIFY, and a periodic poll| rec[Reconciler on each node]
+    rec --> render[Render template]
+    render --> check{Validate}
+    check -->|pass| apply[Replace file, reload]
+    check -->|fail| keep[Keep old file]
+    apply --> status[(config_apply_status)]
+    keep --> status
+```
+
+The iptables reconciler restores the previous rules when the new rules cut off the database. Edits made by hand
+to a managed file are overwritten.
+
+## Data and secrets
+
+| Data | Location |
+|---|---|
+| Inventory, users, DHCP leases, config | Postgres, replicated by Patroni |
+| Cluster objects, Patroni state | etcd |
+| Generated secrets | `/etc/k8s-appliance/secrets/` on each admin node |
+| etcd CA and certificates | `/etc/etcd/pki/` on each admin node |
+
+Every admin node holds the etcd CA key. Root on one admin node gives control of the whole cluster.

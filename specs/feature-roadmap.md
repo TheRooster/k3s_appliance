@@ -12,6 +12,7 @@ Draft of 2026-12-10. Sizes: S is up to 2 days, M is 3 to 5 days, L is over 1 wee
 | 4 | Manifests per node pool | M | 3 |
 | 5 | Workloads and load balancers | L | 2 |
 | 6 | TUI installer | S to M | nothing |
+| 7 | SSH and disk tools on pre-config workers | M | nothing |
 
 Documentation comes first because it describes the current system. Each later feature updates it.
 
@@ -111,3 +112,25 @@ taint gets root on an admin node, which holds the etcd CA key. The design needs 
 - The screens cover mode (new cluster or join), interfaces, CIDR, external VIP, admin user and password.
 - A summary screen shows every value before anything changes.
 - `--non-interactive` and `--config` behave as now. Without `whiptail`, the current prompts remain.
+
+## 7. SSH and disk tools on pre-config workers
+
+A worker that waits for pre-config runs the discovery script only. The operator cannot log in to prepare its
+hardware.
+
+- The discovery boot installs and starts `sshd`.
+- It installs partition and filesystem tools: `parted`, `sfdisk`, `lsblk`, `blkid`, `wipefs`, `e2fsprogs`,
+  `xfsprogs`, `lvm2` and `mdadm`.
+- Login is by SSH key only. The operator stores a public key in the admin UI. No password login exists.
+- Without a stored key, `sshd` does not start.
+- The UI shows the node address and the `ssh` command.
+- The node reports its disks again after the operator changes them, so pre-config offers the current disks.
+- Configured workers get no `sshd` from this feature.
+
+Decided: pre-config accepts partitions and LVM volumes as well as whole disks.
+
+- Discovery reports partitions, LVM volumes and RAID arrays with size, filesystem type and UUID.
+- Every boot of a configured worker assembles RAID arrays and activates volume groups before mounting.
+- A device that holds a filesystem is not formatted. This is the current rule for whole disks.
+- An empty partition or volume gets the filesystem chosen in pre-config.
+- `fstab` entries keep using the filesystem UUID.

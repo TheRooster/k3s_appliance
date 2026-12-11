@@ -1,0 +1,82 @@
+# Install guide
+
+## Plan the network
+
+| Item | Example | Rule |
+|---|---|---|
+| Internal network | `10.10.0.0/24` | Private IPv4, /26 or larger, on a segment with no other DHCP server |
+| External VIP | `192.0.2.10` | A free address on the external subnet, different from every node address |
+| Internal VIP | `10.10.0.1` | Set by the installer: the first address |
+| Admin nodes | `10.10.0.2` to `10.10.0.32` | The first node takes `.2` |
+| Worker DHCP pool | from `10.10.0.33` | To the end of the network |
+
+The internal network must be physically separate. Workers trust it during boot.
+
+## First admin node
+
+1. Install Debian 12, Ubuntu 24.04 or Rocky Linux 9 with 2 network interfaces.
+2. Give the external interface an address and a default route.
+3. Copy this repository to the node.
+4. Run `sudo installer/install.sh`.
+
+The installer asks for each missing value. It finds the internal interface when only one other physical
+interface exists. Use `--internal-iface` to choose.
+
+### Unattended install
+
+Write the values to a file with mode 600:
+
+```
+CIDR=10.10.0.0/24
+EXTERNAL_VIP=192.0.2.10
+ADMIN_USER=admin
+ADMIN_PASSWORD=change-this-password
+HA_POSTURE=single
+```
+
+```
+sudo installer/install.sh --config install.conf --non-interactive
+```
+
+`HA_POSTURE` is `single` or `ha3`. It records intent and does not change what is installed. Delete the file
+after the install.
+
+| Option | Effect |
+|---|---|
+| `--check` | Validates the inputs and changes nothing |
+| `--check --diff` | Also shows what a run would change |
+| `--pg-data-dir DIR` | Sets the Postgres data directory |
+| `--help` | Lists every option and config key |
+
+A re-run after a failure finishes the install. A re-run on a finished node reports `changed=0`. A different
+network, VIP or interface is refused. The log is `/var/log/k8s-appliance-install.log`.
+
+## More admin nodes
+
+Use 3 admin nodes for failure tolerance. A 2-node cluster stops when either node fails.
+
+1. Install the same OS release as the first node, with 2 interfaces on the same 2 networks.
+2. Set the hostname. It must be unique, lowercase letters, digits and dashes.
+3. Check that `sshd` allows root login with a key (`PermitRootLogin prohibit-password`).
+4. Copy this repository to the node.
+5. In the UI, press **Add admin node** and copy the command.
+6. Run the command as root on the new node, from the repository directory.
+7. In the UI under **Join requests**, compare the SSH fingerprint with the one the node printed.
+8. Press **Confirm**.
+
+The existing cluster then configures the new node over SSH. The command waits and prints the progress. The
+command expires at the time the UI shows. Join one node at a time.
+
+## Workers
+
+1. Connect the worker to the internal network.
+2. Set the firmware to boot from the network first. Turn Secure Boot off.
+3. Power it on. It boots Alpine and appears in the UI under **Workers**.
+4. Press **Pre-config**, choose disks and mountpoints, then **Save pre-config**.
+5. Press **Reboot**. The worker boots again and joins k3s.
+6. Wait for the state `Ready`.
+
+A disk with no filesystem and no partition table gets a new filesystem (`ext4` or `xfs`). The boot script does
+not format a disk that already holds data. A worker keeps no OS on disk, so every boot repeats the network boot.
+
+A discovered node with no pre-config is deleted after 24 hours without contact and without a DHCP lease.

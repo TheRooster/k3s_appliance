@@ -1,31 +1,55 @@
 # K8S Appliance
 
-Specs: `specs/design-doc.md`, `specs/mvp-project-plan.md`.
+K8S Appliance turns bare-metal machines into a k3s cluster. **Admin nodes** run DHCP, network boot, a database,
+the k3s control plane and a web UI. **Worker nodes** need no installed OS: they boot Alpine from the network on
+every start.
+
+## Requirements
+
+| Item | Requirement |
+|---|---|
+| Admin node OS | Debian 12, Ubuntu 24.04 or Rocky Linux 9. All admin nodes of a cluster run the same one |
+| Admin node network | 2 interfaces: external (has the default route) and internal (isolated segment) |
+| Admin node size | The test VMs have 2 CPUs, 3 to 4 GB of memory and a 20 GB disk. No minimum is measured |
+| Worker | x86_64 (BIOS or UEFI) or arm64 (UEFI), set to boot from the network, Secure Boot off |
+| Addresses | A private IPv4 network of /26 or larger, and 1 free address on the external subnet |
+| Internet | Admin nodes download packages. Workers reach the internet through the admin nodes |
+
+The admin node tests ran on arm64 virtual machines.
+
+## Quick install
+
+On a fresh machine, from a copy of this repository:
+
+```
+sudo installer/install.sh
+```
+
+The installer asks for the internal network, the external address and the first UI user. Then open
+`https://EXTERNAL_VIP:8443/ui/`. The certificate is self-signed.
+
+## Documentation
+
+| Document | Content |
+|---|---|
+| [Install guide](docs/install.md) | First node, more admin nodes, workers |
+| [Architecture](docs/architecture.md) | Networks, services, worker boot, configuration pipeline |
+| [Operations](docs/operations.md) | Remove nodes, recover a failed join, upgrade, logs |
+| [Certificate rotation](specs/etcd-cert-rotation.md) | etcd certificates |
+| [Design document](specs/design-doc.md) | The original design. Parts differ from the current code |
+| [Feature roadmap](specs/feature-roadmap.md) | Planned features |
+
+## Repository
 
 | Path | Content |
 |---|---|
-| `installer/` | `install.sh` wrapper (inputs, validation, internal address) and `ansible/` (roles applied to the local host). Run `installer/install.sh --help` |
-| `backend/` | Flask admin backend |
-| `reconciler/` | Config pipeline write path and per-app reconcile daemons (design doc 8), installed by the `reconcilers` role |
-| `templates/bootstrap/` | Bootstrap script templates (design doc 5.3) |
-| `migrations/` | Alembic migrations, `DATABASE_URL` sets the target |
-
-## Install (bootstrap a new cluster)
-
-```
-sudo installer/install.sh --config install.conf --non-interactive   # unattended
-sudo installer/install.sh                                           # prompts for each missing input
-sudo installer/install.sh --config install.conf --check             # validate only, change nothing
-sudo installer/install.sh --config install.conf --check --diff      # also show what a run would change
-```
-
-`install.conf` holds `KEY=VALUE` lines: `CIDR`, `EXTERNAL_VIP`, `ADMIN_USER`, `ADMIN_PASSWORD`, `HA_POSTURE`,
-optional `PG_DATA_DIR`, `INTERNAL_IFACE`. Mode 600 is required when the file holds a password.
-The wrapper installs `ansible-core` (2.14 or later) when missing, then runs `installer/ansible/site.yml` with a
-local connection. Every role converges: a re-run after a failure finishes the install, and a re-run on a finished
-node reports `changed=0`. A different CIDR, VIP or interface is refused. Generated secrets live in
-`/etc/k8s-appliance/secrets/` and stay the same across runs. The admin password is needed only until the first
-admin user exists. Play output goes to `/var/log/k8s-appliance-install.log`.
+| `installer/` | `install.sh` (inputs and validation), `join.sh` and `ansible/` (roles applied to the node) |
+| `backend/` | Flask admin backend and UI |
+| `reconciler/` | Config reconcile daemons, node status sync and the join service |
+| `appliance_common/` | Code shared by the backend and the reconciler |
+| `templates/` | Worker boot scripts and service config templates |
+| `migrations/` | Alembic database migrations |
+| `testenv/` | QEMU test environment (macOS on Apple Silicon) and VM tests |
 
 ## Checks
 
@@ -34,5 +58,8 @@ make test    # unit tests, no VM needed
 make lint    # ruff, shellcheck, ansible syntax check and ansible-lint
 ```
 
-Both create `.venv` on the first run. The VM tests are in `testenv/tests/`. They need `TEST_ADMIN_PASSWORD`, the admin
-UI password of the test cluster. `testenv/tests/fulltest.sh` destroys the admin1 and admin2 disks.
+Both create `.venv` on the first run. `make lint` reports known findings
+([baseline](specs/lint-baseline-2026-12-10.md)).
+
+The VM tests are in `testenv/tests/`. They need `TEST_ADMIN_PASSWORD`, the admin UI password of the test cluster.
+`testenv/tests/fulltest.sh` erases the admin1 and admin2 test disks.
