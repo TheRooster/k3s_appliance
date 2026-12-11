@@ -12,8 +12,11 @@ On each admin node:
 
 ## Renew the server and client certificates
 
-Do one admin node at a time. Start the next one only when `etcdctl endpoint health --cluster` reports
-every member healthy.
+Do one admin node at a time. Start the next one only when this reports every member healthy. etcd
+listens on the internal address only, so give the node's own:
+
+    sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/server.crt \
+      --key /etc/etcd/pki/server.key --endpoints https://NODE_INTERNAL_IP:2379 endpoint health --cluster
 
     cd /etc/etcd/pki
     sudo mkdir -m 0700 old
