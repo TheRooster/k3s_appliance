@@ -7,8 +7,8 @@ Draft of 2026-12-10. Sizes: S is up to 2 days, M is 3 to 5 days, L is over 1 wee
 | # | Feature | Size | Needs |
 |---|---|---|---|
 | 1 | Documentation | S | nothing |
-| 2 | UI split: dashboard and admin pages | M | nothing |
-| 3 | Node pools and hostnames | L | 2 |
+| 2 | UI split and hostnames | M | nothing |
+| 3 | Node pools | L | 2 |
 | 4 | Manifests per node pool | M | 3 |
 | 5 | Workloads and load balancers | L | 2 |
 | 6 | TUI installer | S to M | nothing |
@@ -23,7 +23,7 @@ Documentation comes first because it describes the current system. Each later fe
   and the config pipeline.
 - Operations guide: remove a node, recover a failed join, rotate certificates, read the logs.
 
-## 2. UI split
+## 2. UI split and hostnames
 
 Today one page (`ui.html`, `ui.js`) holds everything behind a login.
 
@@ -33,24 +33,35 @@ Today one page (`ui.html`, `ui.js`) holds everything behind a login.
 
 Decided: the dashboard requires a login.
 
-## 3. Node pools and hostnames
+Every page, message and confirmation names a node by its hostname. Admin nodes show their hostname already.
+Workers show a MAC address, and their removal operations show a node UUID.
 
-A pool has a name, match rules, Kubernetes labels, a pre-config template (OS and mounts) and a name counter.
+- A worker gets a hostname on its first configuration boot. The operator can type one on the pre-config screen.
+- Without a typed name, the node takes the next name of the default node pool `kube`: `kube-1`, `kube-2`.
+  The number increases and is not reused.
+- This feature creates the `kube` pool with its name counter only. Match rules and labels come in feature 3.
+- Workers configured before this feature keep their `node-<ID>` names, because a rename needs a reboot.
+- The name goes into `worker_nodes.label`, with a unique index. It must differ from every admin hostname.
+- MAC address, IP address and node ID stay visible as details.
+- Renaming a configured node needs a reboot and removal of the old k3s node object.
+
+## 3. Node pools
+
+Feature 2 creates the default pool `kube`. A pool has a name, match rules, Kubernetes labels, a pre-config template (OS and mounts) and a name counter.
 
 Match rules use what discovery reports now: architecture, CPU cores, memory, disks, MAC address and MAC
 vendor. The system model from DMI would separate hardware better, so `discover.sh` should report it.
 
 - The operator assigns the pool on the first configuration boot of new hardware.
-- The pre-config screen preselects the pool whose rules match. Any other pool can be chosen.
+- The pre-config screen preselects the pool whose rules match, or `kube` when none matches. Any other pool
+  can be chosen.
 - The pool fills in the OS, mounts, labels and hostname. Later boots keep the assignment.
 - Several waiting nodes can be selected and assigned in one action.
 - k3s receives the pool labels at agent install, which runs on every boot of a diskless worker.
 - A label change on a running node goes through the join service, which holds the `kubectl` rights.
 - Mount rules name disks by property (size, type), because device names differ between machines.
 
-Hostnames: `<pool>-<number>`, or a name the operator types. The number increases and is not reused. The name
-goes into `worker_nodes.label`, which exists and is not set by any API now. It needs a unique index.
-Renaming a running node needs a reboot and removal of the old k3s node object.
+Each pool names its nodes `<pool>-<number>`, as `kube` does. The operator can still type a name.
 
 Decided: hardware is assigned to a pool during its first configuration boot. No node is provisioned
 without an operator action.
