@@ -9,6 +9,7 @@ import functools
 import ipaddress
 import os
 import posixpath
+import re
 import socket
 import uuid
 
@@ -16,16 +17,16 @@ import psycopg2.errors
 from flask import Blueprint, current_app, jsonify, request, session
 from psycopg2.extras import Json
 
-from appliance_common import tokens
-
-from . import bootstrap, inventory, leases, queue
+from . import inventory, leases, queue
 from .db import get_db
-from .validate import Invalid
+from .validate import DISK, Invalid
 
 bp = Blueprint("nodes", __name__, url_prefix="/api/nodes")
 
 OS_CHOICES = ("alpine",)           # design doc 1: v1 targets Alpine only
 FS_CHOICES = ("ext4", "xfs")
+# No spaces or newlines: the value becomes a field of /etc/fstab.
+MOUNTPOINT = re.compile(r"/[A-Za-z0-9._/-]*")
 COLUMNS = ("node_id, current_mac, label, status, hw_facts, pre_config, last_seen_at, created_at, updated_at, "
            "k8s_ready, k8s_ready_changed_at")
 
@@ -89,10 +90,11 @@ def parse_pre_config(body, disks):
         if not isinstance(m, dict):
             raise Invalid("each mount must be an object")
         disk, point, fs = m.get("disk"), m.get("mountpoint"), m.get("fstype", "ext4")
-        if disk not in disks:
+        if not isinstance(disk, str) or not DISK.fullmatch(disk) or disk not in disks:
             raise Invalid("disk %r was not reported by the node" % (disk,))
-        if not isinstance(point, str) or point.startswith("//") or posixpath.normpath(point) != point or not point.startswith("/"):
-            raise Invalid("mountpoint must be a normalized absolute path")
+        if (not isinstance(point, str) or not MOUNTPOINT.fullmatch(point) or point.startswith("//")
+                or posixpath.normpath(point) != point):
+            raise Invalid("mountpoint must be a normalized absolute path of letters, digits and . _ - /")
         if fs not in FS_CHOICES:
             raise Invalid("fstype must be one of: %s" % ", ".join(FS_CHOICES))
         if disk in seen_disks or point in seen_points:
@@ -103,7 +105,7 @@ def parse_pre_config(body, disks):
 
 
 def _disk_names(hw):
-    return {d.get("name") for d in (hw or {}).get("disks", []) if isinstance(d, dict)}
+    return {d["name"] for d in (hw or {}).get("disks", []) if isinstance(d, dict) and isinstance(d.get("name"), str)}
 
 
 @bp.get("")
@@ -186,24 +188,6 @@ def reboot(node):
     except OSError as exc:
         return jsonify(error="could not reach %s:%d: %s" % (ip, port, exc)), 502
     return jsonify(ok=True, ip=ip, port=port)
-
-
-@bp.post("/<node>/bootstrap")
-def make_bootstrap(node):
-    """Build the node's bootstrap script and issue the token for its URL (design doc 5.3, 8.9).
-    The token goes on the nginx allowlist and works for one fetch."""
-    node_id = _node_id(node)
-    if node_id is None:
-        return jsonify(error="unknown node"), 404
-    cfg = current_app.config
-    try:
-        script = bootstrap.render_script(node_id, bootstrap.settings_from(cfg), cfg["BOOTSTRAP_LIB_DIR"],
-                                         "http://%s/inventory/complete" % cfg["INTERNAL_IP"])
-    except bootstrap.Unavailable as exc:
-        return jsonify(error=str(exc)), 404 if str(exc) == "unknown node" else 409
-    token = bootstrap.new_token()
-    tokens.issue(get_db(), node_id, token)
-    return jsonify(node_id=node_id, token=token, path="/bootstrap/" + token, script=script)
 
 
 @bp.post("/<node>/deprovision")

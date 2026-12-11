@@ -163,13 +163,3 @@ class Lease(threading.Thread):
     def stop(self):
         self.done.set()
         self.join()
-
-
-def other_work_running(conn, op_id=-1, join_id=-1):
-    """Joins and ops running on any controller, other than the caller's own. Membership changes
-    go one at a time."""
-    with conn, conn.cursor() as cur:
-        cur.execute("SELECT 'join ' || join_id FROM admin_join_tokens WHERE state = 'running' AND join_id <> %s "
-                    "UNION ALL SELECT 'op ' || op_id FROM node_ops WHERE state = 'running' AND op_id <> %s",
-                    (join_id, op_id))
-        return [r[0] for r in cur.fetchall()]

@@ -20,7 +20,8 @@
     done
   fi
 
-  until wget -q -O /tmp/k8s-script "$URL"; do say "fetch of $URL failed, retrying"; sleep 5; done
+  # The script holds the join token, so only root reads it.
+  until (umask 077; wget -q -O /tmp/k8s-script "$URL"); do say "fetch of $URL failed, retrying"; sleep 5; done
   say "fetched $URL"
 
   # The bootstrap script is Python. The discovery script is plain sh.

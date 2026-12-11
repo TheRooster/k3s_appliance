@@ -1,4 +1,5 @@
-"""Flask admin backend. Needs ADMIN_DSN (Postgres on the shared internal address) and SECRET_KEY."""
+"""Flask admin backend. Needs ADMIN_DSN (Postgres on the shared internal address), SECRET_KEY,
+PROXY_SECRET, INTERNAL_CIDR, K3S_SERVER_URL and K3S_AGENT_TOKEN."""
 import hmac
 import os
 from datetime import timedelta
@@ -18,12 +19,12 @@ def create_app():
         SESSION_COOKIE_SAMESITE="Strict",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
         MAX_CONTENT_LENGTH=64 * 1024,
-        INTERNAL_CIDR=os.environ.get("INTERNAL_CIDR", ""),
+        INTERNAL_CIDR=os.environ["INTERNAL_CIDR"],
         REBOOT_PORT=int(os.environ.get("REBOOT_PORT", "7777")),
         INTERNAL_IP=os.environ.get("INTERNAL_IP", ""),
         IPXE_ROOT=os.environ.get("IPXE_ROOT", "/srv/ipxe"),
-        K3S_SERVER_URL=os.environ.get("K3S_SERVER_URL", ""),
-        K3S_AGENT_TOKEN=os.environ.get("K3S_AGENT_TOKEN", ""),
+        K3S_SERVER_URL=os.environ["K3S_SERVER_URL"],
+        K3S_AGENT_TOKEN=os.environ["K3S_AGENT_TOKEN"],
         K3S_VERSION=os.environ.get("K3S_VERSION", ""),
         BOOTSTRAP_LIB_DIR=os.environ.get("BOOTSTRAP_LIB_DIR", "/opt/k8s-appliance/bootstrap"),
         NODE_ID_FILE=os.environ.get("NODE_ID_FILE", "/etc/k8s-appliance/node-id"),
@@ -56,8 +57,13 @@ def create_app():
     @app.get("/ui/")
     def ui():
         resp = send_from_directory(os.path.join(app.root_path, "static"), "ui.html")
-        resp.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
+        resp.headers["Content-Security-Policy"] = ("default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                                   "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         return resp
+
+    @app.get("/ui/ui.js")
+    def ui_script():
+        return send_from_directory(os.path.join(app.root_path, "static"), "ui.js")
 
     @app.get("/")
     def index():

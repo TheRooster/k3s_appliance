@@ -5,10 +5,9 @@ keeps worker routes on the internal listener.
 A session ends SESSION_HOURS after login, or IDLE_MINUTES after its last request, whichever
 comes first. Logout, and a password change with create_user, end every session of that user:
 both set admin_users.sessions_valid_after, and a session that started before it is refused.
-A username with MAX_FAILURES failed logins in the last FAILURE_MINUTES gets 429 until the
-count drops. The external nginx also limits login posts per client address."""
+A client address with MAX_FAILURES failed logins for one username in the last FAILURE_MINUTES
+gets 429 until the count drops. The external nginx also limits login posts per client address."""
 import ipaddress
-import time
 
 from flask import Blueprint, jsonify, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -26,17 +25,23 @@ FAILURE_MINUTES = 15
 _DUMMY = generate_password_hash("not a real password")
 
 
-def _expired():
-    now = time.time()
-    login_at, seen_at = session.get("login_at", 0), session.get("seen_at", 0)
-    if now - login_at > SESSION_HOURS * 3600 or now - seen_at > IDLE_MINUTES * 60:
-        return True
+def _session_now():
+    """The database time when the session is still valid, else None. Every time of a session comes from
+    that one clock, so the clocks of the admin nodes do not matter."""
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT extract(epoch FROM sessions_valid_after) FROM admin_users WHERE username = %s",
-                    (session["user"],))
+        cur.execute("SELECT extract(epoch FROM now()), extract(epoch FROM sessions_valid_after) "
+                    "FROM admin_users WHERE username = %s", (session["user"],))
         row = cur.fetchone()
-    return row is None or (row[0] is not None and login_at < float(row[0]))
+    if row is None:
+        return None
+    now, valid_after = float(row[0]), row[1]
+    login_at, seen_at = session.get("login_at", 0), session.get("seen_at", 0)
+    if now - login_at > SESSION_HOURS * 3600 or now - seen_at > IDLE_MINUTES * 60:
+        return None
+    if valid_after is not None and login_at < float(valid_after):
+        return None
+    return now
 
 
 def same_origin():
@@ -56,10 +61,11 @@ def guard_api():
         return None
     if "user" not in session:
         return jsonify(error="authentication required"), 401
-    if _expired():
+    now = _session_now()
+    if now is None:
         session.clear()
         return jsonify(error="session expired, sign in again"), 401
-    session["seen_at"] = time.time()
+    session["seen_at"] = now
     return None
 
 
@@ -87,24 +93,31 @@ def login():
         return jsonify(error="username and password required"), 400
     if len(username) > 64:
         return jsonify(error="invalid credentials"), 401
-    db = get_db()
+    db, address = get_db(), _client()
     with db, db.cursor() as cur:
-        cur.execute("SELECT count(*) FROM login_failures WHERE username = %s "
-                    "AND at > now() - make_interval(mins => %s)", (username, FAILURE_MINUTES))
-        failures = cur.fetchone()[0]
-        cur.execute("SELECT password_hash FROM admin_users WHERE username = %s", (username,))
+        # One attempt at a time per username and address, so parallel posts cannot all pass the count.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("login %s %s" % (username, address),))
+        cur.execute("SELECT count(*) FROM login_failures WHERE username = %s AND address IS NOT DISTINCT FROM %s "
+                    "AND at > now() - make_interval(mins => %s)", (username, address, FAILURE_MINUTES))
+        if cur.fetchone()[0] >= MAX_FAILURES:
+            return jsonify(error="too many failed logins for this user, wait %d minutes" % FAILURE_MINUTES), 429
+        # Recorded as a failure now, and removed again when the password is right.
+        cur.execute("INSERT INTO login_failures (username, address) VALUES (%s, %s) RETURNING ctid",
+                    (username, address))
+        attempt = cur.fetchone()[0]
+        cur.execute("SELECT password_hash, extract(epoch FROM now()) FROM admin_users WHERE username = %s",
+                    (username,))
         row = cur.fetchone()
-    if failures >= MAX_FAILURES:
-        return jsonify(error="too many failed logins for this user, wait %d minutes" % FAILURE_MINUTES), 429
     ok = check_password_hash(row[0] if row else _DUMMY, password)
+    with db, db.cursor() as cur:
+        if row and ok:
+            cur.execute("DELETE FROM login_failures WHERE ctid = %s::tid", (attempt,))
+        cur.execute("DELETE FROM login_failures WHERE at < now() - interval '1 day'")
     if not (row and ok):
-        with db, db.cursor() as cur:
-            cur.execute("INSERT INTO login_failures (username, address) VALUES (%s, %s)", (username, _client()))
-            cur.execute("DELETE FROM login_failures WHERE at < now() - interval '1 day'")
         return jsonify(error="invalid credentials"), 401
     session.clear()
     session["user"] = username
-    session["login_at"] = session["seen_at"] = time.time()
+    session["login_at"] = session["seen_at"] = float(row[1])
     session.permanent = True
     return jsonify(user=username)
 

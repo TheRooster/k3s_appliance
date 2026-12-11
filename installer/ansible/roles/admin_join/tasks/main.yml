@@ -130,7 +130,7 @@
       ADMIN_JOIN_DSN=postgresql://admin_join:{{ secret_admin_join_db_password }}@{{ internal_vip }}:5432/{{ admin_join_db }}
       APPLIANCE_SSH_KEY={{ admin_join_ssh_key }}
       ADMIN_JOIN_KNOWN_HOSTS={{ admin_join_state_dir }}/known_hosts
-      POWEROFF_IMAGE={{ poweroff_image | default('docker.io/library/busybox:stable') }}
+      POWEROFF_IMAGE={{ poweroff_image | default('docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec') }}
     mode: "0600"
   notify: Restart admin join
   no_log: true

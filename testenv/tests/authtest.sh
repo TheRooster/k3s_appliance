@@ -29,7 +29,7 @@ if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
 for n in 1 2 3 4; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
 fi
-check "migration 0008" "$(sql 'select version_num from alembic_version')" 0008
+check "migration 0012" "$(sql 'select version_num from alembic_version')" 0012
 sql "delete from login_failures" >/dev/null
 check "worker has a pre-config" "$(sql "select pre_config is not null from worker_nodes where current_mac = '52:54:00:00:03:01'")" t
 

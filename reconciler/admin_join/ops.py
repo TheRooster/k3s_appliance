@@ -6,6 +6,7 @@ import shutil
 import socket
 import subprocess
 import time
+import uuid
 
 from appliance_common import tokens
 
@@ -14,13 +15,15 @@ from .db import admin_nodes
 from .errors import OpFailed
 from .etcd import etcd_unhealthy, etcdctl
 from .k8s import DRAIN_TIMEOUT, POWEROFF_WAIT, k8s_nodes, kubectl, poweroff_job
-from .queue import _update, other_work_running, set_op, set_row
+from .queue import _update, set_op, set_row
 
 log = logging.getLogger("admin-join")
 
 
 def remove_worker(conn, me, op_id, node_id, force):
     """Drain, power off, then delete the k3s node, lease, tokens and rows. Every step may repeat."""
+    # The id goes into a label selector and into DELETE statements.
+    node_id = str(uuid.UUID(node_id))
     with conn, conn.cursor() as cur:
         cur.execute("SELECT status FROM worker_nodes WHERE node_id::text = %s", (node_id,))
         row = cur.fetchone()
@@ -86,10 +89,6 @@ def remove_admin(conn, me, op_id, target, force):
         raise OpFailed("a node cannot run its own removal. Request it from another admin node.")
     if len(nodes) == 1:
         raise OpFailed("%s is the last admin node" % target)
-    busy = other_work_running(conn, op_id=op_id)
-    if busy:
-        raise OpFailed("another membership change is running (%s). Request the removal again when it ends."
-                       % ", ".join(busy))
     if force:
         return force_remove_admin(conn, me, op_id, nodes, row)
     if not answers_ssh(row[1]):
@@ -186,10 +185,6 @@ def cleanup_join(conn, me, op_id, target, force):
         raise OpFailed("%s is an admin node. Remove it instead." % hostname)
     if hostname == me:
         raise OpFailed("a node cannot run its own cleanup")
-    busy = other_work_running(conn, op_id=op_id)
-    if busy:
-        raise OpFailed("another membership change is running (%s). Request the cleanup again when it ends."
-                       % ", ".join(busy))
     row = (hostname, address, iface, 0, host_key)
     if force:
         message = force_remove_admin(conn, me, op_id, nodes, row)
@@ -225,12 +220,6 @@ def run_join(conn, me, row):
                         "remove it if it is dead, then run the join command again. Nothing was changed."
                         % ", ".join(down))
         log.warning("join %d: refused, etcd members down: %s", join_id, down)
-        return
-    busy = other_work_running(conn, join_id=join_id)
-    if busy:
-        set_row(conn, join_id, me, state="failed", progress="finished",
-                message="another membership change is running (%s). Run the join command again when it ends."
-                        % ", ".join(busy))
         return
     prio = joiner_priority(nodes)
     inventory, pins = build_inventory(me, nodes, (hostname, address, iface, host_key), prio)

@@ -8,7 +8,8 @@ from .errors import OpFailed
 
 # Worker deprovision (deprovision plan D1).
 NODE_LABEL = "appliance/node-id"
-POWEROFF_IMAGE = os.environ.get("POWEROFF_IMAGE", "docker.io/library/busybox:stable")
+POWEROFF_IMAGE = os.environ.get("POWEROFF_IMAGE", "docker.io/library/busybox:1.37@sha256:"
+                                "a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec")
 DRAIN_TIMEOUT = int(os.environ.get("DRAIN_TIMEOUT", "300"))
 POWEROFF_WAIT = int(os.environ.get("POWEROFF_WAIT", "300"))
 

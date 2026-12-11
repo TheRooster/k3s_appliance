@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import select
+import subprocess
 import sys
 import time
 
@@ -142,6 +143,18 @@ def reconcile(conn, spec, node):
     return "applied again, the live rules had changed" if drift else "applied"
 
 
+def attempt(conn, spec, node):
+    """reconcile, with an error other than a database one written to the status row. Without the row
+    the UI would show the status of the pass before."""
+    try:
+        return reconcile(conn, spec, node)
+    except (OSError, subprocess.SubprocessError, StopIteration, ValueError, KeyError) as exc:
+        log.exception("%s: pass failed", spec.name)
+        have = status_row(conn, spec.name, node)
+        set_status(conn, spec.name, node, have[2] if have else "unknown", "error", message="pass failed: %r" % exc)
+        return "error, pass failed"
+
+
 def wanted(spec, node, payload):
     try:
         msg = json.loads(payload)
@@ -163,13 +176,13 @@ def run(spec):
             conn.autocommit = True
             with conn.cursor() as cur:
                 cur.execute("LISTEN %s" % CONFIG_CHANNEL)
-            log.info("connected, %s pass: %s", spec.name, reconcile(conn, spec, node))
+            log.info("connected, %s pass: %s", spec.name, attempt(conn, spec, node))
             deadline = time.monotonic() + interval
             while True:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     deadline = time.monotonic() + interval
-                    log.info("timer pass: %s", reconcile(conn, spec, node))
+                    log.info("timer pass: %s", attempt(conn, spec, node))
                     continue
                 if select.select([conn], [], [], left)[0]:
                     conn.poll()
@@ -177,7 +190,7 @@ def run(spec):
                     while conn.notifies:
                         hit = wanted(spec, node, conn.notifies.pop(0).payload) or hit
                     if hit:
-                        log.info("notify pass: %s", reconcile(conn, spec, node))
+                        log.info("notify pass: %s", attempt(conn, spec, node))
         except psycopg2.Error as exc:
             log.warning("database error, retry in 5 s: %s", exc)
             time.sleep(5)

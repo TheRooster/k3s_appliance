@@ -100,11 +100,8 @@ def set_template_and_data(conn, app, version, template, scope, data):
                ON CONFLICT (app_name, scope)
                DO UPDATE SET data = EXCLUDED.data, updated_at = now()""",
             (app, scope, json.dumps(data)))
-        cur.execute("SELECT scope FROM config_data WHERE app_name = %s", (app,))
-        for (sc,) in cur.fetchall():
-            if sc == scope:
-                _refresh(cur, app, sc)
-                _notify(cur, app, sc)
+        _refresh(cur, app, scope)
+        _notify(cur, app, scope)
 
 
 def update_config_data(conn, app, scope, change):

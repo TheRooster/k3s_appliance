@@ -6,11 +6,11 @@ duplicate hook. This module deletes the duplicates, so each hook exists once.
 Usage as a command: python3 -m reconciler.iptables_apply FILE
 """
 import re
-import subprocess
 import sys
 
 from reconciler.apps import find_bin, run, _result
 
+MAX_DUPLICATES = 100
 HOOK = re.compile(r"^-A (\S+) -j (APPL-\S+)$")
 
 
@@ -36,11 +36,15 @@ def apply(path):
     ipt = find_bin("iptables")
     for table, chain, target in _hooks(path):
         # Count the hook in the live chain, then delete all but one.
-        while True:
-            live = run([ipt, "-t", table, "-S", chain]).stdout.splitlines()
-            if sum(1 for l in live if l == "-A %s -j %s" % (chain, target)) <= 1:
+        for _ in range(MAX_DUPLICATES):
+            live = run([ipt, "-w", "-t", table, "-S", chain]).stdout.splitlines()
+            if sum(1 for line in live if line == "-A %s -j %s" % (chain, target)) <= 1:
                 break
-            run([ipt, "-t", table, "-D", chain, "-j", target])
+            proc = run([ipt, "-w", "-t", table, "-D", chain, "-j", target])
+            if proc.returncode != 0:
+                return _result(proc)
+        else:
+            return False, "%s hooks %s more than %d times" % (chain, target, MAX_DUPLICATES)
     return True, ""
 
 

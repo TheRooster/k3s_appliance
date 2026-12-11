@@ -4,7 +4,6 @@ node's OS plus the call sequence rendered from the config_templates row
 import hashlib
 import hmac
 import os
-import re
 import secrets
 
 from flask import Blueprint, Response, current_app, jsonify, request
@@ -15,12 +14,11 @@ from appliance_common import tokens
 
 from . import auth, leases
 from .db import get_db
-from .validate import HOSTNAME
+from .validate import DISK, HOSTNAME
 
 APP = "bootstrap-script"
 bp = Blueprint("bootstrap", __name__)
 bp.before_request(auth.internal_only)
-DISK = re.compile(r"^[A-Za-z0-9_.-]+$")
 PACKAGES = {"alpine": ["curl", "iptables", "ip6tables"]}
 
 

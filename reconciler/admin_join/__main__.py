@@ -30,7 +30,7 @@ def drain(conn, me):
             lease.start()
             try:
                 run_join(conn, me, row)
-            except (OSError, ValueError, KeyError) as exc:
+            except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as exc:
                 set_row(conn, item_id, me, state="failed", progress="finished", message="join service error: %s" % exc)
                 log.exception("join %d: service error", item_id)
             finally:

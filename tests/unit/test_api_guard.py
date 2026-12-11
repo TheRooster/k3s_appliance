@@ -8,6 +8,8 @@ PROXY = {"X-Appliance-Proxy": "s3cret"}
 def client(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "k")
     monkeypatch.setenv("PROXY_SECRET", "s3cret")
+    for name in ("INTERNAL_CIDR", "K3S_SERVER_URL", "K3S_AGENT_TOKEN"):
+        monkeypatch.setenv(name, "x")
     app = create_app()
     # A route added with no check of its own.
     app.add_url_rule("/api/new/thing", "thing", lambda: "reached", methods=["GET", "POST"])

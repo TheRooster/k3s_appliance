@@ -145,9 +145,9 @@ def join_k3s(server_url, token, node_name, labels, version=None, node_password=N
         return
     if node_password and not DRY:
         os.makedirs("/etc/rancher/node", exist_ok=True)
-        with open("/etc/rancher/node/password", "w") as f:
+        fd = os.open("/etc/rancher/node/password", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
             f.write(node_password + "\n")
-        os.chmod("/etc/rancher/node/password", 0o600)
     if not DRY:
         _load_kernel_modules()
     script = "/tmp/k3s-install.sh"

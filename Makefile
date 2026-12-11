@@ -1,7 +1,7 @@
 VENV := .venv
 BIN := $(CURDIR)/$(VENV)/bin
 # lint and test run every step, then fail if one failed.
-SHELL_FILES := installer/*.sh testenv/testenv.sh testenv/tests/*.sh migrations/migrate.sh \
+SHELL_FILES := installer/*.sh testenv/testenv.sh testenv/tests/*.sh \
                templates/worker/discover.sh templates/worker/k8s-appliance.start
 
 .PHONY: venv lint lint-python lint-shell lint-ansible test
