@@ -38,9 +38,15 @@
     src: "{{ admin_join_pubkey }}"
   register: admin_join_pub
 
+# join.sh looks the home up the same way.
+- name: Look up the home directory of root
+  ansible.builtin.getent:
+    database: passwd
+    key: root
+
 - name: Create the SSH directory of root
   ansible.builtin.file:
-    path: /root/.ssh
+    path: "{{ getent_passwd.root[4] }}/.ssh"
     state: directory
     mode: "0700"
 
@@ -48,7 +54,7 @@
 # writes the same line on a new node.
 - name: Authorize the appliance key for root from the admin block
   ansible.builtin.lineinfile:
-    path: /root/.ssh/authorized_keys
+    path: "{{ getent_passwd.root[4] }}/.ssh/authorized_keys"
     regexp: "{{ (admin_join_pub.content | b64decode).split()[1] | regex_escape }}"
     line: from="{{ admin_block_cidrs }}" {{ (admin_join_pub.content | b64decode) | trim }}
     create: true

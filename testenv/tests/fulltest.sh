@@ -10,8 +10,11 @@ echo "=== up"; $T up | tail -1; ADMIN=2 ADMIN_MEM=3072 $T up | tail -1
 echo "=== install admin1"
 COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . | $T ssh 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo' 2>/dev/null
 $T ssh 'umask 077; printf "%s\n" CIDR=10.10.0.0/24 EXTERNAL_VIP=192.168.105.250 ADMIN_USER=admin ADMIN_PASSWORD='"$TEST_ADMIN_PASSWORD"' HA_POSTURE=single ALPINE_ARCHES=x86_64 ALPINE_FLAVOR=virt ALPINE_KERNEL_ARGS=console=ttyS0 > ~/inst.conf; cd ~/repo && sudo bash installer/install.sh --config ~/inst.conf --non-interactive 2>&1 | tail -3' 2>/dev/null
-echo "=== re-run admin1"
-$T ssh 'cd ~/repo && sudo bash installer/install.sh --non-interactive 2>&1 | grep localhost' 2>/dev/null
+# A second install run and a check run must both change nothing.
+for opts in "" "--check --diff"; do
+  echo "=== re-run admin1 $opts"
+  check "re-run $opts" "$($T ssh "cd ~/repo && sudo bash installer/install.sh --non-interactive $opts 2>&1" 2>/dev/null | grep -o 'changed=[0-9]*' | tail -1)" changed=0
+done
 echo "=== J1"; $D/j1test.sh 2>&1 | grep -E "PASS|FAIL|final state|fatal|admin[12] +:" || { echo "=== J1 FAILED, stopping"; exit 1; }
 echo "=== J1b"; $D/j1btest.sh 2>&1 | grep -E "PASS|FAIL|install.sh:|DONE|localhost" || { echo "=== J1b FAILED, stopping"; exit 1; }
 echo "=== join admin2"; JOIN_ADMIN=2 $D/jointest.sh 2>&1 | grep -E "PASS|FAIL|SKIP" || { echo "=== join FAILED"; exit 1; }

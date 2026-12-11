@@ -8,6 +8,7 @@ pg_module_stream: "postgresql:16"
 # ISC's package repo for EL9 (user decision 2026-12-10). Kea 3.0 loads Postgres support as a hook.
 isc_kea_repo: kea-3-0
 isc_kea_gpg_key: https://dl.cloudsmith.io/public/isc/kea-3-0/gpg.B16C44CD45514C3C.key
+isc_kea_gpg_fingerprint: 9DA5 70BB 1922 1188 5E4E  B280 B16C 44CD 4551 4C3C
 # Not packaged for EL9: etcd comes from the project's release tarball, Patroni from PyPI in a venv.
 etcd_release: v3.5.36
 # From SHA256SUMS of that release. Change both together.

@@ -177,8 +177,9 @@ def issue_join():
             (token_hash(token), address, node_id(current_app.config["NODE_ID_FILE"]), session["user"], TOKEN_MINUTES))
         join_id, expires = cur.fetchone()
     prefix = ipaddress.ip_network(cfg["INTERNAL_CIDR"]).prefixlen
-    command = ("sudo bash installer/install.sh --mode join --peer %s --address %s/%d --pubkey '%s' --token %s"
-               % (cfg["INTERNAL_IP"], address, prefix, _pubkey(), token))
+    # echo is a shell builtin, so the token shows in no process list.
+    command = ("echo '%s' | sudo bash installer/install.sh --mode join --peer %s --address %s/%d --pubkey '%s' --token -"
+               % (token, cfg["INTERNAL_IP"], address, prefix, _pubkey()))
     return jsonify(join_id=join_id, address=address, expires_at=expires.isoformat(), command=command), 201
 
 

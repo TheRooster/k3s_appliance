@@ -12,7 +12,7 @@ api() { curl -sk -b $C -c $C -H 'Sec-Fetch-Site: same-origin' -H 'Content-Type: 
 RUNS0=$(a1 "sudo journalctl -u k8s-admin-join --no-pager | grep -c 'running site.yml'")
 api -o /dev/null -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" $U/api/login
 J=$(api -X POST $U/api/admin-nodes/join); echo "$J" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("issued", d["join_id"], d["address"]); print(d["command"][:120], "...")'
-TOK=$(echo "$J" | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"].split("--token ")[1])')
+TOK=$(echo "$J" | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"].split("\x27")[1])')
 PUB=$(echo "$J" | python3 -c 'import json,sys,re; print(re.search(r"--pubkey .(ssh-ed25519 \S+ \S+).", json.load(sys.stdin)["command"]).group(1))')
 ID=$(echo "$J" | python3 -c 'import json,sys; print(json.load(sys.stdin)["join_id"])')
 
@@ -30,7 +30,7 @@ FAKEKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0
 echo "--- refusals"
 check "wrong token" "$(req wrongtoken0000000000000000000000000000000 "$HK")" 403
 check "wrong token left no request" "$(psql1 "select state from admin_join_tokens where join_id=$ID")" issued
-J2=$(api -X POST $U/api/admin-nodes/join); TOK2=$(echo "$J2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"].split("--token ")[1])'); ID2=$(echo "$J2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["join_id"])')
+J2=$(api -X POST $U/api/admin-nodes/join); TOK2=$(echo "$J2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"].split("\x27")[1])'); ID2=$(echo "$J2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["join_id"])')
 check "second join gets the next address" "$(echo "$J2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["address"])')" 10.10.0.4
 psql1 "update admin_join_tokens set expires_at = now() - interval '1 minute' where join_id=$ID2" >/dev/null
 check "expired token" "$(req "$TOK2" "$HK")" 403

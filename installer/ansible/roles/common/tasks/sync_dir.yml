@@ -12,9 +12,13 @@
 - name: Copy {{ sync_dest }}
   ansible.builtin.shell: |
     install -d -m 0755 {{ sync_dest | dirname }}
-    rm -rf {{ sync_dest }}
-    cp -R {{ sync_src }} {{ sync_dest }}
-    find {{ sync_dest }} \( -name __pycache__ -o -name '._*' \) -prune -exec rm -rf {} +
-    chmod -R u=rwX,go=rX {{ sync_dest }}
+    set -e
+    rm -rf {{ sync_dest }}.new {{ sync_dest }}.old
+    cp -R {{ sync_src }} {{ sync_dest }}.new
+    find {{ sync_dest }}.new \( -name __pycache__ -o -name '._*' \) -prune -exec rm -rf {} +
+    chmod -R u=rwX,go=rX {{ sync_dest }}.new
+    [ ! -e {{ sync_dest }} ] || mv {{ sync_dest }} {{ sync_dest }}.old
+    mv {{ sync_dest }}.new {{ sync_dest }}
+    rm -rf {{ sync_dest }}.old
   when: common_sync_diff.rc != 0
   notify: "{{ sync_notify }}"

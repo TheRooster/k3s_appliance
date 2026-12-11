@@ -21,6 +21,12 @@
     state: directory
     mode: "0755"
 
+- name: Check that etcd has a release for this architecture
+  ansible.builtin.assert:
+    that: ansible_architecture in ['aarch64', 'x86_64']
+    fail_msg: etcd has no pinned download for {{ ansible_architecture }}, only for x86_64 and aarch64
+    quiet: true
+
 - name: Download the etcd {{ etcd_release }} tarball
   ansible.builtin.get_url:
     url: https://github.com/etcd-io/etcd/releases/download/{{ etcd_release }}/{{ etcd_tarball }}

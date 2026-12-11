@@ -23,16 +23,24 @@
 - name: Replace the staged copy
   when: stage_repo_have.stdout != stage_repo_pack.stdout
   block:
-    - name: Empty {{ repo_dir }}
-      ansible.builtin.shell: rm -rf {{ repo_dir | quote }} && install -d -m 0755 {{ repo_dir | quote }}
+    - name: Create an empty directory beside {{ repo_dir }}
+      ansible.builtin.shell: rm -rf {{ repo_dir | quote }}.new && install -d -m 0755 {{ repo_dir | quote }}.new
 
     - name: Unpack the repository
       ansible.builtin.unarchive:
         src: "{{ stage_repo_tar }}"
-        dest: "{{ repo_dir }}"
+        dest: "{{ repo_dir }}.new"
 
     - name: Record the hash
       ansible.builtin.copy:
-        dest: "{{ repo_dir }}/.repo-hash"
+        dest: "{{ repo_dir }}.new/.repo-hash"
         content: "{{ stage_repo_pack.stdout }}"
         mode: "0644"
+
+    - name: Move the new copy into place
+      ansible.builtin.shell: |
+        set -e
+        rm -rf {{ repo_dir | quote }}.old
+        [ ! -d {{ repo_dir | quote }} ] || mv {{ repo_dir | quote }} {{ repo_dir | quote }}.old
+        mv {{ repo_dir | quote }}.new {{ repo_dir | quote }}
+        rm -rf {{ repo_dir | quote }}.old

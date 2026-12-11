@@ -87,6 +87,25 @@ start_vm() {
   echo "$name started (serial log: $STATE/$name.log)"
 }
 
+# Every VM that up or worker can start.
+stop_all() {
+  local v
+  for v in worker2 worker admin9 admin8 admin7 admin6 admin5 admin4 admin3 admin2 admin; do stop_vm "$v"; done
+  vde_down
+}
+
+# verify_image FILE: compare the download with the checksum the distribution publishes beside it.
+verify_image() {
+  local name="${IMG_URL##*/}" dir="${IMG_URL%/*}" want bits
+  case "$ADMIN_IMAGE" in
+    debian) bits=512; want="$(curl -fsSL "$dir/SHA512SUMS" | awk -v f="$name" '$2 == f { print $1 }')" ;;
+    ubuntu) bits=256; want="$(curl -fsSL "$dir/SHA256SUMS" | awk -v f="*$name" '$2 == f { print $1 }')" ;;
+    rocky) bits=256; want="$(curl -fsSL "$IMG_URL.CHECKSUM" | awk '/^SHA256/ { print $NF }')" ;;
+  esac
+  [ -n "$want" ] || { echo "no published checksum for $name" >&2; return 1; }
+  [ "$(shasum -a "$bits" "$1" | awk '{ print $1 }')" = "$want" ] || { echo "checksum of $name does not match" >&2; return 1; }
+}
+
 cmd_up() {
   mkdir -p "$STATE"
   # Download to a .part file, resume on a dropped connection, and rename only when complete.
@@ -98,6 +117,7 @@ cmd_up() {
       sleep 2
     done
     [ "$done_dl" -eq 1 ] || { echo "image download failed" >&2; exit 1; }
+    verify_image "$STATE/$BASE.part" || { rm -f "$STATE/$BASE.part"; exit 1; }
     mv "$STATE/$BASE.part" "$STATE/$BASE"
   }
   [ -f "$STATE/id_ed25519" ] || ssh-keygen -q -t ed25519 -N "" -f "$STATE/id_ed25519"
@@ -194,7 +214,7 @@ case "${1:-}" in
             if running $v; then echo "$v running (pid $(cat "$STATE/$v.pid"))"
             elif [ "$v" = admin ] || [ "$v" = worker ]; then echo "$v stopped"; fi
           done ;;
-  down) for v in worker2 worker admin4 admin3 admin2 admin; do stop_vm $v; done; vde_down ;;
-  destroy) for v in worker2 worker admin4 admin3 admin2 admin; do stop_vm $v; done; vde_down; rm -rf "$STATE"; echo "state removed" ;;
+  down) stop_all ;;
+  destroy) stop_all; rm -rf "$STATE"; echo "state removed" ;;
   *) sed -n '2,6p' "$0"; exit 2 ;;
 esac

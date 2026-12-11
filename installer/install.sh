@@ -20,7 +20,7 @@ usage() {
 Usage: $0 [--config FILE] [--cidr CIDR] [--external-vip IP] [--admin-user USER]
           [--admin-password PASS] [--pg-data-dir DIR] [--ha-posture single|ha3]
           [--mode bootstrap] [--internal-iface IFACE] [--non-interactive] [--check [--diff]]
-       $0 --mode join --peer IP --address IP/PREFIX --pubkey KEY --token TOKEN [--internal-iface IFACE] [--check]
+       $0 --mode join --peer IP --address IP/PREFIX --pubkey KEY --token - [--internal-iface IFACE] [--check]
 
   --cidr             internal network, private-use space (10/8, 172.16/12, 192.168/16), /26 or larger
   --external-vip     shared external address for the admin UI and haproxy, on the external subnet
@@ -31,6 +31,7 @@ Usage: $0 [--config FILE] [--cidr CIDR] [--external-vip IP] [--admin-user USER]
   --ha-posture       single or ha3. Informational, it does not change what is installed
   --mode             bootstrap (default) or join. A join takes its command from the admin UI:
                      "Admin nodes", "Add admin node". --peer, --address, --pubkey and --token come from it
+  --token            "-" reads the join token from stdin, as the command from the admin UI does
   --internal-iface   interface for the internal network (detected when only one candidate exists)
   --non-interactive  fail on a missing input instead of asking
   --check            read and validate every input, print the plan, then stop (changes nothing)
@@ -68,7 +69,8 @@ while [ $# -gt 0 ]; do
     --peer) JOIN_PEER="${2:?}"; shift 2 ;;
     --address) JOIN_ADDRESS="${2:?}"; shift 2 ;;
     --pubkey) JOIN_PUBKEY="${2:?}"; shift 2 ;;
-    --token) JOIN_TOKEN="${2:?}"; shift 2 ;;
+    --token) JOIN_TOKEN="${2:?}"; shift 2
+      [ "$JOIN_TOKEN" != - ] || IFS= read -r JOIN_TOKEN || true ;;
     --non-interactive) NON_INTERACTIVE=1; shift ;;
     --check) CHECK_ONLY=1; shift ;;
     --diff) DIFF=1; shift ;;
@@ -96,6 +98,8 @@ if [ -n "$CONFIG_FILE" ]; then
 fi
 for k in "${!FLAG[@]}"; do printf -v "$k" '%s' "${FLAG[$k]}"; done
 [ "$DIFF" -eq 0 ] || [ "$CHECK_ONLY" -eq 1 ] || die "--diff needs --check"
+[ "$DIFF" -eq 0 ] || [ -f "$STATE_DIR/inputs" ] \
+  || die "--diff needs an installed node: the check run reads secrets and services that do not exist yet"
 
 # --- Preflight
 [ "$(id -u)" -eq 0 ] || die "run as root"
@@ -317,8 +321,10 @@ if [ "$REPO_DIR" != "$STAGED" ]; then
   install -d -m 0755 "$STAGED.new"
   ( cd "$REPO_DIR" && tar --exclude __pycache__ --exclude '._*' -cf - installer templates backend reconciler appliance_common migrations alembic.ini ) \
     | tar -xf - -C "$STAGED.new"
-  rm -rf "$STAGED"
+  rm -rf "$STAGED.old"
+  [ ! -d "$STAGED" ] || mv "$STAGED" "$STAGED.old"
   mv "$STAGED.new" "$STAGED"
+  rm -rf "$STAGED.old"
   REPO_DIR="$STAGED" ANSIBLE_DIR="$STAGED/installer/ansible"
 fi
 

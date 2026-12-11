@@ -27,6 +27,7 @@
 - name: Trust the signing key of ISC's Kea repo
   ansible.builtin.rpm_key:
     key: "{{ isc_kea_gpg_key }}"
+    fingerprint: "{{ isc_kea_gpg_fingerprint }}"
     state: present
 
 - name: Add ISC's Kea repo

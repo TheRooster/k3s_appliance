@@ -34,7 +34,7 @@ vm $B true || { ADMIN=$B ADMIN_IMAGE=$IMAGE ADMIN_MEM=3072 $T up | tail -1; }
 copy_repo $B
 check "login" "$(login)" 200
 cmd=$(api -X POST $U/api/admin-nodes/join | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"])')
-tok=$(echo "$cmd" | sed -E 's/.*--token ([^ ]+).*/\1/')
+tok=$(echo "$cmd" | cut -d"'" -f2)
 addr=$(echo "$cmd" | sed -E 's/.*--address ([^/ ]+).*/\1/')
 [ -n "$tok" ] && [ -n "$addr" ] || { echo "FAIL could not read token or address from: $cmd"; exit 1; }
 # join.sh puts the reserved address on the internal NIC. Ubuntu leaves that NIC down until then.
