@@ -502,6 +502,30 @@ L7. Apps page: load balancers per app with state and message, certificate upload
 L8. Steps 10 and 11, the full `lbtest.sh`, `docs/architecture.md` (service table, ports table) and roadmap status.
     Check: `lbtest.sh` passes from a fresh cluster.
 
+## L0 results (2026-12-13, Debian 12 test cluster)
+
+1. NodePorts were open on the external address and on the VIP. A Service of type NodePort answered a TCP connect
+   and a DNS query at `192.168.105.250:30531` and `192.168.105.11:30531` from the macOS host. kube-proxy DNATs in
+   PREROUTING, so the `APPL-INPUT` rules never see the packet. haproxy only needs the NodePorts of workers, so
+   the fix keeps every admin address out of the NodePort list. In
+   `installer/ansible/roles/k3s_server/templates/config.yaml.j2`: `kube-proxy-arg: [nodeport-addresses=192.0.2.1/32]`,
+   an address from the documentation range (RFC 5737) that no node holds. kube-proxy then writes 0 NodePort
+   rules on the admin nodes. A TCP connect to the NodePort fails on every admin address (internal, external, VIP
+   and 127.0.0.1) and works on the worker, `10.10.0.52:30531`, from both admin nodes. The first try, the internal
+   CIDR, left the NodePorts open on `10.10.0.1`, `10.10.0.2` and `10.10.0.3`. A second installer run changes
+   nothing. Workers keep the default (all addresses), and they hold only the internal address.
+
+2. A bind conflict passes `haproxy -c` (exit 0) and the reload. With haproxy in master-worker mode, a second
+   frontend on a port that another process holds does not stop `kill -USR2`. The master stays alive, 1 worker
+   runs, the old frontend keeps answering, and haproxy does not listen on the clashing port. The reload reports
+   success while the new config is not in effect. L4 and L5 must therefore read the listening ports after each
+   apply and report a listener that is missing.
+3. Pods on workers cannot reach the VIP. A busybox pod on `kube-6` got a closed connection to
+   `192.168.105.250:8443` and `192.168.105.250:8080`, and to `192.168.105.11:22`. It reached the internal
+   address `10.10.0.2:6443`. L5 adds an `APPL-INPUT` rule for the VIP ports on the internal interface.
+
+The VMs have no `nc`. Use `timeout 4 bash -c '</dev/tcp/ADDR/PORT'` for a TCP check on them.
+
 ## Summary
 
 The appliance needs a small controller, not a cloud provider. k3s with `disable: [servicelb]` already starts its

@@ -19,4 +19,9 @@ node-taint:
 disable:
   - traefik
   - servicelb
+# kube-proxy opens every NodePort on all addresses by default. haproxy reaches the NodePorts of the workers, never
+# those of an admin node, so no admin address may serve one. 192.0.2.1 is a documentation address (RFC 5737)
+# that no node holds, so the CIDR matches no local address.
+kube-proxy-arg:
+  - nodeport-addresses=192.0.2.1/32
 write-kubeconfig-mode: "0600"

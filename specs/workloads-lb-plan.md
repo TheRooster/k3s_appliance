@@ -31,7 +31,7 @@ P1. Move the apps panel from `/ui/admin/` to `/ui/apps/`: a new `apps.html` and 
 
 ## Part B: load balancers
 
-L0. Check the open items on the VMs and write the answers into `specs/ccm-research.md`:
+L0 (done 2026-12-13, answers are in `specs/ccm-research.md`). Check the open items on the VMs and write the answers into `specs/ccm-research.md`:
     NodePorts reachable on the VIP (kube-proxy `nodeport-addresses` defaults to `all`), the result of a haproxy
     reload on a bind conflict, and a pod on a worker reaching the VIP. If NodePorts are open on the VIP, add
     `kube-proxy-arg: [nodeport-addresses=<internal_cidr>]` to the k3s server config.
@@ -48,7 +48,8 @@ L3. `haproxy.j2` and `iptables.j2` gain `lb is defined` sections. Check: with no
 L4. `reconciler/lb_controller.py`: list, watch, relist on HTTP 410, advisory lock, data writes, status patch,
     events. Installer role `lb_controller` (user, service account, RBAC, token, unit). Port mode only. Check:
     steps 1 to 6 and 9 of the test plan.
-L5. Host routes on port 80, the internal VIP rule, a listener check after apply. Check: step 7, and a pod on the
+L5. Host routes on port 80, the internal VIP rule (L0: pods cannot reach the VIP), and a listener check after
+    each apply (L0: a reload with a bind conflict reports success). Check: step 7, and a pod on the
     worker reaches the VIP.
 L6. Certificates: table `lb_certs`, upload API in the backend that cannot read keys back, a copy to
     `/etc/haproxy/certs/lb/` on each admin node (mode 0600), a default certificate, terminate and passthrough.
