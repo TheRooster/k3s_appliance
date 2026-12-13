@@ -8,7 +8,7 @@ Draft of 2026-12-10. Sizes: S is up to 2 days, M is 3 to 5 days, L is over 1 wee
 |---|---|---|---|
 | 1 | Documentation | S | nothing |
 | 2 | UI split and hostnames | M | nothing |
-| 3 | Node pools (built, VM test pending) | L | 2 |
+| 3 | Node pools | L | 2 |
 | 4 | Manifests per node pool | M | 3 |
 | 5 | Workloads and load balancers | L | 2 |
 | 6 | TUI installer | S to M | nothing |
@@ -80,7 +80,11 @@ Objects without pods (Namespace, ConfigMap, RBAC) apply to the cluster.
 
 - Manifests are stored in Postgres. A new reconciler writes them to every admin node.
 - k3s keeps objects when their file is removed, so removal needs an explicit delete operation.
-- The UI validates a manifest with a server-side dry run before saving it.
+- The UI validates a manifest with a server-side dry run. The join service runs it, and the manifest reaches
+  the admin nodes only after it passes.
+
+Decided: the appliance injects the pool `nodeSelector`. The delete dialog has a checkbox to also delete the
+objects, off by default. A manifest has one pool or none. Details are in `specs/manifests-plan.md`.
 
 ## 5. Workloads and load balancers
 
