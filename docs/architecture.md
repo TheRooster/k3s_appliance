@@ -38,6 +38,8 @@ flowchart TB
     join[k8s-admin-join] --> pg
     sync[k8s-node-sync] --> pg
     sync --> k3s
+    msync[k8s-manifest-sync] --> pg
+    msync --> k3s
     rec[reconcilers] --> pg
     rec --> conf[haproxy, keepalived, iptables, nginx config]
 ```
@@ -47,6 +49,7 @@ flowchart TB
 | `k8s-admin-backend` | Dashboard (`/ui/`), admin page (`/ui/admin/`), API, worker discovery, boot scripts |
 | `k8s-admin-join` | Adds and removes nodes |
 | `k8s-node-sync` | Copies k3s node status into the database, marks lost workers |
+| `k8s-manifest-sync` | Writes the checked manifests of node pools to the k3s manifest directory |
 | `*-reconciler` | One per app: haproxy, keepalived, iptables, nginx |
 | haproxy | Listens on port 8080 of the external VIP. No backends yet, so it answers 503 |
 

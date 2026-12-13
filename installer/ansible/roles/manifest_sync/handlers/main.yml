@@ -1,0 +1,10 @@
+---
+# The service runs the reconciler package, so a new copy of it restarts the service too. On a first
+# install that copy lands before this role writes the unit, so a missing unit is skipped here and
+# started by this role's own tasks.
+- name: Restart manifest sync
+  ansible.builtin.shell: |
+    systemctl daemon-reload
+    systemctl cat k8s-manifest-sync >/dev/null 2>&1 || exit 0
+    systemctl restart k8s-manifest-sync
+  listen: Restart reconcilers

@@ -61,10 +61,17 @@ check "applied text has the pool selector" "$(sql "select applied like '%applian
 check "cluster manifest has none" "$(sql "select applied like '%appliance/pool%' from manifests where name = 'ns'")" f
 check "check operations are done" "$(sql "select count(*) from node_ops where kind = 'check_manifest' and state <> 'done'")" 0
 GOOD=$(sql "select md5(applied) from manifests where name = 'web'")
+DIR=/var/lib/rancher/k3s/server/manifests
+file_md5() { vm "$1" "sudo md5sum $DIR/appliance-manifest-$2.yaml 2>/dev/null" | cut -d' ' -f1; }
+wait_until 60 "web file on admin1" "[ \"\$(file_md5 1 web)\" = $GOOD ]"
+wait_until 60 "web file on admin2" "[ \"\$(file_md5 2 web)\" = $GOOD ]"
+check "the file holds the pool selector" "$(vm 1 "sudo grep -c 'appliance/pool: mtest' $DIR/appliance-manifest-web.yaml")" 1
+wait_until 120 "k3s created the namespace shop" "vm 1 'sudo k3s kubectl get ns shop -o name' | grep -q namespace/shop"
 
 NSCM=$'apiVersion: v1\nkind: Namespace\nmetadata: {name: mtest-ns}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm, namespace: mtest-ns}\ndata: {a: b}\n'
 check "namespace and its object" "$(call PUT /api/manifests/nscm "$(body '' "$NSCM")")" 200
 wait_state nscm valid
+wait_until 120 "k3s created the config map" "[ \"\$(vm 1 'sudo k3s kubectl -n mtest-ns get cm cm -o name')\" = configmap/cm ]"
 
 BAD="${DEPLOY/spec:/spec:
   replicas: many}"
@@ -72,6 +79,8 @@ check "server side error: replicas" "$(call PUT /api/manifests/web "$(body mtest
 wait_state web invalid
 check "the message names the dry run" "$(sql "select message like '%server side dry run failed%' from manifests where name = 'web'")" t
 check "the last good text stays" "$(sql "select md5(applied) from manifests where name = 'web'")" "$GOOD"
+check "the last good file stays" "$(file_md5 1 web)" "$GOOD"
+check "an invalid manifest has no file" "$(vm 1 "sudo ls $DIR | grep -c nokind")" 0
 check "unknown kind fails the dry run" "$(call PUT /api/manifests/nokind "$(body '' $'apiVersion: example.com/v1\nkind: Nothing\nmetadata: {name: x}\n')")" 200
 wait_state nokind invalid
 check "a fixed manifest becomes valid again" "$(call PUT /api/manifests/web "$(body mtest "$DEPLOY")")" 200
@@ -87,14 +96,21 @@ sql "update node_ops set state = 'done' where target = 'manifest:web' and contro
 echo "=== deletion"
 check "delete without objects" "$(call DELETE /api/manifests/nokind)" 204
 check "delete with objects" "$(call DELETE "/api/manifests/web?objects=true")" 202
+wait_until 60 "web file removed on admin1" "[ -z \"\$(file_md5 1 web)\" ]"
+wait_until 60 "web file removed on admin2" "[ -z \"\$(file_md5 2 web)\" ]"
 check "state is deleting" "$(state web)" deleting
 check "a manifest that is being deleted cannot be saved" "$(call PUT /api/manifests/web "$(body mtest "$DEPLOY")")" 409
 wait_until 180 "web row removed" "[ \"\$(sql \"select count(*) from manifests where name = 'web'\")\" = 0 ]"
 check "the delete operation is done" "$(sql "select state from node_ops where kind = 'delete_manifest' order by op_id desc limit 1")" "done"
 check "delete the namespace manifest with objects" "$(call DELETE "/api/manifests/nscm?objects=true")" 202
 wait_until 180 "nscm row removed" "[ \"\$(sql \"select count(*) from manifests where name = 'nscm'\")\" = 0 ]"
-check "the namespace is gone or ending" "$(vm 1 'sudo k3s kubectl get ns mtest-ns --no-headers 2>&1 | grep -c "Active"')" 0
-check "delete the cluster manifest" "$(call DELETE /api/manifests/ns)" 204
+wait_until 180 "namespace mtest-ns and its config map are gone" "! vm 1 'sudo k3s kubectl get ns mtest-ns -o name'"
+check "delete the cluster manifest without objects" "$(call DELETE /api/manifests/ns)" 204
+wait_until 60 "ns file removed on admin1" "[ -z \"\$(file_md5 1 ns)\" ]"
+wait_until 60 "ns file removed on admin2" "[ -z \"\$(file_md5 2 ns)\" ]"
+check "its namespace stays in the cluster" "$(vm 1 'sudo k3s kubectl get ns shop -o name')" namespace/shop
+vm 1 'sudo k3s kubectl delete ns shop --wait=false' >/dev/null
+check "a file of another origin stays" "$(vm 1 "sudo ls $DIR | grep -c '^coredns.yaml'")" 1
 check "none left" "$(sql "select count(*) from manifests")" 0
 check "pool delete works now" "$(call DELETE /api/pools/mtest)" 204
 cleanup

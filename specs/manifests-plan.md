@@ -12,7 +12,7 @@
   manifest from taking over a node.
 
 Assumptions: PyYAML is available on admin nodes (`python3-yaml` on Debian, `python3-pyyaml` on EL9, added to
-the installer package lists). One file per manifest, named `appliance-<name>.yaml`, so the appliance never
+the installer package lists). One file per manifest, named `appliance-manifest-<name>.yaml`, so the appliance never
 touches files it did not write.
 
 ## Data and flow
@@ -26,7 +26,7 @@ Table `manifests`: `name` (DNS label, primary key), `pool` (null or FK to `node_
 2. The join service runs `kubectl apply --dry-run=server -f -` on the rendered text. On success it writes
    `applied` and `state = valid`. On failure it writes `state = invalid` and the kubectl message.
 3. A new reconciler `manifest_sync` on every admin node writes `applied` to
-   `/var/lib/rancher/k3s/server/manifests/appliance-<name>.yaml` and removes `appliance-*.yaml` files that have
+   `/var/lib/rancher/k3s/server/manifests/appliance-manifest-<name>.yaml` and removes `appliance-*.yaml` files that have
    no row. k3s applies the files. It needs no kubectl rights.
 4. `DELETE /api/manifests/<name>?objects=true` queues `delete_manifest`. With objects, the join service runs
    `kubectl delete --ignore-not-found -f -` on `applied`, then deletes the row. Without, it only deletes the row.

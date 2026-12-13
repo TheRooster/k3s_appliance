@@ -64,6 +64,7 @@ Do one admin node at a time. Check health between nodes.
 | Join service | `journalctl -u k8s-admin-join` |
 | Config changes | `journalctl -u haproxy-reconciler` (also `keepalived-`, `iptables-`, `nginx-`) |
 | Worker status | `journalctl -u k8s-node-sync` |
+| Manifest files | `journalctl -u k8s-manifest-sync` |
 | Worker boot | The worker console, lines that start with `k8s-appliance` |
 
 ## Not covered
