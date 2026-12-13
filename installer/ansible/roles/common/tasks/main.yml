@@ -89,6 +89,23 @@
     pool_start: "{{ (common_net.stdout | from_json).pool_start }}"
     pool_end: "{{ (common_net.stdout | from_json).pool_end }}"
 
+# The addresses of the load balancer pool (install.sh checked the range), as a list.
+- name: Expand the load balancer pool
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - "import json, sys; sys.path.insert(0, sys.argv[1]); from appliance_common import lb; print(json.dumps(lb.pool_addresses(sys.argv[2]) if sys.argv[2] else []))"
+      - "{{ repo_dir }}"
+      - "{{ lb_pool | default('') }}"
+  register: common_lb_pool
+  changed_when: false
+  check_mode: false
+
+- name: Set the load balancer pool facts
+  ansible.builtin.set_fact:
+    lb_pool_addresses: "{{ common_lb_pool.stdout | from_json }}"
+
 - name: Show the network layout
   ansible.builtin.debug:
     msg: >-

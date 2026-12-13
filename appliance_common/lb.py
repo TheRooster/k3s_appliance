@@ -13,8 +13,9 @@ ports are free, and it keeps that address while it exists."""
 import ipaddress
 import re
 
-from .manifest_rules import APP_KEY
-
+# The label that ties a Service to its app. install.sh imports this module before PyYAML may exist, so it
+# imports nothing outside the standard library.
+APP_KEY = "appliance/app"
 POOL_LABEL = "appliance/pool"
 WORKER_LABEL = "appliance/node-id"  # only workers carry it
 CLASS = "appliance.io/haproxy"

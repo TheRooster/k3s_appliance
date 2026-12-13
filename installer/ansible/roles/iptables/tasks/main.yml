@@ -50,6 +50,7 @@
       external_tcp_ports: "{{ iptables_probe_ssh }}"
       external_vip: "{{ external_vip }}"
       external_vip_tcp_ports: "{{ [admin_ui_port | int, haproxy_port | int] | unique | sort }}"
+      lb_pool: "{{ lb_pool | default('') }}"
 
 # IPv4 forwarding is what lets the masquerade rule carry traffic.
 - name: Enable IPv4 forwarding at boot

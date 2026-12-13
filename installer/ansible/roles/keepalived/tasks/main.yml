@@ -6,7 +6,8 @@
 #   VI_EXTERNAL  external_vip: the haproxy frontends and the admin UI. Plain VRRP priority, from
 #                vrrp_priority (default 150). Joined nodes get a lower one (design doc 4.3 step 7).
 # Optional vrrp_id_internal (default 51) and vrrp_id_external (default 52): each must be unique
-# among the VRRP groups on its segment. The keepalived reconciler owns the file once installed.
+# among the VRRP groups on its segment. The load balancer pool (lb_pool) rides on VI_EXTERNAL, so the VIP and the
+# pool addresses always sit on the same node. The keepalived reconciler owns the file once installed.
 - name: Install keepalived
   ansible.builtin.package:
     name: "{{ packages.keepalived }}"
@@ -60,6 +61,8 @@
           priority: "{{ vrrp_priority | default(keepalived_prio.stdout | default('', true) | trim, true) | default(150, true) | int }}"
           vip: "{{ external_vip }}"
           prefix: "{{ ansible_default_ipv4.prefix | string }}"
+          # The load balancer pool follows the VIP, so haproxy finds every address on the node that holds it.
+          extra_vips: "{{ lb_pool_addresses }}"
 
 - name: Enable keepalived
   ansible.builtin.systemd:

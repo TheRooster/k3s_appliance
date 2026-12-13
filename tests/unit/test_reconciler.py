@@ -53,3 +53,16 @@ def test_a_reseed_keeps_the_keys_of_the_load_balancer_controller():
     assert keep_controller_keys("iptables", {"lb_tcp_ports": ports, "a": 1}, {"a": 2}) == {"a": 2, "lb_tcp_ports": ports}
     assert keep_controller_keys("keepalived", {"lb": 1}, {"a": 2}) == {"a": 2}
     assert keep_controller_keys("haproxy", old, {"lb": "new"}) == {"lb": "new"}
+
+
+def test_the_keepalived_pool_addresses_follow_the_vip_and_an_empty_pool_changes_nothing():
+    base = {"name": "VI_EXTERNAL", "interface": "e1", "vrid": 52, "priority": 150, "vip": "192.0.2.10", "prefix": 24}
+    data = {"router_id": "admin1", "curl": "/usr/bin/curl", "instances": [base]}
+    with open("templates/config/keepalived.j2") as f:
+        template = f.read()
+    plain = pipeline.render(template, data)
+    assert pipeline.render(template, dict(data, instances=[dict(base, extra_vips=[])])) == plain
+    pooled = pipeline.render(template, dict(data, instances=[dict(base, extra_vips=["192.0.2.241", "192.0.2.242"])]))
+    assert "    virtual_ipaddress {\n        192.0.2.10/24 dev e1\n        192.0.2.241/24 dev e1\n" \
+           "        192.0.2.242/24 dev e1\n    }\n" in pooled
+    assert pooled.replace("        192.0.2.241/24 dev e1\n        192.0.2.242/24 dev e1\n", "") == plain

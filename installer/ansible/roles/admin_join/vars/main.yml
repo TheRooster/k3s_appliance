@@ -6,4 +6,4 @@ admin_join_state_dir: "{{ appliance_etc_dir }}/admin-join"
 admin_join_install_dir: /var/lib/k8s-appliance/install
 admin_join_inputs: [internal_cidr, internal_ip, internal_iface, external_vip, admin_user, pg_data_dir, ha_posture, repo_dir]
 # The optional settings of install.sh, lower case as the play receives them.
-admin_join_passthrough: [dns_servers, k3s_channel, k3s_version, alpine_arches, alpine_flavor, alpine_kernel_args, alpine_mirror, reboot_port, reconcile_interval, node_sync_interval, poweroff_image]
+admin_join_passthrough: [lb_pool, dns_servers, k3s_channel, k3s_version, alpine_arches, alpine_flavor, alpine_kernel_args, alpine_mirror, reboot_port, reconcile_interval, node_sync_interval, poweroff_image]

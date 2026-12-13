@@ -19,7 +19,7 @@ usage() {
   cat <<USAGE
 Usage: $0 [--config FILE] [--cidr CIDR] [--external-vip IP] [--admin-user USER]
           [--admin-password PASS] [--pg-data-dir DIR] [--ha-posture single|ha3]
-          [--mode bootstrap] [--internal-iface IFACE] [--non-interactive] [--check [--diff]]
+          [--lb-pool CIDR] [--mode bootstrap] [--internal-iface IFACE] [--non-interactive] [--check [--diff]]
        $0 --mode join --peer IP --address IP/PREFIX --pubkey KEY --token - [--internal-iface IFACE] [--check]
 
   --cidr             internal network, private-use space (10/8, 172.16/12, 192.168/16), /26 or larger
@@ -29,6 +29,8 @@ Usage: $0 [--config FILE] [--cidr CIDR] [--external-vip IP] [--admin-user USER]
                      a flag shows in the process list)
   --pg-data-dir      Postgres data directory (default: the Patroni default under the Postgres home)
   --ha-posture       single or ha3. Informational, it does not change what is installed
+  --lb-pool          optional range on the external subnet that the operator reserves for load balancer addresses.
+                     It may not hold the external VIP, an address of this node or the gateway. 256 addresses at most
   --mode             bootstrap (default) or join. A join takes its command from the admin UI:
                      "Admin nodes", "Add admin node". --peer, --address, --pubkey and --token come from it
   --token            "-" reads the join token from stdin, as the command from the admin UI does
@@ -38,7 +40,7 @@ Usage: $0 [--config FILE] [--cidr CIDR] [--external-vip IP] [--admin-user USER]
   --diff             with --check, also run the Ansible play in check mode and show what it would change
 
 The config file holds KEY=VALUE lines. Keys: CIDR EXTERNAL_VIP ADMIN_USER ADMIN_PASSWORD PG_DATA_DIR
-HA_POSTURE MODE INTERNAL_IFACE. These pass through to the Ansible play when set: DNS_SERVERS K3S_CHANNEL K3S_VERSION
+HA_POSTURE MODE INTERNAL_IFACE. These pass through to the Ansible play when set: LB_POOL DNS_SERVERS K3S_CHANNEL K3S_VERSION
 ALPINE_ARCHES ALPINE_FLAVOR ALPINE_KERNEL_ARGS ALPINE_MIRROR REBOOT_PORT RECONCILE_INTERVAL
 NODE_SYNC_INTERVAL POWEROFF_IMAGE.
 USAGE
@@ -50,7 +52,7 @@ say() { echo "install.sh: $*"; }
 CONFIG_FILE="" CIDR="" EXTERNAL_VIP="" ADMIN_USER="" ADMIN_PASSWORD="" PG_DATA_DIR=""
 HA_POSTURE="" MODE="" INTERNAL_IFACE="" NON_INTERACTIVE=0 CHECK_ONLY=0 DIFF=0
 JOIN_PEER="" JOIN_ADDRESS="" JOIN_PUBKEY="" JOIN_TOKEN=""
-PASSTHROUGH="DNS_SERVERS K3S_CHANNEL K3S_VERSION ALPINE_ARCHES ALPINE_FLAVOR ALPINE_KERNEL_ARGS ALPINE_MIRROR REBOOT_PORT RECONCILE_INTERVAL NODE_SYNC_INTERVAL POWEROFF_IMAGE"
+PASSTHROUGH="LB_POOL DNS_SERVERS K3S_CHANNEL K3S_VERSION ALPINE_ARCHES ALPINE_FLAVOR ALPINE_KERNEL_ARGS ALPINE_MIRROR REBOOT_PORT RECONCILE_INTERVAL NODE_SYNC_INTERVAL POWEROFF_IMAGE"
 for k in $PASSTHROUGH; do eval "$k=\"\${$k:-}\""; done
 
 # Flags are collected first and win over the config file.
@@ -66,6 +68,7 @@ while [ $# -gt 0 ]; do
     --ha-posture) FLAG[HA_POSTURE]="${2:?}"; shift 2 ;;
     --mode) FLAG[MODE]="${2:?}"; shift 2 ;;
     --internal-iface) FLAG[INTERNAL_IFACE]="${2:?}"; shift 2 ;;
+    --lb-pool) FLAG[LB_POOL]="${2:?}"; shift 2 ;;
     --peer) JOIN_PEER="${2:?}"; shift 2 ;;
     --address) JOIN_ADDRESS="${2:?}"; shift 2 ;;
     --pubkey) JOIN_PUBKEY="${2:?}"; shift 2 ;;
@@ -231,13 +234,38 @@ if ip in ipaddress.ip_network(cidr):
     sys.exit("external-vip %s is inside the internal network %s" % (vip, cidr))
 PY
 
+# The load balancer pool: a range of the external subnet that nothing else uses. The checks of the controller code
+# run here, so a bad pool stops the install before any service changes.
+if [ -n "$LB_POOL" ]; then
+  GATEWAY="$(ip -o -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit } }')"
+  python3 - "$LB_POOL" "$EXTERNAL_VIP" "$EXT_ADDR" "$CIDR" "$GATEWAY" "$HERE/.." <<'PY' || die "invalid lb-pool"
+import ipaddress, sys
+cidr, vip, ext, internal, gateway, root = sys.argv[1:7]
+sys.path.insert(0, root)
+from appliance_common import lb
+net = ipaddress.ip_interface(ext).network
+try:
+    found = lb.validate_pool(
+        cidr,
+        {"the external VIP": vip, "the external address of this node": str(ipaddress.ip_interface(ext).ip),
+         **({"the gateway": gateway} if gateway else {})},
+        {"the internal network": internal},
+    )
+except ValueError as exc:
+    sys.exit(str(exc))
+if not ipaddress.ip_network(cidr).subnet_of(net):
+    sys.exit("lb-pool %s is outside the external subnet %s" % (cidr, net))
+print("lb-pool %s: %d addresses, %s to %s" % (cidr, len(found), found[0], found[-1]), file=sys.stderr)
+PY
+fi
+
 if [ -z "$INTERNAL_IFACE" ]; then
   INTERNAL_IFACE="$(internal_iface_for "$INTERNAL_IP" "$EXTERNAL_IFACE")" || exit 1
 fi
 [ -d "/sys/class/net/$INTERNAL_IFACE" ] || die "internal interface $INTERNAL_IFACE does not exist"
 [ "$INTERNAL_IFACE" != "$EXTERNAL_IFACE" ] || die "internal and external interface are both $INTERNAL_IFACE"
 
-say "internal $INTERNAL_IFACE $INTERNAL_IP ($CIDR), external $EXTERNAL_IFACE VIP $EXTERNAL_VIP"
+say "internal $INTERNAL_IFACE $INTERNAL_IP ($CIDR), external $EXTERNAL_IFACE VIP $EXTERNAL_VIP${LB_POOL:+ pool $LB_POOL}"
 if [ "$CHECK_ONLY" -eq 1 ] && [ "$DIFF" -eq 0 ]; then
   say "check passed: mode=$MODE admin-user=$ADMIN_USER ha-posture=$HA_POSTURE pg-data-dir=${PG_DATA_DIR:-default}. Nothing was changed."
   exit 0

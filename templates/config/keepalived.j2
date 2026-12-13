@@ -21,6 +21,9 @@ vrrp_instance {{ i.name }} {
     advert_int 1
     virtual_ipaddress {
         {{ i.vip }}/{{ i.prefix }} dev {{ i.interface }}
+{%- for extra in i.extra_vips | default([]) %}
+        {{ extra }}/{{ i.prefix }} dev {{ i.interface }}
+{%- endfor %}
     }
 {% if i.track_url is defined %}
     # Fault while the script fails: only the node whose check passes holds the address.

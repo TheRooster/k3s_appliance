@@ -53,11 +53,11 @@ L2 (done 2026-12-13). Migration 0018 (tables `lb_services`, `lb_listeners` with 
     `external_tcp_ports` and `external_vip_tcp_ports`. The seed
     keeps the `lb` keys, because it replaces the whole data row today. Check: unit tests for the trigger, and a
     reinstall on the VMs keeps a hand written `lb` key.
-L2b. Installer: `LB_POOL` in `install.sh`, `join.sh` and the config file (a CIDR, optional, validated with
+L2b (done 2026-12-13). Installer: `LB_POOL` in `install.sh`, `join.sh` and the config file (a CIDR, optional, validated with
     `validate_pool()`: it may not hold the external VIP or an admin node address, and may not overlap the internal
     network. A bad pool stops the install with the message of the check). The
-    keepalived reconciler gets a second external instance that holds the pool addresses (the range form of
-    `virtual_ipaddress`), and `lb_pool` goes into the haproxy and iptables data. Check: on the VMs the master holds
+    pool addresses go into `VI_EXTERNAL`, one `virtual_ipaddress` line each, so the VIP and the pool share one
+    failover unit. Then `lb_pool` goes into the haproxy and iptables data. Check: on the VMs the master holds
     every pool address on the external interface, the backup holds none, and a failover moves all of them.
 L3. `haproxy.j2` (`bind {{ l.address }}:{{ l.port }}`) and `iptables.j2` (`lb_tcp_ports` entries are
     `{address, port}`, with `-d <address>`) gain `lb is defined` sections. Check: with no `lb` key the rendered files are

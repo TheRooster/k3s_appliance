@@ -10,7 +10,7 @@
 join_main() {
   local k
   [ -z "$CONFIG_FILE" ] || die "--config is for the bootstrap mode. A join takes the command from the admin UI."
-  for k in CIDR EXTERNAL_VIP ADMIN_USER ADMIN_PASSWORD PG_DATA_DIR HA_POSTURE; do
+  for k in CIDR EXTERNAL_VIP ADMIN_USER ADMIN_PASSWORD PG_DATA_DIR HA_POSTURE LB_POOL; do
     [ -z "${!k}" ] || die "$k is a bootstrap input. A join takes its settings from the cluster."
   done
   [ "$DIFF" -eq 0 ] || die "--diff is for the bootstrap mode"

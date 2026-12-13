@@ -5,6 +5,8 @@ import copy
 
 import yaml
 
+from .lb import APP_KEY
+
 
 class ManifestError(ValueError):
     """The manifest breaks a rule. The message is for the operator."""
@@ -13,8 +15,6 @@ class ManifestError(ValueError):
 MAX_BYTES = 256 * 1024
 MAX_DOCS = 50
 POOL_KEY = "appliance/pool"
-# The label that ties a Service to its app, so the load balancer controller knows who owns a port.
-APP_KEY = "appliance/app"
 # Capabilities a container may add. Anything else gives it power over the node.
 ALLOWED_CAPS = {"NET_BIND_SERVICE"}
 # Pod spec of each workload kind, as a path from the object.

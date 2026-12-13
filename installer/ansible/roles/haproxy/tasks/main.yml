@@ -33,6 +33,7 @@
       bind_address: "{{ external_vip }}"
       bind_port: "{{ haproxy_port | int }}"
       maxconn: 4096
+      lb_pool: "{{ lb_pool | default('') }}"
 
 # reconciled_config seeds when the data changes. iptables and keepalived templates are also seeded
 # by the reconcilers role. This one has no other path, so a new template version is seeded here.
