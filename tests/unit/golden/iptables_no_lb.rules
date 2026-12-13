@@ -1,0 +1,47 @@
+# iptables-save format, loaded with --noflush. Only APPL-* chains belong to the appliance. Rendered from config data, one deterministic output per input.
+*nat
+:PREROUTING ACCEPT [0:0]
+:INPUT ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+:APPL-POSTROUTING - [0:0]
+-A APPL-POSTROUTING -s 10.10.0.0/24 -o eth0 -j MASQUERADE
+-A POSTROUTING -j APPL-POSTROUTING
+COMMIT
+*filter
+:INPUT DROP [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+:APPL-INPUT - [0:0]
+:APPL-FORWARD - [0:0]
+# Loopback and replies to traffic this node started.
+-A APPL-INPUT -i lo -j ACCEPT
+-A APPL-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A APPL-INPUT -p icmp -j ACCEPT
+# VRRP adverts of the other admin nodes (protocol 112), on both sides: keepalived elects by them.
+-A APPL-INPUT -i eth1 -p 112 -d 224.0.0.18 -j ACCEPT
+-A APPL-INPUT -i eth0 -p 112 -d 224.0.0.18 -j ACCEPT
+# Internal side. Every rule names the internal interface, so nothing here opens the external one.
+-A APPL-INPUT -i eth1 -p udp --dport 67 -j ACCEPT
+-A APPL-INPUT -i eth1 -d 10.10.0.0/24 -p udp --dport 69 -j ACCEPT
+-A APPL-INPUT -i eth1 -d 10.10.0.0/24 -p udp --dport 8472 -j ACCEPT
+-A APPL-INPUT -i eth1 -d 10.10.0.0/24 -p tcp --dport 80 -j ACCEPT
+-A APPL-INPUT -i eth1 -d 10.10.0.0/24 -p tcp --dport 6443 -j ACCEPT
+-A APPL-INPUT -i eth1 -d 10.10.0.0/24 -m iprange --src-range 10.10.0.2-10.10.0.32 -p tcp --dport 22 -j ACCEPT
+-A APPL-INPUT -i eth1 -d 10.10.0.0/24 -m iprange --src-range 10.10.0.2-10.10.0.32 -p tcp --dport 2379 -j ACCEPT
+-A APPL-INPUT -i eth1 -d 10.10.0.0/24 -m iprange --src-range 10.10.0.2-10.10.0.32 -p tcp --dport 2380 -j ACCEPT
+-A APPL-INPUT -i eth1 -d 10.10.0.0/24 -m iprange --src-range 10.10.0.2-10.10.0.32 -p tcp --dport 5432 -j ACCEPT
+-A APPL-INPUT -i eth1 -d 10.10.0.0/24 -m iprange --src-range 10.10.0.2-10.10.0.32 -p tcp --dport 8008 -j ACCEPT
+-A APPL-INPUT -i eth1 -d 10.10.0.0/24 -m iprange --src-range 10.10.0.2-10.10.0.32 -p tcp --dport 10250 -j ACCEPT
+# External side: host ports (such as sshd) on any address of the interface.
+-A APPL-INPUT -i eth0 -p tcp --dport 22 -j ACCEPT
+# External VIP: admin UI and haproxy frontends, nothing else on that address.
+-A APPL-INPUT -i eth0 -d 192.0.2.10 -p tcp --dport 8080 -j ACCEPT
+-A APPL-INPUT -i eth0 -d 192.0.2.10 -p tcp --dport 8443 -j ACCEPT
+# Forwarding: internal to external (NAT), plus replies. Nothing new from external to internal.
+-A APPL-FORWARD -i eth1 -o eth0 -s 10.10.0.0/24 -j ACCEPT
+-A APPL-FORWARD -i eth0 -o eth1 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+# Hooks into the built-in chains. Chains of k3s and flannel stay untouched.
+-A INPUT -j APPL-INPUT
+-A FORWARD -j APPL-FORWARD
+COMMIT

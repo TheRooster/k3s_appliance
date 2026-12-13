@@ -621,3 +621,66 @@ def test_a_host_route_sits_on_the_address_of_its_service():
         {"address": A3, "port": 80},
     ]
     assert out["services"]["shop/a"]["ingress"]["ip"] == A3
+
+
+# --- the shipped templates, rendered the way the reconcilers render them (no trim_blocks)
+
+HAPROXY_DATA = {"bind_address": "192.0.2.10", "bind_port": 8080, "maxconn": 4096}
+IPTABLES_DATA = {
+    "internal_cidr": "10.10.0.0/24",
+    "internal_iface": "eth1",
+    "external_iface": "eth0",
+    "admin_range": "10.10.0.2-10.10.0.32",
+    "internal_client_udp_ports": [69, 8472],
+    "internal_client_tcp_ports": [80, 6443],
+    "internal_admin_tcp_ports": [22, 2379, 2380, 5432, 8008, 10250],
+    "external_tcp_ports": [22],
+    "external_vip": "192.0.2.10",
+    "external_vip_tcp_ports": [8080, 8443],
+}
+
+
+def shipped(name, data):
+    from appliance_common import pipeline
+
+    with open("templates/config/%s.j2" % name) as f:
+        return pipeline.render(f.read(), data)
+
+
+def golden(name):
+    with open("tests/unit/golden/%s" % name) as f:
+        return f.read()
+
+
+def test_haproxy_without_load_balancers_renders_the_old_file_byte_for_byte():
+    old = golden("haproxy_no_lb.cfg")
+    assert shipped("haproxy", HAPROXY_DATA) == old
+    assert shipped("haproxy", dict(HAPROXY_DATA, lb={"listeners": [], "hosts": []})) == old
+    assert shipped("haproxy", dict(HAPROXY_DATA, lb_pool="192.0.2.240/29")) == old
+
+
+def test_iptables_without_load_balancers_renders_the_old_file_byte_for_byte():
+    old = golden("iptables_no_lb.rules")
+    assert shipped("iptables", IPTABLES_DATA) == old
+    assert shipped("iptables", dict(IPTABLES_DATA, lb_tcp_ports=[])) == old
+
+
+def test_haproxy_renders_a_frontend_and_backend_for_each_listener():
+    lb_data = run([PG, WEB], addresses=["192.0.2.241", "192.0.2.242"])["lb"]
+    text = shipped("haproxy", dict(HAPROXY_DATA, lb=lb_data))
+    assert text.startswith(golden("haproxy_no_lb.cfg").rstrip("\n"))
+    assert text.count("\nfrontend lb_") == 3 and text.count("\nbackend lb_") == 3
+    assert "    bind 192.0.2.241:15432\n" in text and "    server kube-2 10.0.0.41:31187\n" in text
+    assert "\n\n\n" not in text and text.endswith("\n") and not text.endswith("\n\n")
+    # 2 blank lines of the old file, then one before the comment and one before the backend of each listener
+    assert text.count("\n\n") == 2 + 2 * 3
+
+
+def test_iptables_opens_each_address_and_port_of_the_load_balancers():
+    entries = [{"address": "192.0.2.241", "port": 9000}, {"address": "192.0.2.242", "port": 9000}]
+    text = shipped("iptables", dict(IPTABLES_DATA, lb_tcp_ports=entries))
+    old = golden("iptables_no_lb.rules")
+    rules = "".join("-A APPL-INPUT -i eth0 -d %s -p tcp --dport 9000 -j ACCEPT\n" % e["address"] for e in entries)
+    marker = "# Forwarding: internal to external"
+    block = "# Load balancers: one address and one port each, written by the load balancer controller.\n" + rules
+    assert text == old.replace(marker, block + marker)

@@ -59,7 +59,7 @@ L2b (done 2026-12-13). Installer: `LB_POOL` in `install.sh`, `join.sh` and the c
     pool addresses go into `VI_EXTERNAL`, one `virtual_ipaddress` line each, so the VIP and the pool share one
     failover unit. Then `lb_pool` goes into the haproxy and iptables data. Check: on the VMs the master holds
     every pool address on the external interface, the backup holds none, and a failover moves all of them.
-L3. `haproxy.j2` (`bind {{ l.address }}:{{ l.port }}`) and `iptables.j2` (`lb_tcp_ports` entries are
+L3 (done 2026-12-13). `haproxy.j2` (`bind {{ l.address }}:{{ l.port }}`) and `iptables.j2` (`lb_tcp_ports` entries are
     `{address, port}`, with `-d <address>`) gain `lb is defined` sections. Check: with no `lb` key the rendered files are
     byte for byte the old ones on the VMs.
 L4. `reconciler/lb_controller.py`: list, watch, relist on HTTP 410, advisory lock, data writes, status patch,

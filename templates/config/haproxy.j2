@@ -16,3 +16,28 @@ defaults
 frontend ingress
     bind {{ bind_address }}:{{ bind_port }}
     http-request return status 503 content-type text/plain string "no backend configured"
+{%- if lb is defined and lb.listeners %}
+{%- for l in lb.listeners %}
+
+# Load balancer {{ l.id }}: one port of a Service of type LoadBalancer.
+frontend lb_{{ l.id }}
+    mode tcp
+    bind {{ l.address }}:{{ l.port }}
+    timeout client 1h
+    default_backend lb_{{ l.id }}
+
+backend lb_{{ l.id }}
+    mode tcp
+    balance roundrobin
+    timeout server 1h
+{%- if l.check_port %}
+    option httpchk GET /healthz
+    default-server check port {{ l.check_port }} inter 2s fall 2 rise 2
+{%- else %}
+    default-server check inter 2s fall 2 rise 2
+{%- endif %}
+{%- for s in l.servers %}
+    server {{ s.name }} {{ s.addr }}:{{ s.port }}{{ ' send-proxy-v2' if l.proxy_protocol else '' }}
+{%- endfor %}
+{%- endfor %}
+{%- endif %}

@@ -40,6 +40,12 @@ COMMIT
 {% for port in external_vip_tcp_ports -%}
 -A APPL-INPUT -i {{ external_iface }} -d {{ external_vip }} -p tcp --dport {{ port }} -j ACCEPT
 {% endfor -%}
+{% if lb_tcp_ports is defined and lb_tcp_ports -%}
+# Load balancers: one address and one port each, written by the load balancer controller.
+{% for entry in lb_tcp_ports -%}
+-A APPL-INPUT -i {{ external_iface }} -d {{ entry.address }} -p tcp --dport {{ entry.port }} -j ACCEPT
+{% endfor -%}
+{% endif -%}
 # Forwarding: internal to external (NAT), plus replies. Nothing new from external to internal.
 -A APPL-FORWARD -i {{ internal_iface }} -o {{ external_iface }} -s {{ internal_cidr }} -j ACCEPT
 -A APPL-FORWARD -i {{ external_iface }} -o {{ internal_iface }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
