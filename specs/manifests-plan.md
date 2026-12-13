@@ -79,5 +79,5 @@ A1. Migration 0017, the backend routes for apps and their manifests, unit tests.
     API test on the VMs.
 A2. Handlers `deploy_app` and `delete_app` with the readiness wait, and `apply_manifest` for a manifest in an
     app. Check: an app of namespace, PVC, Deployment and Service comes up in order on the VMs.
-A3. Admin page: apps with their manifests, order buttons, Deploy and Delete app. Dashboard: apps per pool.
+A3. Admin page: apps with their manifests, order buttons, Deploy and Delete app. Dashboard: apps per pool. Done.
 A4. VM test for ordering, a failing manifest in the middle, reverse delete. Docs and roadmap status.
