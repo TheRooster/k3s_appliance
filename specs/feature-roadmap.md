@@ -9,7 +9,7 @@ Draft of 2026-12-10. Sizes: S is up to 2 days, M is 3 to 5 days, L is over 1 wee
 | 1 | Documentation | S | nothing |
 | 2 | UI split and hostnames | M | nothing |
 | 3 | Node pools | L | 2 |
-| 4 | Manifests per node pool | M | 3 |
+| 4 | Apps of manifests per node pool (done) | M | 3 |
 | 5 | Workloads and load balancers | L | 2 |
 | 6 | TUI installer | S to M | nothing |
 | 7 | SSH and disk tools on pre-config workers | M | nothing |
@@ -72,7 +72,9 @@ Each pool names its nodes `<pool>-<number>`, as `kube` does. The operator can st
 Decided: hardware is assigned to a pool during its first configuration boot. No node is provisioned
 without an operator action.
 
-## 4. Manifests per node pool
+## 4. Apps of manifests per node pool
+
+Done 2026-12-13. Operator documentation is in `docs/operations.md`.
 
 k3s applies the files in `/var/lib/rancher/k3s/server/manifests` on admin nodes to the whole cluster. It has
 no per-pool directory. The appliance therefore adds a `nodeSelector` for the pool label to each pod template.
@@ -85,7 +87,11 @@ Objects without pods (Namespace, ConfigMap, RBAC) apply to the cluster.
   only after it passes.
 
 Decided: the appliance injects the pool `nodeSelector`. The delete dialog has a checkbox to also delete the
-objects, off by default. A manifest has one pool or none. Details are in `specs/manifests-plan.md`.
+objects, off by default. Details are in `specs/manifests-plan.md`.
+
+Decided 2026-12-13: manifests belong to an app, which holds several manifests in a set order. The pool belongs to
+the app. Saving applies one manifest, and Deploy applies all in order with a wait after each. A manifest is applied
+only on save or deploy, never again by itself.
 
 ## 5. Workloads and load balancers
 

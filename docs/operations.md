@@ -22,6 +22,28 @@ Every worker carries the labels of its pool plus `appliance/node-id` and `applia
 worker to another pool, queues a **Relabel** operation. The join service runs `kubectl label` on the running node,
 and the **Operations** table shows the result. A node that is not running gets its labels at the next boot.
 
+## Apps and manifests
+
+An app holds the Kubernetes YAML of one deployment as manifests in a set order, for example a namespace, a
+volume claim, a deployment and a service. Manage apps in `/ui/admin/` under **Apps**. The pool of an app is set
+when the app is created, and the appliance adds `nodeSelector: appliance/pool: <pool>` to every pod template of
+the app. An app with no pool applies to the whole cluster.
+
+- **Save a manifest.** The join service runs a server side dry run, then `kubectl apply`. The state is `applied` or
+  `invalid` with the message of `kubectl`. An invalid save keeps the last applied text.
+- **Deploy.** The join service applies every manifest in order. After each one it waits up to 300 seconds for the
+  deployments, stateful sets and daemon sets to roll out, and for claims of a storage class that binds at once.
+  The first failure stops the run, marks the app `failed` and names the manifest. Manifests after it are not applied.
+- **Order.** The Up and Down buttons change the step of a manifest. A step change applies nothing.
+- **Delete.** Without the checkbox, the rows go and the objects stay in the cluster. With it, the join service
+  runs `kubectl delete` for the manifests in reverse order, so the deployment goes before its claim and the
+  namespace goes last. A failed delete keeps the rows, and the same delete can run again.
+
+The appliance applies a manifest only when it is saved or deployed. A change made in the cluster by hand stays
+until the next save or deploy. An object that an edit removes from the YAML stays in the cluster. Privileged pods,
+host networking, `hostPort`, `hostPath` volumes, added capabilities other than `NET_BIND_SERVICE`, YAML anchors
+and `List` objects are refused. A manifest holds at most 50 objects and 256 KiB.
+
 ## Remove a worker
 
 On the admin page, press **Deprovision** in the worker row. The node is drained and powered off, and its record is deleted. Its
@@ -64,7 +86,7 @@ Do one admin node at a time. Check health between nodes.
 | Join service | `journalctl -u k8s-admin-join` |
 | Config changes | `journalctl -u haproxy-reconciler` (also `keepalived-`, `iptables-`, `nginx-`) |
 | Worker status | `journalctl -u k8s-node-sync` |
-| Manifest apply and delete | `journalctl -u k8s-admin-join` (the **Operations** table of the admin page shows the result) |
+| Manifest apply, app deploy and delete | `journalctl -u k8s-admin-join` (the **Operations** table of the admin page shows the result) |
 | Worker boot | The worker console, lines that start with `k8s-appliance` |
 
 ## Not covered
