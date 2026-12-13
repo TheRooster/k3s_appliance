@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>K8S Appliance apps</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/ui/ui.css">
+</head>
+<body>
+<header><div class="wrap">
+  <h1><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="2" width="20" height="5" rx="1.5" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="1" y="9" width="20" height="5" rx="1.5" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="1" y="16" width="20" height="5" rx="1.5" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="17" cy="4.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="11.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="18.5" r="1.3" fill="#e6a23c"/></svg>K8S Appliance</h1>
+  <div class="who" id="bar" hidden><nav><a href="/ui/">Dashboard</a><a href="/ui/apps/" aria-current="page">Apps</a><a href="/ui/admin/">Admin</a></nav> Signed in as <strong id="who"></strong> <button id="logout">Sign out</button></div>
+</div></header>
+
+<div class="wrap">
+<p id="msg" role="status"></p>
+
+<form id="login" hidden>
+  <h2>Sign in</h2>
+  <label>User <input id="login-user" name="username" autocomplete="username" required></label>
+  <label>Password <input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
+  <button class="primary">Sign in</button>
+</form>
+
+<div id="main" hidden>
+  <section class="panel">
+    <div class="head"><h2>Apps</h2><button id="add-app" class="act primary">Add app</button></div>
+    <p class="note">An app holds the Kubernetes YAML of one deployment (namespace, volume, claim, deployment, service) as manifests in a set order.
+      Saving a manifest applies that manifest with <code>kubectl apply</code> after a dry run. Deploy applies every manifest in order and waits
+      after each for its workloads, and stops at the first failure. The pool of an app is set when it is created, and the pods of the app get it
+      as a nodeSelector. Privileged pods, host networking and hostPath volumes are refused. Objects that an edit removes from the YAML stay in the cluster.</p>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Name</th><th>Pool</th><th>State</th><th>Step</th><th></th></tr></thead>
+      <tbody id="apps"></tbody>
+    </table></div>
+    <form id="app-form" class="card" hidden>
+      <h3>New app</h3>
+      <label>Name <input id="app-name" name="name" maxlength="50" pattern="[a-z0-9]([a-z0-9\-]{0,48}[a-z0-9])?" required></label>
+      <label>Pool <select id="app-pool" name="pool"></select></label>
+      <button class="primary">Create app</button> <button type="button" id="app-cancel">Cancel</button>
+    </form>
+    <form id="manifest-form" class="card" hidden>
+      <h3 id="manifest-title"></h3>
+      <label>Name <input id="manifest-name" name="name" maxlength="50" pattern="[a-z0-9]([a-z0-9\-]{0,48}[a-z0-9])?" required></label>
+      <label>YAML, one or more objects separated by <code>---</code>
+        <textarea id="manifest-content" name="content" rows="16" spellcheck="false" required></textarea></label>
+      <button class="primary">Save and apply</button> <button type="button" id="manifest-cancel">Cancel</button>
+    </form>
+    <form id="delete-form" class="card" hidden>
+      <h3 id="delete-title"></h3>
+      <p id="delete-text"></p>
+      <label><input type="checkbox" id="delete-objects"> Also delete its objects from the cluster</label>
+      <button class="danger">Delete</button> <button type="button" id="delete-cancel">Cancel</button>
+    </form>
+  </section>
+</div>
+</div>
+
+<script src="/ui/common.js"></script>
+<script src="/ui/apps.js"></script>
+</body>
+</html>

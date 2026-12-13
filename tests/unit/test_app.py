@@ -19,7 +19,8 @@ def test_ui_pages_and_their_files_are_served(monkeypatch):
         monkeypatch.setenv(name, "x")
     client = create_app().test_client()
     proxy = {"X-Appliance-Proxy": "s3cret"}
-    for path in ("/ui/", "/ui/admin/", "/ui/ui.css", "/ui/common.js", "/ui/dashboard.js", "/ui/admin.js"):
+    for path in ("/ui/", "/ui/apps/", "/ui/admin/", "/ui/ui.css", "/ui/common.js", "/ui/dashboard.js", "/ui/apps.js",
+                 "/ui/admin.js"):
         assert client.get(path, headers=proxy).status_code == 200, path
     assert "frame-ancestors 'none'" in client.get("/ui/", headers=proxy).headers["Content-Security-Policy"]
     assert client.get("/ui/ui.js", headers=proxy).status_code == 404

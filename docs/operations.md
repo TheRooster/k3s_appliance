@@ -25,7 +25,7 @@ and the **Operations** table shows the result. A node that is not running gets i
 ## Apps and manifests
 
 An app holds the Kubernetes YAML of one deployment as manifests in a set order, for example a namespace, a
-volume claim, a deployment and a service. Manage apps in `/ui/admin/` under **Apps**. The pool of an app is set
+volume claim, a deployment and a service. Manage apps on the apps page, `/ui/apps/`. The pool of an app is set
 when the app is created, and the appliance adds `nodeSelector: appliance/pool: <pool>` to every pod template of
 the app. An app with no pool applies to the whole cluster.
 

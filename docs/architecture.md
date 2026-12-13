@@ -45,7 +45,7 @@ flowchart TB
 
 | Service | Task |
 |---|---|
-| `k8s-admin-backend` | Dashboard (`/ui/`), admin page (`/ui/admin/`), API, worker discovery, boot scripts |
+| `k8s-admin-backend` | Dashboard (`/ui/`), apps page (`/ui/apps/`), admin page (`/ui/admin/`), API, worker discovery, boot scripts |
 | `k8s-admin-join` | Adds and removes nodes, applies manifests, deploys apps in order and deletes them with `kubectl` |
 | `k8s-node-sync` | Copies k3s node status into the database, marks lost workers |
 | `*-reconciler` | One per app: haproxy, keepalived, iptables, nginx |

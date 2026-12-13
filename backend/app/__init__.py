@@ -57,9 +57,9 @@ def create_app():
     def database_down(_exc):
         return jsonify(error="database unavailable"), 503
 
-    # Two pages and their shared files. Every page needs a login, which the page script asks for.
-    pages = {"/ui/": "dashboard.html", "/ui/admin/": "admin.html"}
-    files = ("ui.css", "common.js", "dashboard.js", "admin.js")
+    # Three pages and their shared files. Every page needs a login, which the page script asks for.
+    pages = {"/ui/": "dashboard.html", "/ui/apps/": "apps.html", "/ui/admin/": "admin.html"}
+    files = ("ui.css", "common.js", "dashboard.js", "apps.js", "admin.js")
 
     def static_file(name):
         return send_from_directory(os.path.join(app.root_path, "static"), name)
