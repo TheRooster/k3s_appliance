@@ -7,7 +7,7 @@ from datetime import timedelta
 import psycopg2
 from flask import Flask, jsonify, request, send_from_directory
 
-from . import admin_join, auth, bootstrap, db, inventory, ipxe, nodes, pools, status
+from . import admin_join, auth, bootstrap, db, inventory, ipxe, manifests, nodes, pools, status
 
 
 def create_app():
@@ -46,6 +46,7 @@ def create_app():
     app.register_blueprint(inventory.bp)
     app.register_blueprint(nodes.bp)
     app.register_blueprint(pools.bp)
+    app.register_blueprint(manifests.bp)
     app.register_blueprint(status.bp)
     app.register_blueprint(bootstrap.bp)
     app.register_blueprint(ipxe.bp)

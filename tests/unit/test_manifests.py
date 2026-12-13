@@ -1,0 +1,145 @@
+import pytest
+import yaml
+from app import manifests
+from app.validate import Invalid
+
+DEPLOY = """
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  template:
+    spec:
+      containers:
+        - {name: web, image: nginx}
+"""
+
+
+def pod(doc):
+    return yaml.safe_load(doc)["spec"]["template"]["spec"]
+
+
+def test_a_pool_manifest_gets_the_pool_selector():
+    out = manifests.render(DEPLOY, "rack")
+    assert pod(out)["nodeSelector"] == {"appliance/pool": "rack"}
+    assert pod(out)["containers"][0]["image"] == "nginx"
+
+
+def test_a_cluster_manifest_is_left_alone():
+    assert "nodeSelector" not in pod(manifests.render(DEPLOY, None))
+
+
+def test_an_existing_selector_keeps_its_other_keys():
+    text = DEPLOY.replace("spec:\n      containers", "spec:\n      nodeSelector: {disk: ssd}\n      containers")
+    assert pod(manifests.render(text, "rack"))["nodeSelector"] == {"disk": "ssd", "appliance/pool": "rack"}
+
+
+def test_the_same_pool_selector_is_accepted_and_another_is_refused():
+    same = DEPLOY.replace("spec:\n      containers",
+                          "spec:\n      nodeSelector: {appliance/pool: rack}\n      containers")
+    assert pod(manifests.render(same, "rack"))["nodeSelector"] == {"appliance/pool": "rack"}
+    with pytest.raises(Invalid, match="another pool"):
+        manifests.render(same, "other")
+
+
+def test_node_name_is_refused_in_a_pool_manifest_only():
+    text = DEPLOY.replace("spec:\n      containers", "spec:\n      nodeName: n1\n      containers")
+    with pytest.raises(Invalid, match="nodeName"):
+        manifests.render(text, "rack")
+    manifests.render(text, None)
+
+
+@pytest.mark.parametrize("kind,path", [
+    ("Pod", "spec"), ("DaemonSet", "spec.template.spec"), ("StatefulSet", "spec.template.spec"),
+    ("Job", "spec.template.spec"), ("CronJob", "spec.jobTemplate.spec.template.spec")])
+def test_every_workload_kind_gets_the_selector(kind, path):
+    spec = {"containers": [{"name": "c", "image": "i"}]}
+    for key in reversed(path.split(".")):
+        spec = {key: spec}
+    doc = {"apiVersion": "v1", "kind": kind, "metadata": {"name": "x"}, **spec}
+    node = yaml.safe_load(manifests.render(yaml.safe_dump(doc), "rack"))
+    for key in path.split("."):
+        node = node[key]
+    assert node["nodeSelector"] == {"appliance/pool": "rack"}
+
+
+def test_objects_without_pods_pass_unchanged():
+    text = ("apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n---\n"
+            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c}\ndata: {a: b}\n")
+    assert [d["kind"] for d in yaml.safe_load_all(manifests.render(text, "rack"))] == ["Namespace", "ConfigMap"]
+
+
+@pytest.mark.parametrize("fragment,message", [
+    ("hostNetwork: true", "hostNetwork"), ("hostPID: true", "hostPID"), ("hostIPC: true", "hostIPC"),
+    ("volumes: [{name: v, hostPath: {path: /}}]", "hostPath"),
+])
+def test_pod_level_privileges_are_refused(fragment, message):
+    text = DEPLOY.replace("spec:\n      containers", "spec:\n      %s\n      containers" % fragment)
+    with pytest.raises(Invalid, match=message):
+        manifests.render(text, None)
+
+
+@pytest.mark.parametrize("ctx,message", [
+    ("{privileged: true}", "privileges"), ("{allowPrivilegeEscalation: true}", "privileges"),
+    ("{capabilities: {add: [SYS_ADMIN]}}", "SYS_ADMIN")])
+def test_container_privileges_are_refused(ctx, message):
+    text = DEPLOY.replace("image: nginx}", "image: nginx, securityContext: %s}" % ctx)
+    with pytest.raises(Invalid, match=message):
+        manifests.render(text, None)
+
+
+def test_a_bind_capability_and_a_dropped_one_are_allowed():
+    caps = "{capabilities: {add: [NET_BIND_SERVICE], drop: [ALL]}}"
+    ok = DEPLOY.replace("image: nginx}", "image: nginx, securityContext: %s}" % caps)
+    manifests.render(ok, None)
+
+
+def test_host_port_and_init_container_privileges_are_refused():
+    with pytest.raises(Invalid, match="hostPort"):
+        port = "image: nginx, ports: [{containerPort: 80, hostPort: 80}]}"
+        manifests.render(DEPLOY.replace("image: nginx}", port), None)
+    init = DEPLOY.replace(
+        "spec:\n      containers",
+        "spec:\n      initContainers: [{name: i, image: x, securityContext: {privileged: true}}]\n      containers")
+    with pytest.raises(Invalid, match="privileges"):
+        manifests.render(init, None)
+
+
+@pytest.mark.parametrize("text,message", [
+    ("", "empty"), ("---\n---\n", "empty"), ("a: [", "YAML error"), ("- a\n- b\n", "needs apiVersion"),
+    ("apiVersion: v1\nkind: ConfigMap\n", "needs apiVersion"),
+    ("apiVersion: v1\nkind: List\nmetadata: {name: l}\nitems: []\n", "List"),
+    ("a: &x [1]\nb: *x\n", "aliases"), (None, "empty"), (5, "empty")])
+def test_bad_documents_are_refused(text, message):
+    with pytest.raises(Invalid, match=message):
+        manifests.parse_documents(text)
+
+
+def test_size_and_object_count_limits():
+    with pytest.raises(Invalid, match="KiB"):
+        manifests.parse_documents("# " + "x" * manifests.MAX_BYTES)
+    many = "---\n".join("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c%d}\n" % i for i in range(51))
+    with pytest.raises(Invalid, match="at most 50"):
+        manifests.parse_documents(many)
+
+
+def test_yaml_error_names_the_line():
+    with pytest.raises(Invalid, match=r"line \d"):
+        manifests.parse_documents("apiVersion: v1\nkind: [\n")
+
+
+def test_request_checks_name_pool_and_content():
+    assert manifests.parse_request("web-1", {"content": DEPLOY, "pool": "rack"}) == ("rack", DEPLOY)
+    assert manifests.parse_request("web", {"content": DEPLOY})[0] is None
+    for name in ("Web", "-web", "web-", "", "a" * 51, "a_b"):
+        with pytest.raises(Invalid, match="name"):
+            manifests.parse_request(name, {"content": DEPLOY})
+    for body in (None, {}, {"content": 5}, {"content": DEPLOY, "pool": ""}, {"content": DEPLOY, "pool": 3}):
+        with pytest.raises(Invalid):
+            manifests.parse_request("web", body)
+
+
+def test_the_input_is_not_changed_by_rendering():
+    docs = manifests.parse_documents(DEPLOY)
+    manifests.render(DEPLOY, "rack")
+    assert "nodeSelector" not in docs[0]["spec"]["template"]["spec"]

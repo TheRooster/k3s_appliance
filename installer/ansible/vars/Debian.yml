@@ -13,4 +13,4 @@ packages:
   keepalived: [keepalived, python3-jinja2]
   reconcilers: [python3-psycopg2, python3-jinja2, sudo]
   haproxy: [haproxy]
-  admin_backend: [nginx, python3-flask, gunicorn, openssl, ieee-data, hwdata]
+  admin_backend: [nginx, python3-flask, gunicorn, openssl, ieee-data, hwdata, python3-yaml]
