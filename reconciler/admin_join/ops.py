@@ -2,6 +2,7 @@
 import ipaddress
 import json
 import logging
+import os
 import re
 import shutil
 import socket
@@ -236,6 +237,69 @@ def _manifest_target(target):
     return found.group(1), found.group(3)
 
 
+READY_TIMEOUT = int(os.environ.get("MANIFEST_READY_TIMEOUT", "300"))
+
+
+def _dry_run_and_apply(conn, op_id, label, content, pool):
+    """(rendered, error). error is None when the manifest was applied. The text is rendered again here, because
+    the rules of the join service are the ones that count."""
+    try:
+        rendered = manifest_rules.render(content, pool)
+    except manifest_rules.ManifestError as exc:
+        return None, str(exc)
+    server, client = manifest_rules.dry_run_groups(rendered)
+    set_op(conn, op_id, progress="dry run of %s" % label)
+    for mode, text in (("server", server), ("client", client)):
+        if not text:
+            continue
+        code, output = kubectl_result("apply", "--dry-run=" + mode, "-f", "-", stdin=text)
+        if code != 0:
+            return None, "the %s side dry run failed: %s" % (mode, output[-800:])
+    set_op(conn, op_id, progress="applying %s" % label)
+    code, output = kubectl_result("apply", "-f", "-", stdin=rendered)
+    if code != 0:
+        return None, "kubectl apply failed, some objects may be applied: %s" % output[-800:]
+    return rendered, None
+
+
+def _binds_at_once(storage_class):
+    """True when a claim of this class binds without a pod. Waiting for a class that binds with the first pod
+    (the k3s default local-path) would stall a deploy, because the pod comes in a later manifest."""
+    code, output = kubectl_result("get", "storageclass", "-o", "json")
+    if code != 0:
+        return False
+    classes = json.loads(output)["items"]
+    if storage_class == "":
+        return True
+    if storage_class is None:
+        found = [c for c in classes
+                 if c["metadata"].get("annotations", {}).get("storageclass.kubernetes.io/is-default-class") == "true"]
+    else:
+        found = [c for c in classes if c["metadata"]["name"] == storage_class]
+    return bool(found) and found[0].get("volumeBindingMode", "Immediate") == "Immediate"
+
+
+def _wait_ready(conn, op_id, label, rendered):
+    """None when the claims are bound and the workloads rolled out, else the reason they did not."""
+    rollouts, claims = manifest_rules.wait_targets(rendered)
+    limit = "--timeout=%ds" % READY_TIMEOUT
+    for name, namespace, storage_class in claims:
+        if not _binds_at_once(storage_class):
+            continue
+        set_op(conn, op_id, progress="waiting for claim %s of %s" % (name, label))
+        code, output = kubectl_result("wait", "--for=jsonpath={.status.phase}=Bound", "pvc/" + name,
+                                      *(["-n", namespace] if namespace else []), limit, timeout=READY_TIMEOUT + 30)
+        if code != 0:
+            return "claim %s did not bind within %d s: %s" % (name, READY_TIMEOUT, output[-400:])
+    for kind, name, namespace in rollouts:
+        set_op(conn, op_id, progress="waiting for %s %s of %s" % (kind, name, label))
+        code, output = kubectl_result("rollout", "status", "%s/%s" % (kind.lower(), name),
+                                      *(["-n", namespace] if namespace else []), limit, timeout=READY_TIMEOUT + 30)
+        if code != 0:
+            return "%s %s was not ready within %d s: %s" % (kind, name, READY_TIMEOUT, output[-400:])
+    return None
+
+
 def apply_manifest(conn, me, op_id, target, force):
     """Render the manifest, run a server side dry run, then kubectl apply. The text that was applied is kept in
     the column applied, so a delete knows the objects. A text that fails leaves the last applied one in place.
@@ -248,31 +312,84 @@ def apply_manifest(conn, me, op_id, target, force):
     if row is None:
         return "manifest %s/%s is gone or was not waiting for a check" % (app, name)
     content, pool = row
+    rendered, error = _dry_run_and_apply(conn, op_id, "%s/%s" % (app, name), content, pool)
+    with conn, conn.cursor() as cur:
+        cur.execute("UPDATE manifests SET state = %s, message = %s, applied = COALESCE(%s, applied), "
+                    "updated_at = now() WHERE app = %s AND name = %s AND content = %s",
+                    ("invalid" if error else "applied", error, rendered, app, name, content))
+    return "%s/%s: %s" % (app, name, error or "applied")
 
-    def finish(state, message, applied=None):
+
+def _app_target(target):
+    found = re.match(r"^app:(%s)$" % NAME, target)
+    if not found:
+        raise OpFailed("bad app target %r" % target)
+    return found.group(1)
+
+
+def deploy_app(conn, me, op_id, target, force):
+    """Apply the manifests of the app one after another, and wait after each for its claims and workloads. The
+    first failure stops the run and is named in the message of the app. The manifests after it keep their state."""
+    app = _app_target(target)
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT pool FROM apps WHERE name = %s AND state = 'deploying'", (app,))
+        row = cur.fetchone()
+        cur.execute("SELECT name, content FROM manifests WHERE app = %s ORDER BY position, name", (app,))
+        items = cur.fetchall()
+    if row is None:
+        return "app %s is gone or was not waiting for a deploy" % app
+    pool = row[0]
+
+    def app_state(state, message):
+        with conn, conn.cursor() as cur:
+            cur.execute("UPDATE apps SET state = %s, message = %s, updated_at = now() WHERE name = %s",
+                        (state, message, app))
+
+    for number, (name, content) in enumerate(items, 1):
+        label = "%s/%s (%d of %d)" % (app, name, number, len(items))
+        with conn, conn.cursor() as cur:
+            cur.execute("UPDATE manifests SET state = 'checking', message = NULL, updated_at = now() "
+                        "WHERE app = %s AND name = %s", (app, name))
+        rendered, error = _dry_run_and_apply(conn, op_id, label, content, pool)
+        if error is None:
+            error = _wait_ready(conn, op_id, label, rendered)
         with conn, conn.cursor() as cur:
             cur.execute("UPDATE manifests SET state = %s, message = %s, applied = COALESCE(%s, applied), "
-                        "updated_at = now() WHERE app = %s AND name = %s AND content = %s",
-                        (state, message, applied, app, name, content))
-        return "%s/%s: %s" % (app, name, message or state)
+                        "updated_at = now() WHERE app = %s AND name = %s",
+                        ("invalid" if error else "applied", error, rendered, app, name))
+        if error:
+            app_state("failed", "manifest %s: %s" % (name, error))
+            raise OpFailed("app %s stopped at manifest %s (%d of %d): %s" % (app, name, number, len(items), error))
+    app_state("deployed", None)
+    return "app %s deployed: %d manifests" % (app, len(items))
 
-    try:
-        rendered = manifest_rules.render(content, pool)
-    except manifest_rules.ManifestError as exc:
-        return finish("invalid", str(exc))
-    server, client = manifest_rules.dry_run_groups(rendered)
-    set_op(conn, op_id, progress="dry run of %s/%s" % (app, name))
-    for mode, text in (("server", server), ("client", client)):
-        if not text:
-            continue
-        code, output = kubectl_result("apply", "--dry-run=" + mode, "-f", "-", stdin=text)
+
+def delete_app(conn, me, op_id, target, force):
+    """Delete the objects of the manifests in reverse order, so the Deployment goes before its claim and the
+    namespace goes last. Then delete the rows. A failure keeps the rows, and the operator can try again."""
+    app = _app_target(target)
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM apps WHERE name = %s AND state = 'deleting'", (app,))
+        found = cur.fetchone()
+        cur.execute("SELECT name, applied FROM manifests WHERE app = %s AND applied IS NOT NULL "
+                    "ORDER BY position DESC, name DESC", (app,))
+        items = cur.fetchall()
+    if found is None:
+        return "app %s is gone or was not waiting for a delete" % app
+    for number, (name, applied) in enumerate(items, 1):
+        set_op(conn, op_id, progress="deleting %s/%s (%d of %d)" % (app, name, number, len(items)))
+        code, output = kubectl_result("delete", "--ignore-not-found", "-f", "-", stdin=applied,
+                                      timeout=READY_TIMEOUT + 30)
         if code != 0:
-            return finish("invalid", "the %s side dry run failed: %s" % (mode, output[-800:]))
-    set_op(conn, op_id, progress="applying %s/%s" % (app, name))
-    code, output = kubectl_result("apply", "-f", "-", stdin=rendered)
-    if code != 0:
-        return finish("invalid", "kubectl apply failed, some objects may be applied: %s" % output[-800:])
-    return finish("applied", None, rendered)
+            message = "manifest %s: kubectl delete failed: %s" % (name, output[-800:])
+            with conn, conn.cursor() as cur:
+                cur.execute("UPDATE apps SET state = 'failed', message = %s, updated_at = now() WHERE name = %s",
+                            (message, app))
+            raise OpFailed(message)
+    with conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM manifests WHERE app = %s", (app,))
+        cur.execute("DELETE FROM apps WHERE name = %s AND state = 'deleting'", (app,))
+    return "app %s deleted with its objects" % app
 
 
 def delete_manifest(conn, me, op_id, target, force):
@@ -301,7 +418,7 @@ def delete_manifest(conn, me, op_id, target, force):
 # kind -> function(conn, me, op_id, target, force) that returns the done message or raises OpFailed.
 OP_HANDLERS = {"remove_worker": remove_worker, "remove_admin": remove_admin, "cleanup_join": cleanup_join,
                "relabel_worker": relabel_worker, "apply_manifest": apply_manifest,
-               "delete_manifest": delete_manifest}
+               "delete_manifest": delete_manifest, "deploy_app": deploy_app, "delete_app": delete_app}
 
 
 def run_op(conn, me, row):

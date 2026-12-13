@@ -27,8 +27,11 @@ def kubectl(*args, stdin=None, check=True, timeout=60):
 def kubectl_result(*args, stdin=None, timeout=120):
     """Run k3s kubectl and return (exit code, stdout and stderr together), for a caller that shows the text."""
     k3s = shutil.which("k3s") or "/usr/local/bin/k3s"
-    proc = subprocess.run([k3s, "kubectl"] + list(args), input=stdin, capture_output=True, text=True,
-                          timeout=timeout)
+    try:
+        proc = subprocess.run([k3s, "kubectl"] + list(args), input=stdin, capture_output=True, text=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "kubectl did not finish within %d seconds" % timeout
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 

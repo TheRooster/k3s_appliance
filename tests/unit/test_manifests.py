@@ -174,3 +174,17 @@ def test_dry_run_groups_without_a_new_namespace_send_everything_to_the_server():
     from appliance_common import manifest_rules as rules
     server, client = rules.dry_run_groups(DEPLOY)
     assert client == "" and "Deployment" in server
+
+
+def test_wait_targets_list_workloads_and_claims():
+    from appliance_common import manifest_rules as rules
+    text = ("apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n---\n"
+            "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\n"
+            "spec: {storageClassName: fast}\n---\n"
+            "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: plain}\nspec: {}\n---\n"
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\n---\n"
+            "apiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: db}\n---\n"
+            "apiVersion: batch/v1\nkind: Job\nmetadata: {name: once}\n")
+    rollouts, claims = rules.wait_targets(text)
+    assert rollouts == [("Deployment", "web", "shop"), ("StatefulSet", "db", None)]
+    assert claims == [("data", "shop", "fast"), ("plain", None, None)]

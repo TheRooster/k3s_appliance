@@ -121,3 +121,18 @@ def dry_run_groups(rendered):
     outside = [d for d in docs if d not in inside]
     dump = lambda items: yaml.safe_dump_all(items, sort_keys=False, default_flow_style=False) if items else ""  # noqa: E731
     return dump(outside), dump(inside)
+
+
+ROLLOUT_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
+
+
+def wait_targets(rendered):
+    """(rollouts, claims) that a deploy waits for after it applied rendered. A rollout is (kind, name, namespace)
+    of a workload with pods. A claim is (name, namespace, storage class or None) of a PersistentVolumeClaim.
+    The namespace is None when the manifest does not set one."""
+    docs = list(yaml.safe_load_all(rendered))
+    rollouts = [(d["kind"], d["metadata"]["name"], d["metadata"].get("namespace"))
+                for d in docs if d["kind"] in ROLLOUT_KINDS]
+    claims = [(d["metadata"]["name"], d["metadata"].get("namespace"), (d.get("spec") or {}).get("storageClassName"))
+              for d in docs if d["kind"] == "PersistentVolumeClaim"]
+    return rollouts, claims

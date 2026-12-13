@@ -28,8 +28,8 @@ spec:
 cleanup() {
   sql "delete from manifests; delete from apps; delete from node_ops where kind in ('apply_manifest', 'delete_manifest', 'deploy_app', 'delete_app');
        delete from node_pools where name = 'mtest'" >/dev/null
-  vm 1 "sudo k3s kubectl delete ns shop --ignore-not-found --wait=false" >/dev/null
-  wait_until 120 "namespace shop gone" "! vm 1 'sudo k3s kubectl get ns shop -o name'" >/dev/null
+  vm 1 "sudo k3s kubectl delete ns shop stack-ns --ignore-not-found --wait=false" >/dev/null
+  wait_until 120 "namespaces gone" "! vm 1 'sudo k3s kubectl get ns shop -o name' && ! vm 1 'sudo k3s kubectl get ns stack-ns -o name'" >/dev/null
 }
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
@@ -114,5 +114,68 @@ check "its rows are gone" "$(sql "select count(*) from manifests")" 0
 check "its namespace stays" "$(vm 1 'sudo k3s kubectl get ns shop -o name')" namespace/shop
 check "delete the cluster app" "$(call DELETE /api/apps/plain)" 204
 check "pool delete works now" "$(call DELETE /api/pools/mtest)" 204
+
+echo "=== deploy of an app"
+# The admin nodes carry the control plane taint, so the pods tolerate it. The pause image is on the nodes already.
+S_NS=$'apiVersion: v1\nkind: Namespace\nmetadata: {name: stack-ns}\n'
+S_PVC=$'apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: stack-ns}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 1Gi}}\n'
+S_WEB='apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: stack-ns}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      tolerations: [{operator: Exists}]
+      containers:
+        - {name: web, image: "rancher/mirrored-pause:3.10.2", imagePullPolicy: IfNotPresent}
+'
+S_SVC=$'apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: stack-ns}\nspec:\n  selector: {app: web}\n  ports: [{port: 80}]\n'
+appstate() { sql "select state from apps where name = 'stack'"; }
+check "the app" "$(call POST /api/apps '{"name": "stack"}')" 201
+for pair in "1-ns:S_NS" "2-pvc:S_PVC" "3-web:S_WEB" "4-svc:S_SVC"; do
+  m=${pair%%:*}; v=${pair##*:}
+  check "save $m" "$(call PUT /api/apps/stack/manifests/$m "$(body "${!v}")")" 200
+  wait_state stack "$m" applied
+done
+# A save applies one manifest and does not wait for the rollout, so the pod needs a moment.
+wait_until 180 "the deployment is ready" "[ \"\$(vm 1 \"sudo k3s kubectl -n stack-ns get deploy web -o jsonpath='{.status.readyReplicas}'\")\" = 1 ]"
+vm 1 "sudo k3s kubectl delete ns stack-ns --wait=true" >/dev/null
+check "the namespace is gone" "$(vm 1 'sudo k3s kubectl get ns stack-ns -o name 2>&1 | grep -c NotFound')" 1
+check "deploy" "$(call POST /api/apps/stack/deploy)" 202
+check "the app is deploying" "$(appstate)" deploying
+wait_until 300 "stack deployed" "[ \"\$(appstate)\" = deployed ]"
+check "the objects came back in order" "$(vm 1 "sudo k3s kubectl -n stack-ns get pvc,deploy,svc -o name | sort | tr '\n' ' '")" "deployment.apps/web persistentvolumeclaim/data service/web "
+check "the rollout was waited for" "$(vm 1 "sudo k3s kubectl -n stack-ns get deploy web -o jsonpath='{.status.readyReplicas}'")" 1
+check "every manifest is applied" "$(sql "select string_agg(state, ',' order by position) from manifests where app = 'stack'")" "applied,applied,applied,applied"
+check "no message on the app" "$(sql "select coalesce(message, 'none') from apps where name = 'stack'")" none
+check "the operation ended done" "$(sql "select state from node_ops where kind = 'deploy_app' order by op_id desc limit 1")" done
+
+echo "=== a failure in the middle stops the deploy"
+check "break the third manifest" "$(call PUT /api/apps/stack/manifests/3-web "$(body "${S_WEB/spec:/spec:
+  replicas: many}")")" 200
+wait_state stack 3-web invalid
+vm 1 "sudo k3s kubectl -n stack-ns delete svc web" >/dev/null
+check "deploy again" "$(call POST /api/apps/stack/deploy)" 202
+wait_until 300 "stack failed" "[ \"\$(appstate)\" = failed ]"
+check "the app message names the manifest" "$(sql "select message like 'manifest 3-web:%' from apps where name = 'stack'")" t
+check "the manifests before it are applied" "$(sql "select string_agg(state, ',' order by position) from manifests where app = 'stack'")" "applied,applied,invalid,applied"
+check "the manifest after it was not applied" "$(vm 1 "sudo k3s kubectl -n stack-ns get svc web -o name 2>&1 | grep -c NotFound")" 1
+check "the operation ended failed" "$(sql "select state from node_ops where kind = 'deploy_app' order by op_id desc limit 1")" failed
+check "fix the manifest" "$(call PUT /api/apps/stack/manifests/3-web "$(body "$S_WEB")")" 200
+wait_state stack 3-web applied
+check "deploy once more" "$(call POST /api/apps/stack/deploy)" 202
+wait_until 300 "stack deployed again" "[ \"\$(appstate)\" = deployed ]"
+check "the service is back" "$(vm 1 "sudo k3s kubectl -n stack-ns get svc web -o name")" service/web
+
+echo "=== delete of an app with its objects"
+check "delete with objects" "$(call DELETE "/api/apps/stack?objects=true")" 202
+check "the app is deleting" "$(appstate)" deleting
+check "no save while deleting" "$(call PUT /api/apps/stack/manifests/5-x "$(body "$S_NS")")" 409
+wait_until 300 "stack row removed" "[ \"\$(sql \"select count(*) from apps where name = 'stack'\")\" = 0 ]"
+check "its manifests are gone" "$(sql "select count(*) from manifests where app = 'stack'")" 0
+check "its namespace is gone" "$(vm 1 'sudo k3s kubectl get ns stack-ns -o name 2>&1 | grep -c NotFound')" 1
+check "the operation ended done" "$(sql "select state from node_ops where kind = 'delete_app' order by op_id desc limit 1")" done
 cleanup
 echo "=== APPSTEST END"
