@@ -11,6 +11,7 @@
 #   external address 192.168.105.12. WORKER_MAC sets the worker MAC, WORKER=2 runs a second worker beside the first.
 #   WORKER_FW=efi boots the x86_64 worker with UEFI firmware in place of SeaBIOS. Homebrew's x86 edk2
 #   has no PXE, so it uses Debian's OVMF (package ovmf) from OVMF_DIR (default .state/ovmf).
+#   WORKER_DISK=1 gives the x86_64 worker a blank 1 GiB data disk with the serial TESTDISK1.
 #   WORKER_ARCH=aarch64 runs an arm64 worker (HVF). The prebuilt arm64 edk2 has no network stack,
 #   so WORKER_EFI_APP names an arm64 iPXE EFI binary that the firmware starts from a FAT disk.
 set -euo pipefail
@@ -178,6 +179,11 @@ cmd_worker() {
   common=(-m "$WORKER_MEM" -smp "$WORKER_CPUS" -display none -serial "file:$STATE/$WORKER_NAME.log"
           -monitor "unix:$STATE/$WORKER_NAME.mon,server,nowait" -daemonize -pidfile "$STATE/$WORKER_NAME.pid"
           -netdev "vde,id=int,sock=$VDE_SOCK")
+  local disk=()
+  if [ -n "${WORKER_DISK:-}" ]; then
+    [ -f "$STATE/$WORKER_NAME-data.qcow2" ] || qemu-img create -q -f qcow2 "$STATE/$WORKER_NAME-data.qcow2" 1G
+    disk=(-drive if=none,id=data,format=qcow2,file="$STATE/$WORKER_NAME-data.qcow2" -device virtio-blk-pci,drive=data,serial=TESTDISK1)
+  fi
   if [ "${WORKER_ARCH:-x86_64}" = aarch64 ]; then
     [ -f "${WORKER_EFI_APP:-}" ] || { echo "WORKER_EFI_APP must name an arm64 iPXE EFI binary" >&2; return 1; }
     local efi="$STATE/$WORKER_NAME-efi"
@@ -196,11 +202,11 @@ cmd_worker() {
     qemu-system-x86_64 -machine q35 -accel tcg "${common[@]}" \
       -drive if=pflash,format=raw,readonly=on,file="$ovmf/OVMF_CODE_4M.fd" \
       -drive if=pflash,format=raw,file="$STATE/$WORKER_NAME-x86-vars.fd" \
-      -boot n -device virtio-net-pci,netdev=int,mac="$mac"
+      -boot n ${disk[@]+"${disk[@]}"} -device virtio-net-pci,netdev=int,mac="$mac"
     echo "$WORKER_NAME started (UEFI PXE boot, serial log: $STATE/$WORKER_NAME.log)"
   else
     # x86 under TCG with SeaBIOS and QEMU's iPXE ROM.
-    qemu-system-x86_64 -machine q35 -accel tcg "${common[@]}" -boot n \
+    qemu-system-x86_64 -machine q35 -accel tcg "${common[@]}" -boot n ${disk[@]+"${disk[@]}"} \
       -device virtio-net-pci,netdev=int,mac="$mac"
     echo "$WORKER_NAME started (PXE boot, serial log: $STATE/$WORKER_NAME.log)"
   fi

@@ -5,17 +5,18 @@ import pytest
 from app import nodes
 
 
-def mount(point="/data", disk="sda"):
+def mount(point="/data", disk="uuid:aa-11"):
     return {"disk": disk, "mountpoint": point}
 
 
 def test_parse_pre_config_defaults_to_ext4():
-    out = nodes.parse_pre_config({"os": "alpine", "mounts": [mount()]}, {"sda"})
-    assert out == {"os": "alpine", "mounts": [{"disk": "sda", "mountpoint": "/data", "fstype": "ext4"}]}
+    out = nodes.parse_pre_config({"os": "alpine", "mounts": [mount()]}, {"uuid:aa-11"})
+    assert out == {"os": "alpine", "mounts": [{"disk": "uuid:aa-11", "mountpoint": "/data", "fstype": "ext4"}]}
 
 
 @pytest.mark.parametrize("mounts", [
-    [mount(disk="sdb")],
+    [mount(disk="sda")],
+    [mount(disk="uuid:other")],
     [mount("relative")],
     [mount("//data")],
     [mount("/data/../etc")],
@@ -23,7 +24,7 @@ def test_parse_pre_config_defaults_to_ext4():
 ])
 def test_parse_pre_config_refuses_bad_mounts(mounts):
     with pytest.raises(nodes.Invalid):
-        nodes.parse_pre_config({"os": "alpine", "mounts": mounts}, {"sda"})
+        nodes.parse_pre_config({"os": "alpine", "mounts": mounts}, {"uuid:aa-11"})
 
 
 def test_reboot_target_accepts_the_worker_pool():
@@ -64,3 +65,17 @@ def test_parse_hostname_accepts_a_dns_label():
 def test_parse_hostname_refuses_other_names(typed):
     with pytest.raises(nodes.Invalid):
         nodes.parse_hostname({"hostname": typed})
+
+
+def test_auto_named_recognizes_only_names_of_that_pool():
+    assert nodes.auto_named("kube-12", "kube")
+    assert not nodes.auto_named("kube-12", "rack")
+    assert not nodes.auto_named("kube-x", "kube")
+    assert not nodes.auto_named("my-kube-1", "kube")
+    assert not nodes.auto_named(None, "kube")
+
+
+def test_disk_ids_of_the_reported_hardware():
+    hw = {"disks": [{"name": "sda", "uuid": "u"}, {"name": "sdb", "serial": "s"}, {"name": "sdc"}]}
+    assert nodes._disk_ids(hw) == {"uuid:u", "serial:s"}
+    assert nodes._disk_ids(None) == set()

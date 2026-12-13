@@ -53,7 +53,10 @@ function hardware(f) {
   if (f.cpu_cores) parts.push(f.cpu_cores + " cores" + (f.cpu_mhz ? " " + (f.cpu_mhz / 1000).toFixed(1) + " GHz" : ""));
   if (f.memory_bytes) parts.push((f.memory_bytes / 2 ** 30).toFixed(1) + " GiB");
   if (f.arch) parts.push(f.arch);
-  (f.disks || []).forEach((d) => parts.push("disk " + d.name + (d.size_bytes ? " " + (d.size_bytes / 2 ** 30).toFixed(0) + " GiB" : "")));
+  if (f.model) parts.push(f.model);
+  (f.gpus || []).forEach((g) => parts.push((g.discrete ? "GPU " : "display ") + [g.make, g.model].filter(Boolean).join(" ") || g.vendor_id + ":" + g.device_id));
+  (f.disks || []).forEach((d) => parts.push("disk " + d.name + (d.size_bytes ? " " + (d.size_bytes / 2 ** 30).toFixed(0) + " GiB" : "") +
+    (d.rotational === false ? " SSD" : d.rotational === true ? " HDD" : "")));
   if ((f.other_macs || []).length) parts.push("other MACs: " + f.other_macs.join(", "));
   return parts.join(", ");
 }

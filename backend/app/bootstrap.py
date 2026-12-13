@@ -9,12 +9,13 @@ import secrets
 from flask import Blueprint, Response, current_app, jsonify, request
 from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
+from psycopg2.extras import Json
 
 from appliance_common import tokens
 
 from . import auth, leases
 from .db import get_db
-from .validate import DISK, HOSTNAME
+from .validate import DISK_REF, HOSTNAME
 
 APP = "bootstrap-script"
 bp = Blueprint("bootstrap", __name__)
@@ -48,10 +49,10 @@ def new_token():
     return secrets.token_urlsafe(32)
 
 
-def build_context(node_id, label, pre, settings, complete_url):
+def build_context(node_id, label, pre, settings, complete_url, pool="kube", pool_labels=None):
     os_name = pre.get("os")
     for m in pre.get("mounts", []):
-        if not DISK.match(m["disk"]):
+        if not DISK_REF.match(m["disk"]):
             raise Unavailable("disk name %r is not safe to use" % m["disk"])
     hostname = label if label and HOSTNAME.match(label) else "node-" + node_id[:8]
     if not settings.get("k3s_server") or not settings.get("k3s_token"):
@@ -65,7 +66,8 @@ def build_context(node_id, label, pre, settings, complete_url):
         # Stable per node, so a rebooted node passes the k3s node password check under the same name.
         "node_password": hmac.new(settings["k3s_token"].encode(), b"node-password:" + node_id.encode(),
                                   hashlib.sha256).hexdigest(),
-        "labels": {"appliance/node-id": node_id}, "complete_url": complete_url,
+        "labels": dict(pool_labels or {}, **{"appliance/node-id": node_id, "appliance/pool": pool}),
+        "complete_url": complete_url,
     }
 
 
@@ -73,11 +75,12 @@ def render_script(node_id, settings, lib_dir, complete_url):
     """Return the script text for node_id. Raise Unavailable instead of returning a partial script."""
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT label, pre_config FROM worker_nodes WHERE node_id = %s", (node_id,))
+        cur.execute("SELECT w.label, w.pre_config, w.pool, p.labels FROM worker_nodes w JOIN node_pools p "
+                    "ON p.name = w.pool WHERE w.node_id = %s", (node_id,))
         row = cur.fetchone()
         if row is None:
             raise Unavailable("unknown node")
-        label, pre = row
+        label, pre, pool, pool_labels = row
         if not pre:
             raise Unavailable("the node has no pre_config")
         cur.execute("SELECT template FROM config_templates WHERE app_name = %s AND app_version = %s",
@@ -91,11 +94,15 @@ def render_script(node_id, settings, lib_dir, complete_url):
     except OSError:
         raise Unavailable("no operation library for %s" % pre["os"])
     try:
-        calls = _env().from_string(tpl[0]).render(**build_context(node_id, label, pre, settings, complete_url))
+        calls = _env().from_string(tpl[0]).render(**build_context(node_id, label, pre, settings, complete_url,
+                                                                  pool, pool_labels))
     except Unavailable:
         raise
     except Exception as exc:
         raise Unavailable("template does not render: %s" % exc)
+    # The node boots with these labels, so a later pool change knows which ones to remove.
+    with db, db.cursor() as cur:
+        cur.execute("UPDATE worker_nodes SET labels_applied = %s WHERE node_id = %s", (Json(pool_labels), node_id))
     return library.rstrip("\n") + "\n\n\n" + calls
 
 

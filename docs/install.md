@@ -72,14 +72,20 @@ command expires at the time the UI shows. Join one node at a time.
 1. Connect the worker to the internal network.
 2. Set the firmware to boot from the network first. Turn Secure Boot off.
 3. Power it on. It boots Alpine and appears in the admin page (`/ui/admin/`) under **Workers**, named by its MAC address.
-4. Press **Pre-config**. Type a hostname, or leave the field empty for the next name of the pool `kube`
-   (`kube-1`, `kube-2`). Choose disks and mountpoints, then **Save pre-config**.
+4. Press **Pre-config**. Choose the pool. The form preselects the one pool whose match rules fit the hardware,
+   `kube` when none fits, and nothing when several fit. Type a hostname, or leave the field empty for the next
+   name of the pool (`kube-1`, `rack-1`). The pool suggests mounts from the sizes and disk types it expects.
+   Change any suggestion, then **Save pre-config**. To configure several waiting nodes at once, tick them and
+   press **Assign pool**.
 5. Press **Reboot**. The worker boots again and joins k3s.
 6. Wait for the state `Ready`. The k3s node carries the hostname.
 
 A hostname is one lowercase DNS label and is unique among all workers and admin nodes. It cannot change after the
 worker joined: deprovision the worker and boot it again. Pool numbers only grow, so a removed name is not reused.
 Workers set up before hostnames existed keep the name `node-` and the first 8 characters of their ID.
+
+A mount names its disk by filesystem UUID, or by serial or WWN when the disk has no filesystem yet. A disk with
+none of these cannot be mounted. `/etc/fstab` on the worker lists `UUID=` entries only.
 
 A disk with no filesystem and no partition table gets a new filesystem (`ext4` or `xfs`). The boot script does
 not format a disk that already holds data. A worker keeps no OS on disk, so every boot repeats the network boot.

@@ -8,7 +8,7 @@ Draft of 2026-12-10. Sizes: S is up to 2 days, M is 3 to 5 days, L is over 1 wee
 |---|---|---|---|
 | 1 | Documentation | S | nothing |
 | 2 | UI split and hostnames | M | nothing |
-| 3 | Node pools | L | 2 |
+| 3 | Node pools (built, VM test pending) | L | 2 |
 | 4 | Manifests per node pool | M | 3 |
 | 5 | Workloads and load balancers | L | 2 |
 | 6 | TUI installer | S to M | nothing |
@@ -60,7 +60,12 @@ vendor. The system model from DMI would separate hardware better, so `discover.s
 - Several waiting nodes can be selected and assigned in one action.
 - k3s receives the pool labels at agent install, which runs on every boot of a diskless worker.
 - A label change on a running node goes through the join service, which holds the `kubectl` rights.
-- Mount rules name disks by property (size, type), because device names differ between machines.
+- A pool's mount template matches disks by size and by solid state or rotational. The first unused disk that fits
+  each entry is suggested, and the operator can change it. A mount names its disk by filesystem UUID, else by
+  serial or WWN, and `/etc/fstab` holds only `UUID=` entries, because device names differ between boots.
+- Match rules also cover the discrete GPU (present or absent) and the GPU make or model. Discovery reports
+  every PCI display adapter with its ids, and the admin node names it from the PCI id database (`hwdata`).
+  A display adapter on PCI bus 0 and the server management and virtual adapters count as not discrete.
 
 Each pool names its nodes `<pool>-<number>`, as `kube` does. The operator can still type a name.
 

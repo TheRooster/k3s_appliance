@@ -10,6 +10,7 @@ only knows a MAC or a node UUID gets 403.
 """
 import ipaddress
 import logging
+import re
 import uuid
 
 from flask import Blueprint, jsonify, request
@@ -17,9 +18,9 @@ from psycopg2.extras import Json
 
 from appliance_common import tokens
 
-from . import auth, leases
+from . import auth, leases, pci
 from .db import get_db
-from .validate import MAC, Invalid
+from .validate import DISK, MAC, Invalid
 
 bp = Blueprint("inventory", __name__, url_prefix="/inventory")
 log = logging.getLogger(__name__)
@@ -54,6 +55,45 @@ def _number(body, field, kind):
     return value
 
 
+# A filesystem UUID, serial or WWN as discover.sh sends it: letters, digits and . _ - only.
+DISK_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+MODEL = re.compile(r"^[ -~]{1,128}$")
+
+
+def parse_disk(d):
+    """One disk of a discovery post. Each field the node cannot read is left out."""
+    if not isinstance(d, dict) or not isinstance(d.get("name"), str) or not DISK.fullmatch(d["name"]):
+        raise Invalid("each disk needs a name such as sda")
+    out = {"name": d["name"]}
+    if "size_bytes" in d:
+        out["size_bytes"] = _number(d, "size_bytes", int)
+    if "rotational" in d:
+        if not isinstance(d["rotational"], bool):
+            raise Invalid("rotational must be true or false")
+        out["rotational"] = d["rotational"]
+    for field in ("uuid", "serial", "wwn"):
+        if field in d:
+            if not isinstance(d[field], str) or not DISK_ID.match(d[field]):
+                raise Invalid("disk %s must be 1 to 128 characters of letters, digits, . _ -" % field)
+            out[field] = d[field]
+    return out
+
+
+def parse_gpu(g):
+    """One PCI display adapter. The node sends its slot and ids. The name and the discrete flag come from here."""
+    if (not isinstance(g, dict) or not isinstance(g.get("slot"), str) or not pci.SLOT.match(g["slot"])
+            or not all(isinstance(g.get(k), str) and pci.HEX4.match(g[k]) for k in ("vendor_id", "device_id"))):
+        raise Invalid("each gpu needs a PCI slot such as 0000:01:00.0 and 4 digit hex vendor_id and device_id")
+    out = {"slot": g["slot"], "vendor_id": g["vendor_id"], "device_id": g["device_id"],
+           "discrete": pci.is_discrete(g["slot"], g["vendor_id"])}
+    make, model = pci.lookup(g["vendor_id"], g["device_id"])
+    if make:
+        out["make"] = make
+    if model:
+        out["model"] = model
+    return out
+
+
 def parse_discovery(body):
     """Return (mac, hw_facts). Raise Invalid on any bad field."""
     if not isinstance(body, dict):
@@ -77,9 +117,18 @@ def parse_discovery(body):
         facts["arch"] = body["arch"]
     if "disks" in body:
         disks = body["disks"]
-        if not isinstance(disks, list) or len(disks) > 64 or not all(isinstance(d, dict) for d in disks):
+        if not isinstance(disks, list) or len(disks) > 64:
             raise Invalid("disks must be a list of at most 64 objects")
-        facts["disks"] = disks
+        facts["disks"] = [parse_disk(d) for d in disks]
+    if "gpus" in body:
+        gpus = body["gpus"]
+        if not isinstance(gpus, list) or len(gpus) > 8:
+            raise Invalid("gpus must be a list of at most 8 objects")
+        facts["gpus"] = [parse_gpu(g) for g in gpus]
+    if "model" in body:
+        if not isinstance(body["model"], str) or not MODEL.match(body["model"]):
+            raise Invalid("model must be 1 to 128 printable characters")
+        facts["model"] = body["model"]
     if "other_macs" in body:
         others = body["other_macs"]
         if not isinstance(others, list) or len(others) > 32:

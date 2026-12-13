@@ -12,6 +12,8 @@ DRY = os.environ.get("BOOTSTRAP_DRY_RUN") == "1"
 FSTAB = os.environ.get("BOOTSTRAP_FSTAB", "/etc/fstab")
 NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 DISK = re.compile(r"^[A-Za-z0-9_.-]+$")
+# What the admin node stores for a disk: uuid:, serial: or wwn: and a token that discover.sh made.
+DISK_ID = re.compile(r"^(uuid|serial|wwn):[A-Za-z0-9._-]{1,128}$")
 PACKAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*$")
 FS_TOOLS = {"ext4": ("mkfs.ext4", "e2fsprogs"), "xfs": ("mkfs.xfs", "xfsprogs")}
 
@@ -80,22 +82,60 @@ def _mounted(point):
         return False
 
 
+def _token(text):
+    """The safe token discover.sh makes of a serial or WWN: other characters become _, the ends are trimmed."""
+    return re.sub(r"^_+|_+$", "", re.sub(r"[^A-Za-z0-9._-]", "_", text))
+
+
+def _find_disk(ident):
+    """The device path of the disk that an identifier names. A bare name such as sda is a mount saved
+    before disks had identifiers."""
+    if DISK_ID.match(ident):
+        kind, _, value = ident.partition(":")
+        if kind == "uuid":
+            dev = _run(["findfs", "UUID=" + value], check=False).stdout.strip()
+            if dev:
+                return dev
+        else:
+            names = ("serial", "device/serial") if kind == "serial" else ("wwid", "device/wwid")
+            for block in sorted(os.listdir("/sys/block")):
+                for name in names:
+                    try:
+                        with open("/sys/block/%s/%s" % (block, name)) as f:
+                            if _token(f.read()) == value:
+                                return "/dev/" + block
+                    except OSError:
+                        continue
+        if DRY:
+            return "/dev/disk-" + value
+        sys.exit("no disk found for %s" % ident)
+    if not DISK.match(ident):
+        sys.exit("bad disk identifier: %r" % ident)
+    return "/dev/" + ident
+
+
 def write_fstab(mounts):
-    """mounts: list of {disk, mountpoint, fstype}. An empty disk gets a filesystem, a disk that
-    already holds one is left alone. fstab entries use the filesystem UUID, because device
-    names can change between boots."""
+    """mounts: list of {disk, mountpoint, fstype}, disk being uuid:, serial: or wwn: and a value. An empty
+    disk gets a filesystem, a disk that already holds one is left alone. fstab entries use the filesystem
+    UUID and never a device name, because device names change between boots."""
     for m in mounts:
         disk, point, fs = m["disk"], m["mountpoint"], m["fstype"]
-        if not DISK.match(disk) or fs not in FS_TOOLS or not point.startswith("/"):
+        if fs not in FS_TOOLS or not point.startswith("/"):
             sys.exit("bad mount entry: %r" % (m,))
-        dev = "/dev/" + disk
+        dev = _find_disk(disk)
         tool, package = FS_TOOLS[fs]
-        if _run(["blkid", dev], check=False).returncode != 0:
+        # busybox blkid exits 0 and prints nothing for a blank disk, so the output decides.
+        if not _run(["blkid", dev], check=False).stdout.strip():
             install_package(package)
             _run([tool, dev])
-        uuid = _run(["blkid", "-s", "UUID", "-o", "value", dev], check=False).stdout.strip()
-        source = "UUID=" + uuid if uuid else dev
-        line = "%s %s %s defaults 0 2" % (source, point, fs)
+        # busybox blkid has no -o value, so the UUID comes out of its  /dev/x: UUID="..." TYPE="..."  line.
+        found = re.search(r' UUID="([^"]+)"', _run(["blkid", dev], check=False).stdout)
+        uuid = found.group(1) if found else ""
+        if not uuid and DRY:
+            uuid = "DRY-RUN"
+        if not uuid:
+            sys.exit("no filesystem UUID on %s, so it cannot go into fstab" % dev)
+        line = "UUID=%s %s %s defaults 0 2" % (uuid, point, fs)
         try:
             with open(FSTAB) as f:
                 lines = f.read().splitlines()
@@ -106,7 +146,8 @@ def write_fstab(mounts):
         if not DRY:
             os.makedirs(point, exist_ok=True)
         if not _mounted(point):
-            _run(["mount", point])
+            # busybox mount does not resolve a UUID= entry on every kernel, so mount the device found above.
+            _run(["mount", "-t", fs, dev, point])
 
 
 # Kernel modules that k3s, kube-proxy and the CNI need. A missing one is skipped, because kernels

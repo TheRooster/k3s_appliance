@@ -25,22 +25,57 @@
 <div id="main" hidden>
   <section class="panel">
     <div class="head"><h2>Workers</h2></div>
+    <div class="bulk">
+      <label>Give the selected waiting nodes pool <select id="bulk-pool"></select></label>
+      <button id="bulk-assign" class="act">Assign pool</button>
+      <small>Sets the pool's OS, suggested mounts and the next hostname. Reboot each node afterwards.</small>
+    </div>
     <div class="scroll"><table class="stack">
-      <thead><tr><th>Node</th><th>IP</th><th>Hardware</th><th>State</th><th>Pre-config</th><th>Seen</th><th></th></tr></thead>
+      <thead><tr><th></th><th>Node</th><th>Pool</th><th>IP</th><th>Hardware</th><th>State</th><th>Pre-config</th><th>Seen</th><th></th></tr></thead>
       <tbody id="nodes"></tbody>
     </table></div>
     <form id="pre" class="card" hidden>
       <h3>Pre-config for <code id="pre-name"></code></h3>
       <label>Hostname <input id="pre-host" name="hostname" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="empty: the next kube-N"></label>
+      <label>Pool <select id="pre-pool" name="pool" required></select></label>
+      <p id="pre-note"></p>
       <label>OS <select id="pre-os" name="os"><option value="alpine">Alpine</option></select></label>
       <fieldset><legend>Disk to mountpoint</legend><div id="mounts"></div></fieldset>
       <button class="primary">Save pre-config</button> <button type="button" id="cancel">Cancel</button>
     </form>
-    <h3>Worker removals, last 24 hours</h3>
+    <h3>Worker removals and relabels, last 24 hours</h3>
     <div class="scroll"><table class="stack">
-      <thead><tr><th>Node</th><th>State</th><th>Progress</th></tr></thead>
+      <thead><tr><th>Operation</th><th>Node</th><th>State</th><th>Progress</th></tr></thead>
       <tbody id="ops"></tbody>
     </table></div>
+  </section>
+
+  <section class="panel">
+    <div class="head"><h2>Pools</h2><button id="add-pool" class="act primary">Add pool</button></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Pool</th><th>OS</th><th>Labels</th><th>Match rules</th><th>Suggested mounts</th><th>Nodes</th><th></th></tr></thead>
+      <tbody id="pools"></tbody>
+    </table></div>
+    <form id="pool-form" class="card" hidden>
+      <h3 id="pool-title"></h3>
+      <label>Name <input id="pool-name" name="name" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" required></label>
+      <label>OS <select name="os"><option value="alpine">Alpine</option></select></label>
+      <label>Kubernetes labels, one key=value per line <textarea id="pool-labels" name="labels" rows="3"></textarea></label>
+      <fieldset><legend>Match rules. All must hold. A pool with none never matches by itself.</legend>
+        <label>Architecture <select name="arch"><option value="">any</option><option>x86_64</option><option>aarch64</option></select></label>
+        <label>Minimum CPU cores <input name="min_cpu_cores" type="number" min="1"></label>
+        <label>Minimum memory in GiB <input name="min_memory_gib" type="number" min="0.1" step="any"></label>
+        <label>Minimum number of disks <input name="min_disks" type="number" min="1"></label>
+        <label>MAC address starts with <input name="mac_prefix" placeholder="00:22:72"></label>
+        <label>MAC vendor contains <input name="vendor_contains"></label>
+        <label>Hardware model contains <input name="model_contains"></label>
+        <label>Discrete GPU <select name="discrete_gpu"><option value="">any</option><option value="true">required</option><option value="false">none</option></select></label>
+        <label>GPU make or model contains <input name="gpu_contains" placeholder="nvidia, tesla t4 or 10de"></label>
+      </fieldset>
+      <fieldset><legend>Suggested mounts. The first unused disk that fits gets each one. The operator can change them.</legend>
+        <div id="pool-mounts"></div></fieldset>
+      <button class="primary">Save pool</button> <button type="button" id="pool-cancel">Cancel</button>
+    </form>
   </section>
 
   <section class="panel">

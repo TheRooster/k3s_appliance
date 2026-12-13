@@ -92,6 +92,9 @@
       - { role: admin_join, table: node_ops, privs: "SELECT, UPDATE" }
       # Worker deprovision (deprovision plan D1): rows, leases and the bootstrap token allowlist.
       - { role: admin_join, table: worker_nodes, privs: "SELECT, DELETE" }
+      # Relabel (node pools): the pool's labels, and the labels already on the node.
+      - { role: admin_join, table: node_pools, privs: SELECT }
+      - { role: admin_join, table: worker_nodes, privs: UPDATE, columns: [labels_applied] }
       - { role: admin_join, table: worker_node_mac_history, privs: "SELECT, DELETE" }
       - { role: admin_join, table: lease4, privs: "SELECT, DELETE" }
       - { role: admin_join, table: config_data, privs: "SELECT, INSERT, UPDATE, DELETE" }

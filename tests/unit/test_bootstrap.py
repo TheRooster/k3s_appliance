@@ -34,3 +34,16 @@ def test_unsafe_disk_name_is_refused():
 def test_missing_join_settings_are_refused():
     with pytest.raises(bootstrap.Unavailable):
         context(settings={})
+
+
+def test_boot_labels_carry_the_node_id_the_pool_and_the_pool_labels():
+    labels = bootstrap.build_context(NODE, "web1", {"os": "alpine"}, SETTINGS, "http://x", "rack",
+                                     {"rack": "a1"})["labels"]
+    assert labels == {"appliance/node-id": NODE, "appliance/pool": "rack", "rack": "a1"}
+
+
+def test_disk_identifiers_are_accepted_and_shell_text_is_not():
+    for disk in ("uuid:1b4e-28ba", "serial:WD_123", "wwn:naa.5000c500"):
+        context(pre={"os": "alpine", "mounts": [{"disk": disk}]})
+    with pytest.raises(bootstrap.Unavailable):
+        context(pre={"os": "alpine", "mounts": [{"disk": "uuid:x;reboot"}]})

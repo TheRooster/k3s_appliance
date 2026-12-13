@@ -28,7 +28,7 @@ async function load() {
     const f = n.hw_facts || {}, tr = document.createElement("tr");
     const [st, sc] = nodeStatus(n), [cl, cc] = clusterState(n);
     const state = tdNode(pill(st, sc)); state.append(pill(cl, cc));
-    tr.append(td(nodeName(n), n.hostname ? "" : "mono"), td(f.ip || "", "mono"), td(hardware(f), "hw"), state, when(n.last_seen_at));
+    tr.append(td(nodeName(n), n.hostname ? "" : "mono"), td(n.pool), td(f.ip || "", "mono"), td(hardware(f), "hw"), state, when(n.last_seen_at));
     body.append(tr);
   }
   finish(body, "No worker has been discovered yet. Power on a node set to boot from the network.");
@@ -50,7 +50,7 @@ async function load() {
     const tr = document.createElement("tr");
     tr.append(td(kind), td(node), tdNode(pill(state, stateCls(state))), td(text || "", "pre")); ops.append(tr);
   };
-  for (const r of workers.ops) add("Remove worker", r.name, r.state, r.message || r.progress);
+  for (const r of workers.ops) add(r.kind === "relabel_worker" ? "Relabel worker" : "Remove worker", r.name, r.state, r.message || r.progress);
   for (const r of admins.ops) add("Remove admin node", r.node_id, r.state, r.message || r.progress);
   for (const r of admins.joins) add("Join admin node", (r.hostname || "") + " " + r.address, r.state, r.message || r.progress);
   finish(ops, "None in the last 24 hours.");

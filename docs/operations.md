@@ -11,6 +11,17 @@ sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/se
   --key /etc/etcd/pki/server.key --endpoints https://NODE_INTERNAL_IP:2379 endpoint health --cluster
 ```
 
+## Node pools
+
+A pool holds match rules (architecture, CPU cores, memory, disks, MAC prefix, MAC vendor, hardware model,
+discrete GPU, GPU make or model), Kubernetes labels and a mount template. Define pools in `/ui/admin/` under
+**Pools**. The pool `kube` always exists and cannot be deleted. A pool with nodes cannot be deleted either.
+
+Every worker carries the labels of its pool plus `appliance/node-id` and `appliance/pool`. The keys
+`kubernetes.io`, `k8s.io`, `k3s.io` and `appliance/` are reserved. A label change on a pool, or a move of a
+worker to another pool, queues a **Relabel** operation. The join service runs `kubectl label` on the running node,
+and the **Operations** table shows the result. A node that is not running gets its labels at the next boot.
+
 ## Remove a worker
 
 On the admin page, press **Deprovision** in the worker row. The node is drained and powered off, and its record is deleted. Its

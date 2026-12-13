@@ -8,7 +8,6 @@ import csv
 import functools
 import ipaddress
 import os
-import posixpath
 import re
 import socket
 import uuid
@@ -17,19 +16,15 @@ import psycopg2.errors
 from flask import Blueprint, current_app, jsonify, request, session
 from psycopg2.extras import Json
 
-from . import inventory, leases, queue
+from . import inventory, leases, pools, queue
 from .db import get_db
-from .validate import DISK, HOSTNAME, Invalid
+from .validate import FS_CHOICES, HOSTNAME, OS_CHOICES, Invalid, check_mountpoint
 
 bp = Blueprint("nodes", __name__, url_prefix="/api/nodes")
 
-OS_CHOICES = ("alpine",)           # design doc 1: v1 targets Alpine only
-DEFAULT_POOL = "kube"
-FS_CHOICES = ("ext4", "xfs")
-# No spaces or newlines: the value becomes a field of /etc/fstab.
-MOUNTPOINT = re.compile(r"/[A-Za-z0-9._/-]*")
+DEFAULT_POOL = pools.DEFAULT_POOL
 COLUMNS = ("node_id, current_mac, label, status, hw_facts, pre_config, last_seen_at, created_at, updated_at, "
-           "k8s_ready, k8s_ready_changed_at")
+           "k8s_ready, k8s_ready_changed_at, pool")
 
 
 # IEEE MAC prefix registry: oui.csv from ieee-data (Debian family) or oui.txt from hwdata (EL9).
@@ -86,7 +81,8 @@ def _node_id(value):
 
 
 def parse_pre_config(body, disks):
-    """Validate the operator's pre-config. disks is the list of disk names the node reported."""
+    """Validate the operator's pre-config. disks is the set of disk identifiers the node reported
+    (pools.disk_id): a filesystem UUID, a serial or a WWN, which survive a reboot."""
     if not isinstance(body, dict):
         raise Invalid("JSON object required")
     os_name = body.get("os")
@@ -100,11 +96,9 @@ def parse_pre_config(body, disks):
         if not isinstance(m, dict):
             raise Invalid("each mount must be an object")
         disk, point, fs = m.get("disk"), m.get("mountpoint"), m.get("fstype", "ext4")
-        if not isinstance(disk, str) or not DISK.fullmatch(disk) or disk not in disks:
-            raise Invalid("disk %r was not reported by the node" % (disk,))
-        if (not isinstance(point, str) or not MOUNTPOINT.fullmatch(point) or point.startswith("//")
-                or posixpath.normpath(point) != point):
-            raise Invalid("mountpoint must be a normalized absolute path of letters, digits and . _ - /")
+        if not isinstance(disk, str) or disk not in disks:
+            raise Invalid("disk %r was not reported by the node. A disk is named by uuid:, serial: or wwn:" % (disk,))
+        check_mountpoint(point)
         if fs not in FS_CHOICES:
             raise Invalid("fstype must be one of: %s" % ", ".join(FS_CHOICES))
         if disk in seen_disks or point in seen_points:
@@ -114,8 +108,8 @@ def parse_pre_config(body, disks):
     return {"os": os_name, "mounts": clean}
 
 
-def _disk_names(hw):
-    return {d["name"] for d in (hw or {}).get("disks", []) if isinstance(d, dict) and isinstance(d.get("name"), str)}
+def _disk_ids(hw):
+    return {i for i in (pools.disk_id(d) for d in (hw or {}).get("disks", [])) if i}
 
 
 @bp.get("")
@@ -128,11 +122,17 @@ def list_nodes():
         else:
             cur.execute("SELECT %s FROM worker_nodes ORDER BY created_at" % COLUMNS)
         nodes = [_row(r) for r in cur.fetchall()]
-        # Worker removals of the last day, so a finished or failed one stays visible for a while.
-        cur.execute("SELECT op_id, target, state, progress, message, created_at, target_name FROM node_ops "
-                    "WHERE kind = 'remove_worker' AND created_at > now() - interval '1 day' ORDER BY op_id DESC")
+        cur.execute("SELECT name, rules FROM node_pools ORDER BY name")
+        rules = cur.fetchall()
+        for n in nodes:
+            # More than one name: the operator chooses. None: the default pool.
+            n["pool_matches"] = pools.matching_pools(rules, n["current_mac"], n["vendor"], n["hw_facts"] or {})
+        # Worker removals and relabels of the last day, so a finished or failed one stays visible for a while.
+        cur.execute("SELECT op_id, target, state, progress, message, created_at, target_name, kind FROM node_ops "
+                    "WHERE kind IN ('remove_worker', 'relabel_worker') AND created_at > now() - interval '1 day' "
+                    "ORDER BY op_id DESC")
         ops = [dict(zip(("op_id", "node_id", "state", "progress", "message"), r[:5]), created_at=r[5].isoformat(),
-                    name=r[6] or r[1]) for r in cur.fetchall()]
+                    name=r[6] or r[1], kind=r[7]) for r in cur.fetchall()]
         cur.execute("SELECT count(*) FILTER (WHERE status = 'pre_config' AND pre_config IS NULL), "
                     "count(*) FILTER (WHERE created_at > now() - interval '1 hour') FROM worker_nodes")
         pending, last_hour = cur.fetchone()
@@ -168,33 +168,121 @@ def parse_hostname(body):
     return typed
 
 
+def auto_named(label, pool):
+    """True for a name a pool gave, <pool>-<number>. An operator can type the same form, which is fine."""
+    return bool(label) and re.fullmatch(re.escape(pool) + r"-\d+", label) is not None
+
+
+def parse_pool_name(body):
+    pool = body.get("pool") if isinstance(body, dict) else None
+    if pool is None:
+        return None
+    if not isinstance(pool, str) or not HOSTNAME.fullmatch(pool):
+        raise Invalid("pool must be the name of a node pool")
+    return pool
+
+
 @bp.put("/<node>/pre-config")
 def set_pre_config(node):
     node_id = _node_id(node)
     body = request.get_json(silent=True)
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT hw_facts, label, status FROM worker_nodes WHERE node_id = %s FOR UPDATE", (node_id,))
+        cur.execute("SELECT hw_facts, label, status, pool FROM worker_nodes WHERE node_id = %s FOR UPDATE", (node_id,))
         row = cur.fetchone() if node_id else None
         if row is None:
             return jsonify(error="unknown node"), 404
-        hw, label, status = row
+        hw, label, status, old_pool = row
         try:
-            pre = parse_pre_config(body, _disk_names(hw))
+            pre = parse_pre_config(body, _disk_ids(hw))
             typed = parse_hostname(body)
+            pool = parse_pool_name(body) or old_pool
         except Invalid as exc:
             return jsonify(error=str(exc)), 400
+        cur.execute("SELECT 1 FROM node_pools WHERE name = %s", (pool,))
+        if cur.fetchone() is None:
+            return jsonify(error="unknown pool %s" % pool), 400
         if status == "pre_config":
             if typed and typed != label and name_is_taken(cur, typed):
                 return jsonify(error="the hostname %s is in use" % typed), 409
-            label = typed or label or next_pool_name(cur)
+            if typed:
+                label = typed
+            elif not label or (pool != old_pool and auto_named(label, old_pool)):
+                label = next_pool_name(cur, pool)
         elif typed and typed != label:
             # k3s keeps the name of a node that joined. A new name needs the node removed and booted again.
             return jsonify(error="a node that has joined keeps its hostname. Deprovision it to rename it."), 409
         # status stays as it is: only the reboot and boot flow move a node on.
-        cur.execute("UPDATE worker_nodes SET pre_config = %s, label = %s, updated_at = now() "
-                    "WHERE node_id = %s RETURNING " + COLUMNS, (Json(pre), label, node_id))
-        return jsonify(node=_row(cur.fetchone()))
+        cur.execute("UPDATE worker_nodes SET pre_config = %s, label = %s, pool = %s, updated_at = now() "
+                    "WHERE node_id = %s RETURNING " + COLUMNS, (Json(pre), label, pool, node_id))
+        out = _row(cur.fetchone())
+        if status != "pre_config" and pool != old_pool:
+            # A node that joined gets the labels of its new pool from the join service.
+            queue.insert_op_once(cur, "relabel_worker", node_id, session["user"], hostname_of(node_id, label, pre))
+        return jsonify(node=out)
+
+
+@bp.get("/<node>/suggest-mounts")
+def suggest_mounts(node):
+    """The mounts the pool's template suggests for this node's disks. Entries that no disk fits come back
+    with disk null. The operator can change every entry."""
+    node_id = _node_id(node)
+    pool = request.args.get("pool", "")
+    db = get_db()
+    with db, db.cursor() as cur:
+        cur.execute("SELECT hw_facts FROM worker_nodes WHERE node_id = %s", (node_id,))
+        row = cur.fetchone() if node_id else None
+        cur.execute("SELECT os, mounts FROM node_pools WHERE name = %s", (pool,))
+        found = cur.fetchone()
+    if row is None:
+        return jsonify(error="unknown node"), 404
+    if found is None:
+        return jsonify(error="unknown pool"), 404
+    return jsonify(os=found[0], mounts=pools.suggest_mounts(found[1], (row[0] or {}).get("disks") or []))
+
+
+@bp.post("/assign")
+def assign_pool():
+    """Give several waiting nodes a pool in one request: its OS, suggested mounts and the next pool
+    hostname. A node with no disk for a template mount, or already configured, is skipped with a reason.
+    The operator reboots the nodes afterwards."""
+    body = request.get_json(silent=True)
+    ids = body.get("node_ids") if isinstance(body, dict) else None
+    pool = body.get("pool") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 64 or not all(isinstance(i, str) for i in ids):
+        return jsonify(error="node_ids must be a list of 1 to 64 node ids"), 400
+    db = get_db()
+    results = []
+    with db, db.cursor() as cur:
+        found = None
+        if isinstance(pool, str):
+            cur.execute("SELECT os, mounts FROM node_pools WHERE name = %s", (pool,))
+            found = cur.fetchone()
+        if found is None:
+            return jsonify(error="unknown pool"), 400
+        for raw in ids:
+            node_id = _node_id(raw)
+            cur.execute("SELECT hw_facts, status, pre_config FROM worker_nodes WHERE node_id = %s FOR UPDATE",
+                        (node_id,))
+            row = cur.fetchone() if node_id else None
+            if row is None:
+                results.append({"node_id": raw, "assigned": False, "reason": "unknown node"})
+                continue
+            hw, status, existing = row
+            if status != "pre_config" or existing is not None:
+                results.append({"node_id": node_id, "assigned": False, "reason": "the node is configured already"})
+                continue
+            mounts = pools.suggest_mounts(found[1], (hw or {}).get("disks") or [])
+            missing = [m["mountpoint"] for m in mounts if m["disk"] is None]
+            if missing:
+                results.append({"node_id": node_id, "assigned": False,
+                                "reason": "no disk fits the mount %s" % ", ".join(missing)})
+                continue
+            name = next_pool_name(cur, pool)
+            cur.execute("UPDATE worker_nodes SET pre_config = %s, label = %s, pool = %s, updated_at = now() "
+                        "WHERE node_id = %s", (Json({"os": found[0], "mounts": mounts}), name, pool, node_id))
+            results.append({"node_id": node_id, "assigned": True, "hostname": name})
+    return jsonify(results=results)
 
 
 def reboot_target(address, cidr, port):

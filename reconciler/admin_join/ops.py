@@ -73,6 +73,31 @@ def remove_worker(conn, me, op_id, node_id, force):
     return what + ("" if not done else ", k3s node %s powered off and deleted" % ", ".join(done))
 
 
+def relabel_worker(conn, me, op_id, node_id, force):
+    """Set the labels of the worker's pool on its k3s node and remove the pool labels that went away.
+    A worker with no k3s node yet gets them when it boots."""
+    node_id = str(uuid.UUID(node_id))
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT w.pool, p.labels, w.labels_applied FROM worker_nodes w JOIN node_pools p "
+                    "ON p.name = w.pool WHERE w.node_id::text = %s", (node_id,))
+        row = cur.fetchone()
+    if row is None:
+        raise OpFailed("the worker is gone")
+    pool, labels, applied = row
+    names = list(k8s_nodes(node_id))
+    if not names:
+        return "no k3s node carries this worker's id, so it gets the labels of pool %s when it boots" % pool
+    gone = sorted(set(applied) - set(labels))
+    args = ["%s=%s" % kv for kv in sorted(dict(labels, **{"appliance/pool": pool}).items())] + ["%s-" % k for k in gone]
+    for name in names:
+        set_op(conn, op_id, progress="labelling %s" % name)
+        kubectl("label", "node", name, "--overwrite", *args)
+    with conn, conn.cursor() as cur:
+        cur.execute("UPDATE worker_nodes SET labels_applied = %s WHERE node_id::text = %s",
+                    (json.dumps(labels), node_id))
+    return "pool %s: %d labels set, %d removed on %s" % (pool, len(labels) + 1, len(gone), ", ".join(names))
+
+
 def answers_ssh(ip, timeout=5):
     try:
         socket.create_connection((ip, 22), timeout=timeout).close()
@@ -199,7 +224,8 @@ def cleanup_join(conn, me, op_id, target, force):
 
 
 # kind -> function(conn, me, op_id, target, force) that returns the done message or raises OpFailed.
-OP_HANDLERS = {"remove_worker": remove_worker, "remove_admin": remove_admin, "cleanup_join": cleanup_join}
+OP_HANDLERS = {"remove_worker": remove_worker, "remove_admin": remove_admin, "cleanup_join": cleanup_join,
+               "relabel_worker": relabel_worker}
 
 
 def run_op(conn, me, row):

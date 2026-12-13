@@ -11,13 +11,9 @@ def status():
     """Node counts per pool, and the last result of each config reconciler on each admin node."""
     db = get_db()
     with db, db.cursor() as cur:
-        # The only pool is kube and holds every worker, so its count is the worker count. Feature 3 adds
-        # a pool column to worker_nodes and groups by it.
-        cur.execute("SELECT name FROM node_pools ORDER BY name")
-        names = [r[0] for r in cur.fetchall()]
-        cur.execute("SELECT count(*) FROM worker_nodes")
-        workers = cur.fetchone()[0]
-        pools = [{"name": n, "nodes": workers} for n in names]
+        cur.execute("SELECT p.name, count(w.node_id) FROM node_pools p LEFT JOIN worker_nodes w ON w.pool = p.name "
+                    "GROUP BY p.name ORDER BY p.name")
+        pools = [{"name": r[0], "nodes": r[1]} for r in cur.fetchall()]
         cur.execute("SELECT app_name, node_id, status, applied_at, error_message FROM config_apply_status "
                     "ORDER BY app_name, node_id")
         reconcilers = [{"app": r[0], "node": r[1], "status": r[2],
