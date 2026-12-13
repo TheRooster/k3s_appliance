@@ -19,11 +19,12 @@ from psycopg2.extras import Json
 
 from . import inventory, leases, queue
 from .db import get_db
-from .validate import DISK, Invalid
+from .validate import DISK, HOSTNAME, Invalid
 
 bp = Blueprint("nodes", __name__, url_prefix="/api/nodes")
 
 OS_CHOICES = ("alpine",)           # design doc 1: v1 targets Alpine only
+DEFAULT_POOL = "kube"
 FS_CHOICES = ("ext4", "xfs")
 # No spaces or newlines: the value becomes a field of /etc/fstab.
 MOUNTPOINT = re.compile(r"/[A-Za-z0-9._/-]*")
@@ -63,9 +64,18 @@ def _row(r):
     for k in ("node_id", "current_mac"):
         out[k] = str(out[k])
     out["vendor"] = vendor(out["current_mac"])
+    out["hostname"] = hostname_of(out["node_id"], out["label"], out["pre_config"])
     for k in ("last_seen_at", "created_at", "updated_at", "k8s_ready_changed_at"):
         out[k] = out[k].isoformat() if out[k] else None
     return out
+
+
+def hostname_of(node_id, label, pre_config):
+    """The name k3s and the UI use. A node configured before hostnames existed keeps node-<id>. A node
+    that is still unconfigured has no name yet."""
+    if label:
+        return label
+    return "node-" + node_id[:8] if pre_config else None
 
 
 def _node_id(value):
@@ -119,15 +129,43 @@ def list_nodes():
             cur.execute("SELECT %s FROM worker_nodes ORDER BY created_at" % COLUMNS)
         nodes = [_row(r) for r in cur.fetchall()]
         # Worker removals of the last day, so a finished or failed one stays visible for a while.
-        cur.execute("SELECT op_id, target, state, progress, message, created_at FROM node_ops "
+        cur.execute("SELECT op_id, target, state, progress, message, created_at, target_name FROM node_ops "
                     "WHERE kind = 'remove_worker' AND created_at > now() - interval '1 day' ORDER BY op_id DESC")
-        ops = [dict(zip(("op_id", "node_id", "state", "progress", "message"), r[:5]), created_at=r[5].isoformat())
-               for r in cur.fetchall()]
+        ops = [dict(zip(("op_id", "node_id", "state", "progress", "message"), r[:5]), created_at=r[5].isoformat(),
+                    name=r[6] or r[1]) for r in cur.fetchall()]
         cur.execute("SELECT count(*) FILTER (WHERE status = 'pre_config' AND pre_config IS NULL), "
                     "count(*) FILTER (WHERE created_at > now() - interval '1 hour') FROM worker_nodes")
         pending, last_hour = cur.fetchone()
     discovery = {"pending": pending, "max_pending": inventory.MAX_PENDING, "new_last_hour": last_hour}
     return jsonify(nodes=nodes, ops=ops, discovery=discovery)
+
+
+def name_is_taken(cur, name):
+    """A hostname is unique among the workers and the admin nodes."""
+    cur.execute("SELECT EXISTS (SELECT 1 FROM worker_nodes WHERE label = %s) "
+                "OR EXISTS (SELECT 1 FROM admin_nodes WHERE hostname = %s OR node_id = %s)", (name, name, name))
+    return cur.fetchone()[0]
+
+
+def next_pool_name(cur, pool=DEFAULT_POOL):
+    """The next free <pool>-<number>. The counter only grows, so a number is not used twice. A name that
+    an operator typed is skipped."""
+    while True:
+        cur.execute("UPDATE node_pools SET next_number = next_number + 1 WHERE name = %s RETURNING next_number - 1",
+                    (pool,))
+        name = "%s-%d" % (pool, cur.fetchone()[0])
+        if not name_is_taken(cur, name):
+            return name
+
+
+def parse_hostname(body):
+    """The hostname an operator typed, or None when the field is empty or missing."""
+    typed = body.get("hostname") if isinstance(body, dict) else None
+    if typed is None or typed == "":
+        return None
+    if not isinstance(typed, str) or not HOSTNAME.fullmatch(typed):
+        raise Invalid("hostname must be one lowercase DNS label: letters, digits and dashes, 63 characters at most")
+    return typed
 
 
 @bp.put("/<node>/pre-config")
@@ -136,17 +174,26 @@ def set_pre_config(node):
     body = request.get_json(silent=True)
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT hw_facts FROM worker_nodes WHERE node_id = %s FOR UPDATE", (node_id,))
+        cur.execute("SELECT hw_facts, label, status FROM worker_nodes WHERE node_id = %s FOR UPDATE", (node_id,))
         row = cur.fetchone() if node_id else None
         if row is None:
             return jsonify(error="unknown node"), 404
+        hw, label, status = row
         try:
-            pre = parse_pre_config(body, _disk_names(row[0]))
+            pre = parse_pre_config(body, _disk_names(hw))
+            typed = parse_hostname(body)
         except Invalid as exc:
             return jsonify(error=str(exc)), 400
+        if status == "pre_config":
+            if typed and typed != label and name_is_taken(cur, typed):
+                return jsonify(error="the hostname %s is in use" % typed), 409
+            label = typed or label or next_pool_name(cur)
+        elif typed and typed != label:
+            # k3s keeps the name of a node that joined. A new name needs the node removed and booted again.
+            return jsonify(error="a node that has joined keeps its hostname. Deprovision it to rename it."), 409
         # status stays as it is: only the reboot and boot flow move a node on.
-        cur.execute("UPDATE worker_nodes SET pre_config = %s, updated_at = now() "
-                    "WHERE node_id = %s RETURNING " + COLUMNS, (Json(pre), node_id))
+        cur.execute("UPDATE worker_nodes SET pre_config = %s, label = %s, updated_at = now() "
+                    "WHERE node_id = %s RETURNING " + COLUMNS, (Json(pre), label, node_id))
         return jsonify(node=_row(cur.fetchone()))
 
 
@@ -197,13 +244,14 @@ def deprovision(node):
     node_id = _node_id(node)
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT 1 FROM worker_nodes WHERE node_id = %s", (node_id,))
+        cur.execute("SELECT label, pre_config, current_mac::text FROM worker_nodes WHERE node_id = %s", (node_id,))
         found = cur.fetchone() if node_id else None
     if found is None:
         return jsonify(error="unknown node"), 404
+    name = hostname_of(node_id, found[0], found[1]) or found[2]
     try:
         with db, db.cursor() as cur:
-            op_id = queue.insert_op(cur, "remove_worker", node_id, session["user"])
+            op_id = queue.insert_op(cur, "remove_worker", node_id, session["user"], target_name=name)
     except psycopg2.errors.UniqueViolation:
         return jsonify(error="a removal of this node is already queued or running"), 409
     return jsonify(op_id=op_id, node_id=node_id, state="requested"), 202

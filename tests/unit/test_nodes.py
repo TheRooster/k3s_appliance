@@ -34,3 +34,33 @@ def test_reboot_target_accepts_the_worker_pool():
 def test_reboot_target_refuses_other_addresses(address):
     with pytest.raises(nodes.Invalid):
         nodes.reboot_target(address, "10.10.0.0/24", 7777)
+
+
+ID = "0b7a1c52-6f0e-4d36-9c0a-5f0f3a0f6a11"
+
+
+def test_hostname_is_the_label_when_set():
+    assert nodes.hostname_of(ID, "kube-3", None) == "kube-3"
+
+
+def test_hostname_of_a_node_configured_before_hostnames_is_node_and_the_id():
+    assert nodes.hostname_of(ID, None, {"os": "alpine"}) == "node-0b7a1c52"
+
+
+def test_hostname_of_an_unconfigured_node_is_none():
+    assert nodes.hostname_of(ID, None, None) is None
+
+
+@pytest.mark.parametrize("body", [None, {}, {"hostname": None}, {"hostname": ""}])
+def test_parse_hostname_empty_means_the_pool_names_the_node(body):
+    assert nodes.parse_hostname(body) is None
+
+
+def test_parse_hostname_accepts_a_dns_label():
+    assert nodes.parse_hostname({"hostname": "rack1-node-7"}) == "rack1-node-7"
+
+
+@pytest.mark.parametrize("typed", ["Upper", "-lead", "trail-", "has space", "dot.ted", "x" * 64, 7, ["a"]])
+def test_parse_hostname_refuses_other_names(typed):
+    with pytest.raises(nodes.Invalid):
+        nodes.parse_hostname({"hostname": typed})

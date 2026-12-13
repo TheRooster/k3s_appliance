@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>K8S Appliance</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/ui/ui.css">
+</head>
+<body>
+<header><div class="wrap">
+  <h1><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="2" width="20" height="5" rx="1.5" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="1" y="9" width="20" height="5" rx="1.5" fill="none" stroke="#fff" stroke-width="1.5"/><rect x="1" y="16" width="20" height="5" rx="1.5" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="17" cy="4.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="11.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="18.5" r="1.3" fill="#e6a23c"/></svg>K8S Appliance</h1>
+  <div class="who" id="bar" hidden><nav><a href="/ui/" aria-current="page">Dashboard</a><a href="/ui/admin/">Admin</a></nav> Signed in as <strong id="who"></strong> <button id="logout">Sign out</button></div>
+</div></header>
+
+<div class="wrap">
+<p id="msg" role="status"></p>
+
+<form id="login" hidden>
+  <h2>Sign in</h2>
+  <label>User <input id="login-user" name="username" autocomplete="username" required></label>
+  <label>Password <input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
+  <button class="primary">Sign in</button>
+</form>
+
+<div id="main" hidden>
+  <div class="map">
+    <div class="rack"><h2>Admin nodes</h2><div class="big" id="admin-count">0</div><div class="lamps" id="admin-lamps"></div></div>
+    <div class="rack"><h2>Workers</h2><div class="big" id="worker-count">0</div><div class="lamps" id="worker-lamps"></div></div>
+    <div class="rack"><h2>Discovery</h2><div class="big" id="disc-count">0</div><div class="meter" id="meter"><b id="meter-fill"></b></div><p id="discovery"></p></div>
+  </div>
+
+  <section class="panel">
+    <div class="head"><h2>Workers</h2></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Node</th><th>IP</th><th>Hardware</th><th>State</th><th>Seen</th></tr></thead>
+      <tbody id="nodes"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <div class="head"><h2>Admin nodes</h2></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Node</th><th>Internal IP</th><th>Joined</th></tr></thead>
+      <tbody id="admins"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <div class="head"><h2>Pools</h2></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Pool</th><th>Nodes</th></tr></thead>
+      <tbody id="pools"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <div class="head"><h2>Config reconcilers</h2></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>App</th><th>Admin node</th><th>State</th><th>Applied</th><th>Error</th></tr></thead>
+      <tbody id="reconcilers"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <div class="head"><h2>Operations, last 24 hours</h2></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Operation</th><th>Node</th><th>State</th><th>Progress</th></tr></thead>
+      <tbody id="ops"></tbody>
+    </table></div>
+  </section>
+</div>
+</div>
+
+<script src="/ui/common.js"></script>
+<script src="/ui/dashboard.js"></script>
+</body>
+</html>

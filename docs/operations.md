@@ -13,7 +13,7 @@ sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/se
 
 ## Remove a worker
 
-Press **Deprovision** in the worker row. The node is drained and powered off, and its record is deleted. Its
+On the admin page, press **Deprovision** in the worker row. The node is drained and powered off, and its record is deleted. Its
 disks keep their data. A node that boots again appears as a new node.
 
 A worker that k3s reports as not `Ready` for 5 minutes gets the state `lost`.
@@ -22,7 +22,7 @@ A worker that k3s reports as not `Ready` for 5 minutes gets the state `lost`.
 
 | Situation | Action |
 |---|---|
-| The node is running | Press **Remove**. Its services, secrets and cluster data are deleted. It can join again |
+| The node is running | Press **Remove** on the admin page. Its services, secrets and cluster data are deleted. It can join again |
 | The node is dead | Power it off, press **Remove dead node** and type the confirmation text |
 
 The last admin node cannot be removed. A normal removal needs every etcd member healthy. A forced removal needs

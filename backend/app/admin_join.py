@@ -263,6 +263,9 @@ def join_request():
         cur.execute("SELECT 1 FROM admin_nodes WHERE hostname = %s OR node_id = %s", (hostname, hostname))
         if cur.fetchone():
             return jsonify(error="an admin node named %s exists already" % hostname), 409
+        cur.execute("SELECT 1 FROM worker_nodes WHERE label = %s", (hostname,))
+        if cur.fetchone():
+            return jsonify(error="a worker named %s exists already" % hostname), 409
         cur.execute("SELECT count(*) FROM admin_nodes")
         members = cur.fetchone()[0]
         # Postgres, Kea and etcd versions come from the distribution, and Patroni replicates only

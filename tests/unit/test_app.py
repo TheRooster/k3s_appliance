@@ -10,3 +10,25 @@ def test_only_requests_with_the_proxy_secret_reach_a_route(monkeypatch):
     assert client.post("/api/logout").status_code == 404
     assert client.post("/api/logout", headers={"X-Appliance-Proxy": "wrong"}).status_code == 404
     assert client.post("/api/logout", headers={"X-Appliance-Proxy": "s3cret"}).status_code != 404
+
+
+def test_ui_pages_and_their_files_are_served(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "k")
+    monkeypatch.setenv("PROXY_SECRET", "s3cret")
+    for name in ("INTERNAL_CIDR", "K3S_SERVER_URL", "K3S_AGENT_TOKEN"):
+        monkeypatch.setenv(name, "x")
+    client = create_app().test_client()
+    proxy = {"X-Appliance-Proxy": "s3cret"}
+    for path in ("/ui/", "/ui/admin/", "/ui/ui.css", "/ui/common.js", "/ui/dashboard.js", "/ui/admin.js"):
+        assert client.get(path, headers=proxy).status_code == 200, path
+    assert "frame-ancestors 'none'" in client.get("/ui/", headers=proxy).headers["Content-Security-Policy"]
+    assert client.get("/ui/ui.js", headers=proxy).status_code == 404
+
+
+def test_status_needs_a_session(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "k")
+    monkeypatch.setenv("PROXY_SECRET", "s3cret")
+    for name in ("INTERNAL_CIDR", "K3S_SERVER_URL", "K3S_AGENT_TOKEN"):
+        monkeypatch.setenv(name, "x")
+    client = create_app().test_client()
+    assert client.get("/api/status", headers={"X-Appliance-Proxy": "s3cret"}).status_code == 401

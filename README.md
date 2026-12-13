@@ -26,7 +26,8 @@ sudo installer/install.sh
 ```
 
 The installer asks for the internal network, the external address and the first UI user. Then open
-`https://EXTERNAL_VIP:8443/ui/`. The certificate is self-signed.
+`https://EXTERNAL_VIP:8443/ui/`, the dashboard. Actions are on the admin page, `/ui/admin/`. Both pages ask for a
+login. The certificate is self-signed.
 
 ## Documentation
 

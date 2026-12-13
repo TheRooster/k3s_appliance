@@ -7,7 +7,7 @@ from datetime import timedelta
 import psycopg2
 from flask import Flask, jsonify, request, send_from_directory
 
-from . import admin_join, auth, bootstrap, db, inventory, ipxe, nodes
+from . import admin_join, auth, bootstrap, db, inventory, ipxe, nodes, status
 
 
 def create_app():
@@ -45,6 +45,7 @@ def create_app():
     app.register_blueprint(auth.bp)
     app.register_blueprint(inventory.bp)
     app.register_blueprint(nodes.bp)
+    app.register_blueprint(status.bp)
     app.register_blueprint(bootstrap.bp)
     app.register_blueprint(ipxe.bp)
     app.register_blueprint(admin_join.ui)
@@ -54,16 +55,23 @@ def create_app():
     def database_down(_exc):
         return jsonify(error="database unavailable"), 503
 
-    @app.get("/ui/")
-    def ui():
-        resp = send_from_directory(os.path.join(app.root_path, "static"), "ui.html")
+    # Two pages and their shared files. Every page needs a login, which the page script asks for.
+    pages = {"/ui/": "dashboard.html", "/ui/admin/": "admin.html"}
+    files = ("ui.css", "common.js", "dashboard.js", "admin.js")
+
+    def static_file(name):
+        return send_from_directory(os.path.join(app.root_path, "static"), name)
+
+    def page(name):
+        resp = static_file(name)
         resp.headers["Content-Security-Policy"] = ("default-src 'self'; style-src 'self' 'unsafe-inline'; "
                                                    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         return resp
 
-    @app.get("/ui/ui.js")
-    def ui_script():
-        return send_from_directory(os.path.join(app.root_path, "static"), "ui.js")
+    for url, name in pages.items():
+        app.add_url_rule(url, "ui_" + name, lambda name=name: page(name))
+    for name in files:
+        app.add_url_rule("/ui/" + name, "ui_file_" + name, lambda name=name: static_file(name))
 
     @app.get("/")
     def index():

@@ -27,6 +27,9 @@ def remove_worker(conn, me, op_id, node_id, force):
     with conn, conn.cursor() as cur:
         cur.execute("SELECT status FROM worker_nodes WHERE node_id::text = %s", (node_id,))
         row = cur.fetchone()
+        # The name the UI showed when the operator asked for the removal.
+        cur.execute("SELECT target_name FROM node_ops WHERE op_id = %s", (op_id,))
+        name = cur.fetchone()[0] or node_id
         cur.execute("SELECT mac::text FROM worker_node_mac_history WHERE node_id::text = %s "
                     "UNION SELECT current_mac::text FROM worker_nodes WHERE node_id::text = %s", (node_id, node_id))
         macs = [r[0] for r in cur.fetchall()]
@@ -64,7 +67,7 @@ def remove_worker(conn, me, op_id, node_id, force):
             cur.execute("DELETE FROM lease4 WHERE hwaddr = decode(replace(%s, ':', ''), 'hex')", (mac,))
         cur.execute("DELETE FROM worker_node_mac_history WHERE node_id::text = %s", (node_id,))
         cur.execute("DELETE FROM worker_nodes WHERE node_id::text = %s", (node_id,))
-    what = "worker %s removed" % node_id
+    what = "worker %s removed" % name
     if row is None:
         what += " (its row was already gone)"
     return what + ("" if not done else ", k3s node %s powered off and deleted" % ", ".join(done))
