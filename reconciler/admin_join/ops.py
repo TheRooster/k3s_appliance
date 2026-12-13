@@ -224,48 +224,51 @@ def cleanup_join(conn, me, op_id, target, force):
     return "join %s: %s" % (target, message.replace("%s removed" % hostname, "half-joined %s removed" % hostname))
 
 
-MANIFEST_TARGET = re.compile(r"^manifest:([a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?)$")
+NAME = "[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?"
+MANIFEST_TARGET = re.compile(r"^manifest:(%s)/(%s)$" % (NAME, NAME))
 
 
-def _manifest_name(target):
+def _manifest_target(target):
+    """(app, name) of a target such as manifest:shop/web."""
     found = MANIFEST_TARGET.match(target)
     if not found:
         raise OpFailed("bad manifest target %r" % target)
-    return found.group(1)
+    return found.group(1), found.group(3)
 
 
 def apply_manifest(conn, me, op_id, target, force):
     """Render the manifest, run a server side dry run, then kubectl apply. The text that was applied is kept in
     the column applied, so a delete knows the objects. A text that fails leaves the last applied one in place.
     Objects that an edit removed from the text stay in the cluster."""
-    name = _manifest_name(target)
+    app, name = _manifest_target(target)
     with conn, conn.cursor() as cur:
-        cur.execute("SELECT content, pool FROM manifests WHERE name = %s AND state = 'checking'", (name,))
+        cur.execute("SELECT m.content, a.pool FROM manifests m JOIN apps a ON a.name = m.app "
+                    "WHERE m.app = %s AND m.name = %s AND m.state = 'checking'", (app, name))
         row = cur.fetchone()
     if row is None:
-        return "manifest %s is gone or was not waiting for a check" % name
+        return "manifest %s/%s is gone or was not waiting for a check" % (app, name)
     content, pool = row
 
     def finish(state, message, applied=None):
         with conn, conn.cursor() as cur:
             cur.execute("UPDATE manifests SET state = %s, message = %s, applied = COALESCE(%s, applied), "
-                        "updated_at = now() WHERE name = %s AND content = %s",
-                        (state, message, applied, name, content))
-        return "%s: %s" % (name, message or state)
+                        "updated_at = now() WHERE app = %s AND name = %s AND content = %s",
+                        (state, message, applied, app, name, content))
+        return "%s/%s: %s" % (app, name, message or state)
 
     try:
         rendered = manifest_rules.render(content, pool)
     except manifest_rules.ManifestError as exc:
         return finish("invalid", str(exc))
     server, client = manifest_rules.dry_run_groups(rendered)
-    set_op(conn, op_id, progress="dry run of %s" % name)
+    set_op(conn, op_id, progress="dry run of %s/%s" % (app, name))
     for mode, text in (("server", server), ("client", client)):
         if not text:
             continue
         code, output = kubectl_result("apply", "--dry-run=" + mode, "-f", "-", stdin=text)
         if code != 0:
             return finish("invalid", "the %s side dry run failed: %s" % (mode, output[-800:]))
-    set_op(conn, op_id, progress="applying %s" % name)
+    set_op(conn, op_id, progress="applying %s/%s" % (app, name))
     code, output = kubectl_result("apply", "-f", "-", stdin=rendered)
     if code != 0:
         return finish("invalid", "kubectl apply failed, some objects may be applied: %s" % output[-800:])
@@ -275,23 +278,24 @@ def apply_manifest(conn, me, op_id, target, force):
 def delete_manifest(conn, me, op_id, target, force):
     """Delete the cluster objects of a manifest, then its row. A failure keeps the row, and the operator can
     try again."""
-    name = _manifest_name(target)
+    app, name = _manifest_target(target)
     with conn, conn.cursor() as cur:
-        cur.execute("SELECT applied FROM manifests WHERE name = %s AND state = 'deleting'", (name,))
+        cur.execute("SELECT applied FROM manifests WHERE app = %s AND name = %s AND state = 'deleting'", (app, name))
         row = cur.fetchone()
     if row is None:
-        return "manifest %s is gone" % name
+        return "manifest %s/%s is gone" % (app, name)
     if row[0]:
-        set_op(conn, op_id, progress="deleting the objects of %s" % name)
+        set_op(conn, op_id, progress="deleting the objects of %s/%s" % (app, name))
         # The objects of a namespace go with the namespace, so a delete may report them as gone.
         code, output = kubectl_result("delete", "--ignore-not-found", "--wait=false", "-f", "-", stdin=row[0])
         if code != 0:
             with conn, conn.cursor() as cur:
-                cur.execute("UPDATE manifests SET message = %s WHERE name = %s", (output[-800:], name))
+                cur.execute("UPDATE manifests SET message = %s WHERE app = %s AND name = %s",
+                            (output[-800:], app, name))
             raise OpFailed("kubectl delete failed: %s" % output[-800:])
     with conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM manifests WHERE name = %s AND state = 'deleting'", (name,))
-    return "manifest %s deleted with its objects" % name
+        cur.execute("DELETE FROM manifests WHERE app = %s AND name = %s AND state = 'deleting'", (app, name))
+    return "manifest %s/%s deleted with its objects" % (app, name)
 
 
 # kind -> function(conn, me, op_id, target, force) that returns the done message or raises OpFailed.

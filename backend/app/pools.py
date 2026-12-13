@@ -264,9 +264,9 @@ def delete_pool(name):
         cur.execute("SELECT count(*) FROM worker_nodes WHERE pool = %s", (name,))
         if cur.fetchone()[0]:
             return jsonify(error="the pool still has nodes. Move or deprovision them first."), 409
-        cur.execute("SELECT count(*) FROM manifests WHERE pool = %s", (name,))
+        cur.execute("SELECT count(*) FROM apps WHERE pool = %s", (name,))
         if cur.fetchone()[0]:
-            return jsonify(error="the pool still has manifests. Move or delete them first."), 409
+            return jsonify(error="the pool still has apps. Delete them first."), 409
         cur.execute("DELETE FROM node_pools WHERE name = %s RETURNING name", (name,))
         if cur.fetchone() is None:
             return jsonify(error="unknown pool"), 404

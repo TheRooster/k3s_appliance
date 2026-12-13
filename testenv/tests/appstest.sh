@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Feature 4 (apps of node pools), on the Debian test cluster. Deploys the repository, then checks the app and
+# manifest API: creation, refusals, order, one manifest applied with kubectl, busy refusals, deletion.
+# SKIP_DEPLOY=1 skips the deploy. Stops at the first failure.
+set -u -o pipefail
+. "$(dirname "$0")/lib.sh"
+sql() { su_sql 1 "$1"; }
+call() { api -o /dev/null -w '%{http_code}' -X "$1" -d "${3:-}" "$U$2"; }   # METHOD PATH BODY: the status code
+get() { api -X "$1" -d "${3:-}" "$U$2"; }                                    # METHOD PATH BODY: the body
+field() { python3 -c "import json,sys; d = json.load(sys.stdin); print($1)"; }
+body() { python3 -c "import json,sys; print(json.dumps({'content': sys.argv[1]}))" "$1"; }
+state() { sql "select state from manifests where app = '$1' and name = '$2'"; }
+wait_state() { wait_until 180 "$1/$2 is $3" "[ \"\$(state $1 $2)\" = $3 ]"; }
+NS=$'apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n'
+CM=$'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm, namespace: shop}\ndata: {a: b}\n'
+DEPLOY='apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - {name: web, image: nginx}
+'
+# The test leaves no object and no row behind.
+cleanup() {
+  sql "delete from manifests; delete from apps; delete from node_ops where kind in ('apply_manifest', 'delete_manifest', 'deploy_app', 'delete_app');
+       delete from node_pools where name = 'mtest'" >/dev/null
+  vm 1 "sudo k3s kubectl delete ns shop --ignore-not-found --wait=false" >/dev/null
+  wait_until 120 "namespace shop gone" "! vm 1 'sudo k3s kubectl get ns shop -o name'" >/dev/null
+}
+
+if [ -z "${SKIP_DEPLOY:-}" ]; then
+echo "=== deploy"
+for n in 1 2; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+check "admin1 re-run" "$(rerun 1)" changed=0
+fi
+check "login" "$(login)" 200
+cleanup
+
+echo "=== apps"
+check "migration head" "$(sql 'select version_num from alembic_version')" 0017
+check "pool for the test" "$(call POST /api/pools '{"name": "mtest", "labels": {"t": "1"}}')" 201
+check "create the app" "$(call POST /api/apps '{"name": "site", "pool": "mtest"}')" 201
+check "the app is idle" "$(get GET /api/apps | field "[(a['state'], a['pool'], a['manifests']) for a in d['apps']]")" "[('idle', 'mtest', [])]"
+check "duplicate app" "$(call POST /api/apps '{"name": "site"}')" 409
+check "bad app name" "$(call POST /api/apps '{"name": "Bad_Name"}')" 400
+check "unknown pool" "$(call POST /api/apps '{"name": "x", "pool": "nope"}')" 400
+check "a cluster app" "$(call POST /api/apps '{"name": "plain", "pool": null}')" 201
+check "pool delete refused while apps use it" "$(call DELETE /api/pools/mtest)" 409
+check "deploy of an app with no manifest" "$(call POST /api/apps/site/deploy)" 409
+check "deploy of an unknown app" "$(call POST /api/apps/nope/deploy)" 404
+check "manifest in an unknown app" "$(call PUT /api/apps/nope/manifests/x "$(body "$NS")")" 404
+
+echo "=== manifests of an app"
+check "first manifest" "$(get PUT /api/apps/site/manifests/a-ns "$(body "$NS")" | field "(d['manifest']['state'], d['manifest']['position'])")" "('checking', 0)"
+wait_state site a-ns applied
+check "the namespace exists" "$(vm 1 'sudo k3s kubectl get ns shop -o name')" namespace/shop
+check "content kept as typed" "$(get GET /api/apps/site/manifests/a-ns | field "d['manifest']['content'] == '''$NS'''")" True
+check "second manifest" "$(call PUT /api/apps/site/manifests/b-cm "$(body "$CM")")" 200
+wait_state site b-cm applied
+check "third manifest with pods" "$(call PUT /api/apps/site/manifests/c-web "$(body "$DEPLOY")")" 200
+wait_state site c-web applied
+check "the pods select the pool of the app" "$(vm 1 "sudo k3s kubectl -n shop get deploy web -o jsonpath='{.spec.template.spec.nodeSelector}'")" '{"appliance/pool":"mtest"}'
+check "the app keeps the manifests in order" "$(get GET /api/apps | field "[m['name'] for a in d['apps'] if a['name'] == 'site' for m in a['manifests']]")" "['a-ns', 'b-cm', 'c-web']"
+check "bad yaml" "$(call PUT /api/apps/site/manifests/x "$(body 'a: [')")" 400
+check "privileged pod" "$(call PUT /api/apps/site/manifests/x "$(body "${DEPLOY/image: nginx\}/image: nginx, securityContext: \{privileged: true\}\}}")")" 400
+check "another pool selector" "$(call PUT /api/apps/site/manifests/x "$(body "${DEPLOY/spec:
+      containers/spec:
+      nodeSelector: {appliance/pool: other}
+      containers}")")" 400
+check "bad manifest name" "$(call PUT /api/apps/site/manifests/Bad_Name "$(body "$NS")")" 400
+check "nothing stored for refusals" "$(sql "select count(*) from manifests")" 3
+BAD="${DEPLOY/spec:/spec:
+  replicas: many}"
+check "a server side error" "$(call PUT /api/apps/site/manifests/c-web "$(body "$BAD")")" 200
+wait_state site c-web invalid
+check "the message names the dry run" "$(sql "select message like '%server side dry run failed%' from manifests where name = 'c-web'")" t
+check "the applied deployment stays" "$(vm 1 'sudo k3s kubectl -n shop get deploy web -o name')" deployment.apps/web
+check "a fixed manifest is applied again" "$(call PUT /api/apps/site/manifests/c-web "$(body "$DEPLOY")")" 200
+wait_state site c-web applied
+
+echo "=== order"
+check "order with a missing name" "$(call POST /api/apps/site/order '{"names": ["a-ns", "b-cm"]}')" 400
+check "order with an unknown name" "$(call POST /api/apps/site/order '{"names": ["a-ns", "b-cm", "x"]}')" 400
+check "order of an unknown app" "$(call POST /api/apps/nope/order '{"names": []}')" 404
+check "new order" "$(get POST /api/apps/site/order '{"names": ["c-web", "b-cm", "a-ns"]}' | field "d['names']")" "['c-web', 'b-cm', 'a-ns']"
+check "the list follows the order" "$(get GET /api/apps | field "[m['name'] for a in d['apps'] if a['name'] == 'site' for m in a['manifests']]")" "['c-web', 'b-cm', 'a-ns']"
+check "back to the first order" "$(call POST /api/apps/site/order '{"names": ["a-ns", "b-cm", "c-web"]}')" 200
+
+echo "=== busy refusals and counts"
+sql "insert into node_ops (kind, target, controller, state, created_by) values ('apply_manifest', 'manifest:site/c-web', 'x', 'running', 'test')" >/dev/null
+check "save while an operation is open" "$(call PUT /api/apps/site/manifests/c-web "$(body "$DEPLOY")")" 409
+check "order while an operation is open" "$(call POST /api/apps/site/order '{"names": ["a-ns", "b-cm", "c-web"]}')" 409
+check "deploy while an operation is open" "$(call POST /api/apps/site/deploy)" 409
+check "delete a manifest while an operation is open" "$(call DELETE "/api/apps/site/manifests/c-web?objects=true")" 409
+check "delete the app while an operation is open" "$(call DELETE /api/apps/site)" 409
+sql "update node_ops set state = 'done' where controller = 'x'" >/dev/null
+check "status counts the apps of a pool" "$(get GET /api/status | field "[p['apps'] for p in d['pools'] if p['name'] == 'mtest'][0]")" 1
+check "status counts the apps of the cluster" "$(get GET /api/status | field "d['cluster_apps']")" 1
+
+echo "=== deletion"
+check "delete one manifest without objects" "$(call DELETE /api/apps/site/manifests/b-cm)" 204
+check "its config map stays" "$(vm 1 'sudo k3s kubectl -n shop get cm cm -o name')" configmap/cm
+check "delete one manifest with objects" "$(call DELETE "/api/apps/site/manifests/c-web?objects=true")" 202
+wait_until 180 "c-web row removed" "[ \"\$(sql \"select count(*) from manifests where name = 'c-web'\")\" = 0 ]"
+check "its deployment is gone" "$(vm 1 'sudo k3s kubectl -n shop get deploy web -o name 2>&1 | grep -c NotFound')" 1
+check "unknown manifest" "$(call GET /api/apps/site/manifests/nope)" 404
+check "unknown manifest delete" "$(call DELETE /api/apps/site/manifests/nope)" 404
+check "delete the app without objects" "$(call DELETE /api/apps/site)" 204
+check "its rows are gone" "$(sql "select count(*) from manifests")" 0
+check "its namespace stays" "$(vm 1 'sudo k3s kubectl get ns shop -o name')" namespace/shop
+check "delete the cluster app" "$(call DELETE /api/apps/plain)" 204
+check "pool delete works now" "$(call DELETE /api/pools/mtest)" 204
+cleanup
+echo "=== APPSTEST END"

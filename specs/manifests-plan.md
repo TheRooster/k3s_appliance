@@ -43,7 +43,7 @@ the text stays in the cluster, because `kubectl apply` without a prune selector 
 2. `apply_manifest` and `delete_manifest` operations, the `node_ops` kind check, grants. Check: ops run on the VMs.
 3. Done in the refactor: migration 0016 and kubectl apply replace the file writer.
 4. Admin page: manifests panel with pool select, editor, state pill, delete dialog. Dashboard: count per pool.
-5. VM test `testenv/tests/manifeststest.sh`: pool manifest runs only on that pool's worker, invalid manifest is
+5. VM test `testenv/tests/appstest.sh`: pool manifest runs only on that pool's worker, invalid manifest is
    refused with a message, privileged pod refused, delete with and without objects.
 6. Docs and roadmap status.
 

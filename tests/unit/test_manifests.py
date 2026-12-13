@@ -128,15 +128,29 @@ def test_yaml_error_names_the_line():
         manifests.parse_documents("apiVersion: v1\nkind: [\n")
 
 
-def test_request_checks_name_pool_and_content():
-    assert manifests.parse_request("web-1", {"content": DEPLOY, "pool": "rack"}) == ("rack", DEPLOY)
-    assert manifests.parse_request("web", {"content": DEPLOY})[0] is None
+def test_content_check_needs_a_name_and_content():
+    assert manifests.parse_content("web-1", {"content": DEPLOY}, "rack") == DEPLOY
+    assert manifests.parse_content("web", {"content": DEPLOY}, None) == DEPLOY
     for name in ("Web", "-web", "web-", "", "a" * 51, "a_b"):
         with pytest.raises(Invalid, match="name"):
-            manifests.parse_request(name, {"content": DEPLOY})
-    for body in (None, {}, {"content": 5}, {"content": DEPLOY, "pool": ""}, {"content": DEPLOY, "pool": 3}):
+            manifests.parse_content(name, {"content": DEPLOY}, None)
+    for body in (None, {}, {"content": 5}):
         with pytest.raises(Invalid):
-            manifests.parse_request("web", body)
+            manifests.parse_content("web", body, None)
+
+
+def test_content_is_checked_against_the_pool_of_the_app():
+    other = DEPLOY.replace("spec:\n      containers",
+                           "spec:\n      nodeSelector: {appliance/pool: other}\n      containers")
+    manifests.parse_content("web", {"content": other}, None)
+    with pytest.raises(Invalid, match="another pool"):
+        manifests.parse_content("web", {"content": other}, "rack")
+
+
+def test_app_names_have_the_same_rule():
+    manifests.check_name("shop", "app")
+    with pytest.raises(Invalid, match="app name"):
+        manifests.check_name("Shop", "app")
 
 
 def test_the_input_is_not_changed_by_rendering():
