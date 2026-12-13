@@ -46,3 +46,38 @@ the text stays in the cluster, because `kubectl apply` without a prune selector 
 5. VM test `testenv/tests/manifeststest.sh`: pool manifest runs only on that pool's worker, invalid manifest is
    refused with a message, privileged pod refused, delete with and without objects.
 6. Docs and roadmap status.
+
+## Apps: several manifests, deployed in order (2026-12-13)
+
+An app groups manifests that belong together (namespace, PV, PVC, Deployment, Service). The app is deployed
+manifest by manifest in a set order. Decisions:
+
+- Saving one manifest applies only that manifest, as before. A change in the cluster by hand stays until the next
+  save or deploy (reapply only on save).
+- Deploy app applies every manifest of the app in order. Each manifest gets the dry run and `kubectl apply`, then
+  the join service waits at most 300 seconds for its Deployments, StatefulSets and DaemonSets to roll out and its
+  PVCs to bind. The first failure stops the run, marks that manifest `invalid` and names it in the app message.
+  The manifests after it keep their state.
+- The pool belongs to the app, so every pod template of the app gets one selector. A pool is set when the app is
+  created and cannot change afterwards, because a change would need every manifest applied again. A new app
+  with the other pool takes its place.
+- Deleting an app with its objects runs `kubectl delete` for its manifests in reverse order (Deployment before
+  PVC before namespace), then removes the rows. Without objects the rows go and the objects stay.
+- A single manifest is an app with one manifest. Migration 0017 turns each existing manifest into such an app.
+
+Data: table `apps` (`name`, `pool`, `state`, `message`, `created_by`, timestamps). Table `manifests` gets `app`
+(FK to `apps`) and `position`, and its key becomes `(app, name)`. Operations: `apply_manifest` (one manifest),
+`deploy_app`, `delete_app`, `delete_manifest`. Targets are `manifest:<app>/<name>` and `app:<name>`.
+
+API: `GET /api/apps`, `POST /api/apps`, `DELETE /api/apps/<app>?objects=true`, `POST /api/apps/<app>/deploy`,
+`POST /api/apps/<app>/order`, and under `/api/apps/<app>/manifests/<name>` the `GET`, `PUT` and
+`DELETE ?objects=true` of the old manifest routes. The old `/api/manifests` routes go.
+
+Steps:
+
+A1. Migration 0017, the backend routes for apps and their manifests, unit tests. Check: unit tests pass and the
+    API test on the VMs.
+A2. Handlers `deploy_app` and `delete_app` with the readiness wait, and `apply_manifest` for a manifest in an
+    app. Check: an app of namespace, PVC, Deployment and Service comes up in order on the VMs.
+A3. Admin page: apps with their manifests, order buttons, Deploy and Delete app. Dashboard: apps per pool.
+A4. VM test for ordering, a failing manifest in the middle, reverse delete. Docs and roadmap status.
