@@ -197,11 +197,74 @@ async function deletePool(p) {
   catch (e) { say(e.message, "err"); }
 }
 
+// ---- manifests
+const MANIFEST_STATE = { valid: "g", invalid: "r", checking: "a", deleting: "m" };
+let editingManifest = null, deletingManifest = null, manifestTimer = null;
+
+async function loadManifests() {
+  const { manifests } = await api("GET", "/api/manifests");
+  const body = $("manifests"); body.replaceChildren();
+  for (const m of manifests) {
+    const tr = document.createElement("tr"), state = tdNode(pill(m.state, MANIFEST_STATE[m.state] || "m"));
+    if (m.message) { const s = document.createElement("small"); s.className = "pre"; s.textContent = m.message; state.append(s); }
+    const act = td("", "acts");
+    act.append(btn("Edit", "", () => openManifest(m.name), m.state === "deleting"), btn("Delete", "danger", () => askDeleteManifest(m), m.state === "deleting"));
+    tr.append(td(m.name, "mono"), td(m.pool || "whole cluster"), state, when(m.updated_at), act); body.append(tr);
+  }
+  finish(body, "No manifest.");
+  // A check or a delete runs in the join service. Look again every 3 seconds until none is pending.
+  clearTimeout(manifestTimer);
+  if (manifests.some((m) => m.state === "checking" || m.state === "deleting")) manifestTimer = setTimeout(() => loadManifests().catch(() => {}), 3000);
+}
+
+async function openManifest(name) {
+  const f = $("manifest-form"); f.hidden = false; $("manifest-delete").hidden = true;
+  const sel = $("manifest-pool"); sel.replaceChildren();
+  for (const [value, text] of [["", "whole cluster"], ...poolList.map((p) => [p.name, p.name])]) { const o = document.createElement("option"); o.value = value; o.textContent = text; sel.append(o); }
+  editingManifest = name;
+  $("manifest-title").textContent = name ? "Manifest " + name : "New manifest";
+  f.name.value = name || ""; f.name.disabled = !!name; f.content.value = ""; sel.value = "";
+  if (name) {
+    try { const { manifest } = await api("GET", "/api/manifests/" + encodeURIComponent(name)); f.content.value = manifest.content; sel.value = manifest.pool || ""; }
+    catch (e) { say(e.message, "err"); }
+  }
+  f.scrollIntoView({ block: "nearest" });
+}
+$("add-manifest").onclick = () => openManifest(null);
+$("manifest-cancel").onclick = () => { $("manifest-form").hidden = true; };
+
+$("manifest-form").onsubmit = async (ev) => {
+  ev.preventDefault(); say("");
+  const f = ev.target, name = editingManifest || f.name.value.trim();
+  try {
+    await api("PUT", "/api/manifests/" + encodeURIComponent(name), { pool: f.pool.value || null, content: f.content.value });
+    f.hidden = true; say("Manifest " + name + " saved. The check runs now.", "ok"); await loadManifests();
+  } catch (e) { say(e.message, "err"); }
+};
+
+function askDeleteManifest(m) {
+  deletingManifest = m; $("manifest-form").hidden = true;
+  $("manifest-delete").hidden = false; $("manifest-objects").checked = false;
+  $("manifest-delete-title").textContent = "Delete manifest " + m.name;
+  $("manifest-delete").scrollIntoView({ block: "nearest" });
+}
+$("manifest-delete-cancel").onclick = () => { $("manifest-delete").hidden = true; };
+$("manifest-delete").onsubmit = async (ev) => {
+  ev.preventDefault(); say("");
+  const m = deletingManifest, objects = $("manifest-objects").checked;
+  try {
+    await api("DELETE", "/api/manifests/" + encodeURIComponent(m.name) + (objects ? "?objects=true" : ""));
+    $("manifest-delete").hidden = true;
+    say(objects ? "Manifest " + m.name + " is being deleted with its objects" : "Manifest " + m.name + " deleted", "ok"); await loadManifests();
+  } catch (e) { say(e.message, "err"); }
+};
+
 const waiting = (n) => n.status === "pre_config" && !n.pre_config;
 
 async function load() {
   await loadAdmins();
   await loadPools();
+  await loadManifests();
   const { nodes, ops } = await api("GET", "/api/nodes");
   const body = $("nodes"); body.replaceChildren();
   for (const n of nodes) {

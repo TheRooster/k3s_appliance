@@ -82,4 +82,5 @@ header nav a{color:#c9d1db;text-decoration:none}
 header nav a[aria-current]{color:#fff;text-decoration:underline;text-underline-offset:6px}
 .bulk{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:12px 0}
 .bulk label{margin:0}
+.note{margin:8px 0;color:var(--muted,#667)}
 textarea{width:100%;font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}

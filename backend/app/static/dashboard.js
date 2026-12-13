@@ -34,7 +34,8 @@ async function load() {
   finish(body, "No worker has been discovered yet. Power on a node set to boot from the network.");
 
   const pools = $("pools"); pools.replaceChildren();
-  for (const p of status.pools) { const tr = document.createElement("tr"); tr.append(td(p.name), td(p.nodes)); pools.append(tr); }
+  for (const p of status.pools) { const tr = document.createElement("tr"); tr.append(td(p.name), td(p.nodes), td(p.manifests)); pools.append(tr); }
+  if (status.cluster_manifests) { const tr = document.createElement("tr"); tr.append(td("whole cluster"), td(""), td(status.cluster_manifests)); pools.append(tr); }
   finish(pools, "No pool.");
 
   const rec = $("reconcilers"); rec.replaceChildren();

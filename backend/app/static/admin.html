@@ -79,6 +79,30 @@
   </section>
 
   <section class="panel">
+    <div class="head"><h2>Manifests</h2><button id="add-manifest" class="act primary">Add manifest</button></div>
+    <p class="note">A manifest is Kubernetes YAML that k3s applies. A pool manifest gets the pool label as a nodeSelector on every pod template.
+      The appliance checks it with a dry run first, and refuses privileged pods, host networking and hostPath volumes.</p>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Name</th><th>Pool</th><th>State</th><th>Updated</th><th></th></tr></thead>
+      <tbody id="manifests"></tbody>
+    </table></div>
+    <form id="manifest-form" class="card" hidden>
+      <h3 id="manifest-title"></h3>
+      <label>Name <input id="manifest-name" name="name" maxlength="50" pattern="[a-z0-9]([a-z0-9\-]{0,48}[a-z0-9])?" required></label>
+      <label>Pool <select id="manifest-pool" name="pool"></select></label>
+      <label>YAML, one or more objects separated by <code>---</code>
+        <textarea id="manifest-content" name="content" rows="16" spellcheck="false" required></textarea></label>
+      <button class="primary">Save and check</button> <button type="button" id="manifest-cancel">Cancel</button>
+    </form>
+    <form id="manifest-delete" class="card" hidden>
+      <h3 id="manifest-delete-title"></h3>
+      <p>The file leaves every admin node. Objects that k3s created from it stay in the cluster unless you tick the box.</p>
+      <label><input type="checkbox" id="manifest-objects"> Also delete its objects from the cluster</label>
+      <button class="danger">Delete manifest</button> <button type="button" id="manifest-delete-cancel">Cancel</button>
+    </form>
+  </section>
+
+  <section class="panel">
     <div class="head"><h2>Admin nodes</h2><button id="add-admin" class="act primary">Add admin node</button></div>
     <div class="cmd" id="join-cmd" hidden>
       Run this command as root on the new node, from the repository directory. It expires at <span id="join-exp" class="when"></span>.

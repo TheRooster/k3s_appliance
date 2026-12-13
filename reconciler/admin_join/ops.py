@@ -290,6 +290,9 @@ def delete_manifest(conn, me, op_id, target, force):
             with conn, conn.cursor() as cur:
                 cur.execute("UPDATE manifests SET message = %s WHERE name = %s", (output[-800:], name))
             raise OpFailed("kubectl delete failed: %s" % output[-800:])
+        # k3s keeps an Addon record with the checksum of the removed file. A manifest that is created again
+        # with the same name and text would find that checksum and skip the apply.
+        kubectl("-n", "kube-system", "delete", "addon", "appliance-manifest-" + name, "--ignore-not-found")
     with conn, conn.cursor() as cur:
         cur.execute("DELETE FROM manifests WHERE name = %s AND state = 'deleting'", (name,))
     return "manifest %s deleted with its objects" % name

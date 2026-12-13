@@ -21,8 +21,16 @@ spec:
       containers:
         - {name: web, image: nginx}
 '
-cleanup() { sql "delete from manifests; delete from node_ops where kind in ('check_manifest', 'delete_manifest');
-                 delete from node_pools where name = 'mtest'" >/dev/null; }
+DIR=/var/lib/rancher/k3s/server/manifests
+# k3s keeps an Addon record for each file it saw. It looks at a file again only when the file changes, so the
+# record goes after the file does. One that is left over makes k3s skip the same text later.
+cleanup() {
+  sql "delete from manifests; delete from node_ops where kind in ('check_manifest', 'delete_manifest');
+       delete from node_pools where name = 'mtest'" >/dev/null
+  wait_until 60 "manifest files removed on admin1" "[ -z \"\$(vm 1 'sudo ls $DIR | grep appliance-manifest-')\" ]" >/dev/null
+  wait_until 60 "manifest files removed on admin2" "[ -z \"\$(vm 2 'sudo ls $DIR | grep appliance-manifest-')\" ]" >/dev/null
+  vm 1 "sudo k3s kubectl -n kube-system get addons -o name | grep appliance-manifest- | xargs -r sudo k3s kubectl -n kube-system delete" >/dev/null
+}
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
@@ -61,7 +69,6 @@ check "applied text has the pool selector" "$(sql "select applied like '%applian
 check "cluster manifest has none" "$(sql "select applied like '%appliance/pool%' from manifests where name = 'ns'")" f
 check "check operations are done" "$(sql "select count(*) from node_ops where kind = 'check_manifest' and state <> 'done'")" 0
 GOOD=$(sql "select md5(applied) from manifests where name = 'web'")
-DIR=/var/lib/rancher/k3s/server/manifests
 file_md5() { vm "$1" "sudo md5sum $DIR/appliance-manifest-$2.yaml 2>/dev/null" | cut -d' ' -f1; }
 wait_until 60 "web file on admin1" "[ \"\$(file_md5 1 web)\" = $GOOD ]"
 wait_until 60 "web file on admin2" "[ \"\$(file_md5 2 web)\" = $GOOD ]"
@@ -88,6 +95,11 @@ wait_state web valid
 
 echo "=== a pool with manifests stays"
 check "pool delete refused" "$(call DELETE /api/pools/mtest)" 409
+check "status counts the pool manifests" "$(get GET /api/status | field "[p['manifests'] for p in d['pools'] if p['name'] == 'mtest'][0]")" 1
+check "status counts the cluster manifests" "$(get GET /api/status | field "d['cluster_manifests']")" 3
+check "admin page has the manifests form" "$(api $U/ui/admin/ | grep -c 'id="manifest-form"')" 1
+check "admin script loads manifests" "$(api $U/ui/admin.js | grep -c 'loadManifests' | awk '{ print ($1 >= 1) }')" 1
+check "dashboard shows manifest counts" "$(api $U/ui/dashboard.js | grep -c 'cluster_manifests')" 1
 sql "insert into node_ops (kind, target, controller, state, created_by) values ('check_manifest', 'manifest:web', 'x', 'running', 'test')" >/dev/null
 check "save while an operation is open" "$(call PUT /api/manifests/web "$(body mtest "$DEPLOY")")" 409
 check "delete with objects while an operation is open" "$(call DELETE "/api/manifests/web?objects=true")" 409
@@ -105,6 +117,12 @@ check "the delete operation is done" "$(sql "select state from node_ops where ki
 check "delete the namespace manifest with objects" "$(call DELETE "/api/manifests/nscm?objects=true")" 202
 wait_until 180 "nscm row removed" "[ \"\$(sql \"select count(*) from manifests where name = 'nscm'\")\" = 0 ]"
 wait_until 180 "namespace mtest-ns and its config map are gone" "! vm 1 'sudo k3s kubectl get ns mtest-ns -o name'"
+check "the same manifest again" "$(call PUT /api/manifests/nscm "$(body '' "$NSCM")")" 200
+wait_state nscm valid
+wait_until 120 "k3s created the config map again" "[ \"\$(vm 1 'sudo k3s kubectl -n mtest-ns get cm cm -o name')\" = configmap/cm ]"
+check "delete it with objects again" "$(call DELETE "/api/manifests/nscm?objects=true")" 202
+wait_until 180 "second nscm row removed" "[ \"\$(sql \"select count(*) from manifests where name = 'nscm'\")\" = 0 ]"
+wait_until 180 "namespace mtest-ns gone again" "! vm 1 'sudo k3s kubectl get ns mtest-ns -o name'"
 check "delete the cluster manifest without objects" "$(call DELETE /api/manifests/ns)" 204
 wait_until 60 "ns file removed on admin1" "[ -z \"\$(file_md5 1 ns)\" ]"
 wait_until 60 "ns file removed on admin2" "[ -z \"\$(file_md5 2 ns)\" ]"
