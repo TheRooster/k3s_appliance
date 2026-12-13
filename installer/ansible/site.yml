@@ -27,5 +27,4 @@
     - bootstrap_scripts
     - worker_boot
     - node_sync
-    - manifest_sync
     - admin_join

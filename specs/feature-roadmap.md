@@ -78,10 +78,11 @@ k3s applies the files in `/var/lib/rancher/k3s/server/manifests` on admin nodes 
 no per-pool directory. The appliance therefore adds a `nodeSelector` for the pool label to each pod template.
 Objects without pods (Namespace, ConfigMap, RBAC) apply to the cluster.
 
-- Manifests are stored in Postgres. A new reconciler writes them to every admin node.
-- k3s keeps objects when their file is removed, so removal needs an explicit delete operation.
-- The UI validates a manifest with a server-side dry run. The join service runs it, and the manifest reaches
-  the admin nodes only after it passes.
+- Manifests are stored in Postgres. The join service applies them with `kubectl apply`. The k3s manifest
+  directory is not used, because k3s keeps an Addon record for each file.
+- Removal of the objects needs an explicit delete operation.
+- The UI validates a manifest with a server-side dry run. The join service runs it, and the manifest is applied
+  only after it passes.
 
 Decided: the appliance injects the pool `nodeSelector`. The delete dialog has a checkbox to also delete the
 objects, off by default. A manifest has one pool or none. Details are in `specs/manifests-plan.md`.

@@ -1,7 +1,7 @@
 """Manifests per node pool (feature roadmap 4, specs/manifests-plan.md). An operator stores Kubernetes YAML.
 The appliance refuses unsafe pods, adds the pool nodeSelector to every pod template of a pool manifest, and
-queues a server side dry run. The admin nodes write only text that passed the dry run to the k3s manifest
-directory. Every route needs a session.
+queues an operation of the join service, which runs a server side dry run and then kubectl apply. Every route
+needs a session.
 
 The functions above the routes hold the rules and touch no database."""
 import re
@@ -88,8 +88,8 @@ def put_manifest(name):
     db = get_db()
     try:
         with db, db.cursor() as cur:
-            # The check reads the row when it runs, so only one may be open per manifest.
-            if queue.insert_op_once(cur, "check_manifest", "manifest:" + name, session["user"],
+            # The operation reads the row when it runs, so only one may be open per manifest.
+            if queue.insert_op_once(cur, "apply_manifest", "manifest:" + name, session["user"],
                                     target_name=name) is None:
                 return jsonify(error="an operation on this manifest is still running. Save again in a moment."), 409
             cur.execute(
@@ -108,7 +108,7 @@ def put_manifest(name):
 
 @bp.delete("/<name>")
 def delete_manifest(name):
-    """Without objects the row goes now and the admin nodes remove the file. With ?objects=true the cluster
+    """Without objects the row goes now and the objects stay in the cluster. With ?objects=true the cluster
     objects go first, through an operation of the join service, which holds the kubectl rights."""
     objects = request.args.get("objects") == "true"
     db = get_db()

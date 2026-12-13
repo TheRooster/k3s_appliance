@@ -198,7 +198,7 @@ async function deletePool(p) {
 }
 
 // ---- manifests
-const MANIFEST_STATE = { valid: "g", invalid: "r", checking: "a", deleting: "m" };
+const MANIFEST_STATE = { applied: "g", invalid: "r", checking: "a", deleting: "m" };
 let editingManifest = null, deletingManifest = null, manifestTimer = null;
 
 async function loadManifests() {
@@ -238,7 +238,7 @@ $("manifest-form").onsubmit = async (ev) => {
   const f = ev.target, name = editingManifest || f.name.value.trim();
   try {
     await api("PUT", "/api/manifests/" + encodeURIComponent(name), { pool: f.pool.value || null, content: f.content.value });
-    f.hidden = true; say("Manifest " + name + " saved. The check runs now.", "ok"); await loadManifests();
+    f.hidden = true; say("Manifest " + name + " saved. The dry run and the apply run now.", "ok"); await loadManifests();
   } catch (e) { say(e.message, "err"); }
 };
 

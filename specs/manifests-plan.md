@@ -18,25 +18,30 @@ touches files it did not write.
 ## Data and flow
 
 Table `manifests`: `name` (DNS label, primary key), `pool` (null or FK to `node_pools`, restrict), `content`
-(as typed), `applied` (rendered text that passed validation, null before the first pass), `state`
-(`checking`, `valid`, `invalid`), `message`, `created_at`, `updated_at`, `created_by`.
+(as typed), `applied` (rendered text that was applied last, null before the first apply), `state`
+(`checking`, `applied`, `invalid`, `deleting`), `message`, `created_at`, `updated_at`, `created_by`.
 
 1. `PUT /api/manifests/<name>` runs the local checks (size, YAML, kinds, placement, privileged settings),
-   stores `content`, sets `state = checking` and queues a `check_manifest` operation.
-2. The join service runs `kubectl apply --dry-run=server -f -` on the rendered text. On success it writes
-   `applied` and `state = valid`. On failure it writes `state = invalid` and the kubectl message.
-3. A new reconciler `manifest_sync` on every admin node writes `applied` to
-   `/var/lib/rancher/k3s/server/manifests/appliance-manifest-<name>.yaml` and removes `appliance-*.yaml` files that have
-   no row. k3s applies the files. It needs no kubectl rights.
-4. `DELETE /api/manifests/<name>?objects=true` queues `delete_manifest`. With objects, the join service runs
+   stores `content`, sets `state = checking` and queues an `apply_manifest` operation.
+2. The join service runs `kubectl apply --dry-run=server -f -` on the rendered text, then `kubectl apply -f -`.
+   On success it writes `applied` and `state = applied`. On failure it writes `state = invalid` and the kubectl
+   message, and the last applied text stays.
+3. `DELETE /api/manifests/<name>?objects=true` queues `delete_manifest`. With objects, the join service runs
    `kubectl delete --ignore-not-found -f -` on `applied`, then deletes the row. Without, it only deletes the row.
-5. A pool with manifests cannot be deleted (409).
+4. A pool with manifests cannot be deleted (409).
+
+Refactor of 2026-12-13: the first version wrote the text to the k3s manifest directory (step 3 of the first
+plan, a `manifest_sync` daemon on every admin node). k3s keeps an Addon record in `kube-system` for each file, and
+it skips a file with a known checksum, so a manifest created again after its objects were deleted was not
+applied. The appliance now applies with kubectl and keeps no file. Assumptions: the apply runs when a manifest is
+saved, so a change made in the cluster by hand stays until the next save. An object that an edit removes from
+the text stays in the cluster, because `kubectl apply` without a prune selector does not delete it.
 
 ## Steps
 
 1. Migration 0015, `backend/app/manifests.py` (checks, rendering, API), unit tests. Check: unit tests pass.
-2. `check_manifest` and `delete_manifest` operations, the `node_ops` kind check, grants. Check: ops run on the VMs.
-3. `manifest_sync` reconciler and installer role. Check: file appears on both admin nodes, removed with the row.
+2. `apply_manifest` and `delete_manifest` operations, the `node_ops` kind check, grants. Check: ops run on the VMs.
+3. Done in the refactor: migration 0016 and kubectl apply replace the file writer.
 4. Admin page: manifests panel with pool select, editor, state pill, delete dialog. Dashboard: count per pool.
 5. VM test `testenv/tests/manifeststest.sh`: pool manifest runs only on that pool's worker, invalid manifest is
    refused with a message, privileged pod refused, delete with and without objects.

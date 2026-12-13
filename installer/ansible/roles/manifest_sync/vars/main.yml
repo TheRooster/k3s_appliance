@@ -1,3 +1,0 @@
----
-manifest_sync_db: kea
-k3s_manifest_dir: /var/lib/rancher/k3s/server/manifests

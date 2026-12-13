@@ -81,7 +81,8 @@
   <section class="panel">
     <div class="head"><h2>Manifests</h2><button id="add-manifest" class="act primary">Add manifest</button></div>
     <p class="note">A manifest is Kubernetes YAML that k3s applies. A pool manifest gets the pool label as a nodeSelector on every pod template.
-      The appliance checks it with a dry run first, and refuses privileged pods, host networking and hostPath volumes.</p>
+      The appliance runs a dry run, then <code>kubectl apply</code>, and refuses privileged pods, host networking and hostPath volumes.
+      Objects that an edit removes from the YAML stay in the cluster.</p>
     <div class="scroll"><table class="stack">
       <thead><tr><th>Name</th><th>Pool</th><th>State</th><th>Updated</th><th></th></tr></thead>
       <tbody id="manifests"></tbody>
@@ -92,11 +93,11 @@
       <label>Pool <select id="manifest-pool" name="pool"></select></label>
       <label>YAML, one or more objects separated by <code>---</code>
         <textarea id="manifest-content" name="content" rows="16" spellcheck="false" required></textarea></label>
-      <button class="primary">Save and check</button> <button type="button" id="manifest-cancel">Cancel</button>
+      <button class="primary">Save and apply</button> <button type="button" id="manifest-cancel">Cancel</button>
     </form>
     <form id="manifest-delete" class="card" hidden>
       <h3 id="manifest-delete-title"></h3>
-      <p>The file leaves every admin node. Objects that k3s created from it stay in the cluster unless you tick the box.</p>
+      <p>The manifest leaves the appliance. The objects it applied stay in the cluster unless you tick the box.</p>
       <label><input type="checkbox" id="manifest-objects"> Also delete its objects from the cluster</label>
       <button class="danger">Delete manifest</button> <button type="button" id="manifest-delete-cancel">Cancel</button>
     </form>

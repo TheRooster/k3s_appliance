@@ -2,7 +2,6 @@
 import ipaddress
 import json
 import logging
-import os
 import re
 import shutil
 import socket
@@ -226,8 +225,6 @@ def cleanup_join(conn, me, op_id, target, force):
 
 
 MANIFEST_TARGET = re.compile(r"^manifest:([a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?)$")
-# The admin nodes remove the file of a deleted manifest within one pass of manifest_sync.
-MANIFEST_FILE_WAIT = int(os.environ.get("MANIFEST_FILE_WAIT", "25"))
 
 
 def _manifest_name(target):
@@ -237,9 +234,10 @@ def _manifest_name(target):
     return found.group(1)
 
 
-def check_manifest(conn, me, op_id, target, force):
-    """Render the manifest and run a server side dry run. A text that passes becomes the text the admin nodes
-    write to the k3s manifest directory. A text that fails leaves the last good one in place."""
+def apply_manifest(conn, me, op_id, target, force):
+    """Render the manifest, run a server side dry run, then kubectl apply. The text that was applied is kept in
+    the column applied, so a delete knows the objects. A text that fails leaves the last applied one in place.
+    Objects that an edit removed from the text stay in the cluster."""
     name = _manifest_name(target)
     with conn, conn.cursor() as cur:
         cur.execute("SELECT content, pool FROM manifests WHERE name = %s AND state = 'checking'", (name,))
@@ -267,13 +265,16 @@ def check_manifest(conn, me, op_id, target, force):
         code, output = kubectl_result("apply", "--dry-run=" + mode, "-f", "-", stdin=text)
         if code != 0:
             return finish("invalid", "the %s side dry run failed: %s" % (mode, output[-800:]))
-    return finish("valid", None, rendered)
+    set_op(conn, op_id, progress="applying %s" % name)
+    code, output = kubectl_result("apply", "-f", "-", stdin=rendered)
+    if code != 0:
+        return finish("invalid", "kubectl apply failed, some objects may be applied: %s" % output[-800:])
+    return finish("applied", None, rendered)
 
 
 def delete_manifest(conn, me, op_id, target, force):
-    """Delete the cluster objects of a manifest, then its row. The state 'deleting' makes the admin nodes
-    remove the file first, so k3s does not apply the objects again. A failure keeps the row, and the
-    operator can try again."""
+    """Delete the cluster objects of a manifest, then its row. A failure keeps the row, and the operator can
+    try again."""
     name = _manifest_name(target)
     with conn, conn.cursor() as cur:
         cur.execute("SELECT applied FROM manifests WHERE name = %s AND state = 'deleting'", (name,))
@@ -281,8 +282,6 @@ def delete_manifest(conn, me, op_id, target, force):
     if row is None:
         return "manifest %s is gone" % name
     if row[0]:
-        set_op(conn, op_id, progress="waiting for the admin nodes to remove the file")
-        time.sleep(MANIFEST_FILE_WAIT)
         set_op(conn, op_id, progress="deleting the objects of %s" % name)
         # The objects of a namespace go with the namespace, so a delete may report them as gone.
         code, output = kubectl_result("delete", "--ignore-not-found", "--wait=false", "-f", "-", stdin=row[0])
@@ -290,9 +289,6 @@ def delete_manifest(conn, me, op_id, target, force):
             with conn, conn.cursor() as cur:
                 cur.execute("UPDATE manifests SET message = %s WHERE name = %s", (output[-800:], name))
             raise OpFailed("kubectl delete failed: %s" % output[-800:])
-        # k3s keeps an Addon record with the checksum of the removed file. A manifest that is created again
-        # with the same name and text would find that checksum and skip the apply.
-        kubectl("-n", "kube-system", "delete", "addon", "appliance-manifest-" + name, "--ignore-not-found")
     with conn, conn.cursor() as cur:
         cur.execute("DELETE FROM manifests WHERE name = %s AND state = 'deleting'", (name,))
     return "manifest %s deleted with its objects" % name
@@ -300,7 +296,7 @@ def delete_manifest(conn, me, op_id, target, force):
 
 # kind -> function(conn, me, op_id, target, force) that returns the done message or raises OpFailed.
 OP_HANDLERS = {"remove_worker": remove_worker, "remove_admin": remove_admin, "cleanup_join": cleanup_join,
-               "relabel_worker": relabel_worker, "check_manifest": check_manifest,
+               "relabel_worker": relabel_worker, "apply_manifest": apply_manifest,
                "delete_manifest": delete_manifest}
 
 
