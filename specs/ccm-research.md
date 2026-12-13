@@ -502,6 +502,24 @@ L7. Apps page: load balancers per app with state and message, certificate upload
 L8. Steps 10 and 11, the full `lbtest.sh`, `docs/architecture.md` (service table, ports table) and roadmap status.
     Check: `lbtest.sh` passes from a fresh cluster.
 
+## Address pool (decided 2026-12-13)
+
+This replaces the single VIP in sections 3 and 5. The operator reserves a CIDR for the load balancers at install
+time. Its addresses are held by keepalived on the active admin node, like the external VIP, and the operator keeps
+other hosts out of the range.
+
+1. A port is unique per address. A Service takes the address of the annotation `appliance.io/address` or of
+   `spec.loadBalancerIP`, which must be in the pool. Without one it takes the first address where all its ports are
+   free and keeps it. When no address fits, the Service is refused with `PortInUse`.
+2. Host routes share ports 80 and 443 of the address of their Service. A host name is unique across all addresses,
+   because DNS maps it to one address.
+3. Data: each listener and host route carries `address`. `lb_tcp_ports` is a list of `{address, port}`. The table
+   `lb_listeners` has the key (`address`, `port`). The `bind` line of haproxy uses the address of the listener.
+4. The reserved ports apply to every address, because sshd and the k3s ports bind on all addresses.
+5. Without `LB_POOL` the pool is the external VIP alone.
+6. `appliance_common/lb.py` holds `pool_addresses()` (at most 256 addresses) and the allocation. The installer
+   and keepalived steps are L2b in `specs/workloads-lb-plan.md`.
+
 ## L0 results (2026-12-13, Debian 12 test cluster)
 
 1. NodePorts were open on the external address and on the VIP. A Service of type NodePort answered a TCP connect

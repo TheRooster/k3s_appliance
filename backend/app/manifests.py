@@ -17,10 +17,10 @@ def parse_documents(text):
         raise Invalid(str(exc)) from None
 
 
-def render(text, pool):
+def render(text, pool, app=None):
     """Check text and return the YAML the cluster receives. Raises Invalid."""
     try:
-        return rules.render(text, pool)
+        return rules.render(text, pool, app)
     except rules.ManifestError as exc:
         raise Invalid(str(exc)) from None
 
@@ -30,10 +30,10 @@ def check_name(name, what="manifest"):
         raise Invalid("a %s name is 1 to 50 characters: lowercase letters, digits and dashes" % what)
 
 
-def parse_content(name, body, pool):
+def parse_content(name, body, pool, app=None):
     """The YAML text of a PUT body for the manifest name of an app in pool, or raise Invalid."""
     check_name(name)
     if not isinstance(body, dict) or not isinstance(body.get("content"), str):
         raise Invalid("content is required")
-    render(body["content"], pool)
+    render(body["content"], pool, app)
     return body["content"]

@@ -240,11 +240,11 @@ def _manifest_target(target):
 READY_TIMEOUT = int(os.environ.get("MANIFEST_READY_TIMEOUT", "300"))
 
 
-def _dry_run_and_apply(conn, op_id, label, content, pool):
+def _dry_run_and_apply(conn, op_id, label, content, pool, app):
     """(rendered, error). error is None when the manifest was applied. The text is rendered again here, because
     the rules of the join service are the ones that count."""
     try:
-        rendered = manifest_rules.render(content, pool)
+        rendered = manifest_rules.render(content, pool, app)
     except manifest_rules.ManifestError as exc:
         return None, str(exc)
     server, client = manifest_rules.dry_run_groups(rendered)
@@ -312,7 +312,7 @@ def apply_manifest(conn, me, op_id, target, force):
     if row is None:
         return "manifest %s/%s is gone or was not waiting for a check" % (app, name)
     content, pool = row
-    rendered, error = _dry_run_and_apply(conn, op_id, "%s/%s" % (app, name), content, pool)
+    rendered, error = _dry_run_and_apply(conn, op_id, "%s/%s" % (app, name), content, pool, app)
     with conn, conn.cursor() as cur:
         cur.execute("UPDATE manifests SET state = %s, message = %s, applied = COALESCE(%s, applied), "
                     "updated_at = now() WHERE app = %s AND name = %s AND content = %s",
@@ -350,7 +350,7 @@ def deploy_app(conn, me, op_id, target, force):
         with conn, conn.cursor() as cur:
             cur.execute("UPDATE manifests SET state = 'checking', message = NULL, updated_at = now() "
                         "WHERE app = %s AND name = %s", (app, name))
-        rendered, error = _dry_run_and_apply(conn, op_id, label, content, pool)
+        rendered, error = _dry_run_and_apply(conn, op_id, label, content, pool, app)
         if error is None:
             error = _wait_ready(conn, op_id, label, rendered)
         with conn, conn.cursor() as cur:

@@ -22,6 +22,14 @@ These come from the research. Nothing is built before the user confirms them.
 6. The apps panel moves to its own page, `/ui/apps/`, behind the login. A form that builds a Deployment from an
    image is not in the first version.
 
+7. Added 2026-12-13: the load balancers share a pool of external addresses. The operator reserves a CIDR at install
+   time (`LB_POOL`, at most 256 addresses) and keeps non-appliance addresses out of it. A port is unique per
+   address, so 2 Services can use port 5432 on 2 addresses. A Service names its address with the annotation
+   `appliance.io/address` (or `spec.loadBalancerIP`). Without one it gets the first address of the pool where all
+   its ports are free, and it keeps that address. Host routes share ports 80 and 443 of the address of their
+   Service, and a host name is unique across all addresses. Without `LB_POOL` the pool is the external VIP alone,
+   so the code has one path.
+
 ## Part A: apps page
 
 P1. Move the apps panel from `/ui/admin/` to `/ui/apps/`: a new `apps.html` and `apps.js`, the same style files,
@@ -36,14 +44,22 @@ L0 (done 2026-12-13, answers are in `specs/ccm-research.md`). Check the open ite
     reload on a bind conflict, and a pod on a worker reaching the VIP. If NodePorts are open on the VIP, add
     `kube-proxy-arg: [nodeport-addresses=<internal_cidr>]` to the k3s server config.
     Check: 3 written answers, and the config change tested if needed.
-L1. `appliance_common/lb.py`: Service and Node objects to listeners, host routes, refusals and the `lb` data.
+L1 (done 2026-12-13, with the address pool). `appliance_common/lb.py`: Service and Node objects to listeners, host routes, refusals and the `lb` data.
     The `appliance/app` label in `manifest_rules.render()`, so a Service maps to its app and pool. Check: unit
     tests for the one port and two port examples of the research, every refusal, and the rendered text passes
     `haproxy -c` where haproxy is installed.
-L2. Migration 0018 (tables `lb_services`, `lb_listeners`, `lb_hosts`, trigger), role `lb_ctl` and grants. The seed
+L2. Migration 0018 (tables `lb_services`, `lb_listeners` with the key (`address`, `port`), `lb_hosts` with an
+    `address` column, trigger), role `lb_ctl` and grants. The trigger checks each `lb_tcp_ports` entry against
+    `external_tcp_ports` and `external_vip_tcp_ports`. The seed
     keeps the `lb` keys, because it replaces the whole data row today. Check: unit tests for the trigger, and a
     reinstall on the VMs keeps a hand written `lb` key.
-L3. `haproxy.j2` and `iptables.j2` gain `lb is defined` sections. Check: with no `lb` key the rendered files are
+L2b. Installer: `LB_POOL` in `install.sh`, `join.sh` and the config file (a CIDR, optional, validated with
+    `pool_addresses()` logic, not overlapping the internal network, the external VIP or the gateway). The
+    keepalived reconciler gets a second external instance that holds the pool addresses (the range form of
+    `virtual_ipaddress`), and `lb_pool` goes into the haproxy and iptables data. Check: on the VMs the master holds
+    every pool address on the external interface, the backup holds none, and a failover moves all of them.
+L3. `haproxy.j2` (`bind {{ l.address }}:{{ l.port }}`) and `iptables.j2` (`lb_tcp_ports` entries are
+    `{address, port}`, with `-d <address>`) gain `lb is defined` sections. Check: with no `lb` key the rendered files are
     byte for byte the old ones on the VMs.
 L4. `reconciler/lb_controller.py`: list, watch, relist on HTTP 410, advisory lock, data writes, status patch,
     events. Installer role `lb_controller` (user, service account, RBAC, token, unit). Port mode only. Check:

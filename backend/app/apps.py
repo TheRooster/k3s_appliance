@@ -169,7 +169,7 @@ def put_manifest(app, name):
         if row[2] == "deleting":
             return jsonify(error="the app is being deleted"), 409
         try:
-            content = manifests.parse_content(name, body, row[1])
+            content = manifests.parse_content(name, body, row[1], app)
         except Invalid as exc:
             return jsonify(error=str(exc)), 400
         if busy(cur, app):

@@ -13,6 +13,8 @@ class ManifestError(ValueError):
 MAX_BYTES = 256 * 1024
 MAX_DOCS = 50
 POOL_KEY = "appliance/pool"
+# The label that ties a Service to its app, so the load balancer controller knows who owns a port.
+APP_KEY = "appliance/app"
 # Capabilities a container may add. Anything else gives it power over the node.
 ALLOWED_CAPS = {"NET_BIND_SERVICE"}
 # Pod spec of each workload kind, as a path from the object.
@@ -88,12 +90,19 @@ def check_pod_spec(spec, where):
                     raise ManifestError("%s uses hostPort %s" % (where, port["hostPort"]))
 
 
-def render(text, pool):
+def render(text, pool, app=None):
     """Check text and return the YAML the cluster receives. A pool manifest gets the nodeSelector
-    appliance/pool=<pool> in each pod template. Raises ManifestError."""
+    appliance/pool=<pool> in each pod template. With an app, each Service gets the label appliance/app=<app>.
+    Raises ManifestError."""
     docs = copy.deepcopy(parse_documents(text))
     for doc in docs:
         where = "%s %s" % (doc["kind"], doc["metadata"]["name"])
+        if app is not None and doc["kind"] == "Service":
+            labels = doc["metadata"].setdefault("labels", {})
+            if not isinstance(labels, dict) or labels.get(APP_KEY, app) != app:
+                raise ManifestError("%s sets the label %s to another app. The appliance sets that label."
+                                    % (where, APP_KEY))
+            labels[APP_KEY] = app
         for spec in pod_specs(doc):
             check_pod_spec(spec, where)
             if pool is None:
