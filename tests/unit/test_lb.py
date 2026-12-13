@@ -11,7 +11,15 @@ from appliance_common import lb, manifest_rules
 POOL = lb.pool_addresses("192.168.105.240/29", exclude=["192.168.105.241"])
 A1, A2, A3 = POOL[:3]
 VIP = A1
-RESERVED = lb.reserved_ports([{"external_tcp_ports": [22], "external_vip_tcp_ports": [8080, 8443]}])
+ADMIN_VIP = "192.168.105.250"
+IPTABLES = {
+    "external_vip": ADMIN_VIP,
+    "external_tcp_ports": [22],
+    "external_vip_tcp_ports": [8080, 8443],
+    "internal_admin_tcp_ports": [2379, 2380, 5432, 8008, 10250, 22],
+    "internal_client_tcp_ports": [80, 6443],
+}
+RESERVED = lb.reserved_ports([IPTABLES])
 APPS = {"shop": "kube", "db": "kube", "free": None, "other": "gpu"}
 
 
@@ -177,8 +185,6 @@ def test_a_service_of_an_unknown_app_is_ignored():
         (443, "PortReserved"),
         (6443, "PortReserved"),
         (6444, "PortReserved"),
-        (8080, "PortReserved"),
-        (8443, "PortReserved"),
         (10250, "PortReserved"),
         (1023, "PortReserved"),
         (30000, "PortReserved"),
@@ -199,11 +205,52 @@ def test_ports_of_the_edges_are_accepted():
     ]
 
 
-def test_reserved_ports_follow_the_iptables_data():
-    ports = lb.reserved_ports([{"external_vip_tcp_ports": [9000]}, {"external_tcp_ports": [2222]}])
-    assert {9000, 2222, 80, 6443} <= ports
-    assert run([WEB], apps=APPS)["tcp_ports"] == [{"address": A1, "port": 9000}]
-    assert lb.plan([WEB], NODES, APPS, POOL, ports)["services"]["shop/web"]["reason"] == "PortReserved"
+def test_ports_are_reserved_where_the_appliance_binds_them():
+    assert RESERVED["everywhere"] == {22, 80, 443, 6443, 6444, 10250}
+    assert RESERVED["on"] == {ADMIN_VIP: {8080, 8443}}
+    other = lb.reserved_ports(
+        [{"external_vip": "10.1.1.1", "external_vip_tcp_ports": [9000], "external_tcp_ports": [2222]}]
+    )
+    assert 2222 in other["everywhere"] and other["on"] == {"10.1.1.1": {9000}}
+    assert lb.reserved_ports([]) == {"everywhere": {80, 443, 6443, 6444, 10250}, "on": {}}
+
+
+def test_the_ports_of_the_admin_ui_and_haproxy_are_free_on_a_pool_address():
+    out = run([svc("shop", "ui", [tcp(8443, 31000)]), svc("shop", "ha", [tcp(8080, 31001)])])
+    assert [s["state"] for s in out["services"].values()] == ["active", "active"]
+
+
+def test_the_ports_of_internal_services_are_free_on_a_pool_address():
+    ports = [tcp(5432, 31000), tcp(2379, 31001), tcp(8008, 31002)]
+    assert run([svc("shop", "internal", ports)])["services"]["shop/internal"]["state"] == "active"
+
+
+@pytest.mark.parametrize("port", [8080, 8443])
+def test_the_ports_of_the_admin_ui_and_haproxy_are_reserved_on_the_admin_vip(port):
+    state = run([svc("shop", "web", [tcp(port, 31000)])], addresses=[ADMIN_VIP])["services"]["shop/web"]
+    assert (state["state"], state["reason"]) == ("refused", "PortReserved")
+    assert ADMIN_VIP in state["message"] and "belongs to the appliance" in state["message"]
+
+
+def test_a_service_goes_to_another_address_when_the_vip_holds_its_port():
+    out = run([svc("shop", "web", [tcp(8443, 31000)])], addresses=[ADMIN_VIP, A1])
+    assert out["services"]["shop/web"]["address"] == A1
+    named = svc("shop", "web", [tcp(8443, 31000)], notes={"appliance.io/address": ADMIN_VIP})
+    assert run([named], addresses=[ADMIN_VIP, A1])["services"]["shop/web"]["reason"] == "PortReserved"
+
+
+def test_the_pool_may_not_hold_the_admin_vip_or_overlap_the_internal_network():
+    protected = {"the external VIP": ADMIN_VIP, "the first admin node": "192.168.105.11"}
+    assert lb.validate_pool("192.168.105.240/29", protected) == lb.pool_addresses("192.168.105.240/29")
+    for cidr in ("192.168.105.248/29", "192.168.105.250/32", "192.168.105.0/24", "192.168.105.8/29"):
+        with pytest.raises(ValueError, match="holds"):
+            lb.validate_pool(cidr, protected)
+    networks = {"the internal network": "10.10.0.0/24"}
+    with pytest.raises(ValueError, match="overlaps the internal network 10.10.0.0/24"):
+        lb.validate_pool("10.10.0.64/28", networks=networks)
+    assert lb.validate_pool("192.168.105.240/29", networks=networks)
+    with pytest.raises(ValueError):
+        lb.validate_pool("192.168.105.241/29", protected)
 
 
 @pytest.mark.parametrize(
@@ -478,7 +525,10 @@ def test_limits_per_app_and_in_total(monkeypatch):
 
 # --- the label that ties a Service to its app
 
-SERVICE_YAML = "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {type: LoadBalancer, ports: [{port: 9000}]}\n"
+SERVICE_YAML = (
+    "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\n"
+    "spec: {type: LoadBalancer, ports: [{port: 9000}]}\n"
+)
 
 
 def test_render_labels_services_with_the_app():

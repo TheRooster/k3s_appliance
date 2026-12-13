@@ -9,6 +9,16 @@ from appliance_common.db import connect
 from appliance_common.pipeline import set_template, set_template_and_data
 from reconciler.apps import APPS
 
+# Keys of the data that the load balancer controller writes. A reseed of the installer keeps them,
+# or a reinstall would drop every listener until the next pass of the controller.
+KEPT_KEYS = {"haproxy": ("lb",), "iptables": ("lb_tcp_ports",)}
+
+
+def keep_controller_keys(app, old, new):
+    """new with the keys of the controller copied from old, the data of the row that is replaced."""
+    kept = {k: old[k] for k in KEPT_KEYS.get(app, ()) if k in (old or {}) and k not in new}
+    return dict(new, **kept)
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -34,7 +44,8 @@ def main():
             set_template(conn, args.app, version, template)
         else:
             with open(args.data) as f:
-                set_template_and_data(conn, args.app, version, template, args.scope, json.load(f))
+                data = keep_controller_keys(args.app, row[0] if row else None, json.load(f))
+            set_template_and_data(conn, args.app, version, template, args.scope, data)
     print("%s %s seeded" % (args.app, version))
 
 

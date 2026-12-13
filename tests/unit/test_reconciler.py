@@ -41,3 +41,15 @@ def test_repository_templates_render_in_the_sandbox():
                            "prefix": 24, "track_url": "http://127.0.0.1/"}]}
     with open("templates/config/keepalived.j2") as f:
         assert "10.0.0.1/24 dev e0" in pipeline.render(f.read(), data)
+
+
+def test_a_reseed_keeps_the_keys_of_the_load_balancer_controller():
+    from reconciler.seed import keep_controller_keys
+    old = {"bind_port": 8080, "lb": {"listeners": [], "hosts": []}, "extra": 1}
+    assert keep_controller_keys("haproxy", old, {"bind_port": 8081}) == {"bind_port": 8081, "lb": old["lb"]}
+    assert keep_controller_keys("haproxy", None, {"bind_port": 8081}) == {"bind_port": 8081}
+    assert keep_controller_keys("haproxy", {"bind_port": 1}, {"bind_port": 8081}) == {"bind_port": 8081}
+    ports = [{"address": "10.0.0.5", "port": 9000}]
+    assert keep_controller_keys("iptables", {"lb_tcp_ports": ports, "a": 1}, {"a": 2}) == {"a": 2, "lb_tcp_ports": ports}
+    assert keep_controller_keys("keepalived", {"lb": 1}, {"a": 2}) == {"a": 2}
+    assert keep_controller_keys("haproxy", old, {"lb": "new"}) == {"lb": "new"}

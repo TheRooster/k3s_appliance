@@ -1,0 +1,30 @@
+---
+# Load balancers of Services (feature roadmap 5, specs/workloads-lb-plan.md step L2). The database role of the
+# controller k8s-lb-controller and its grants. The unit, the service account and the pool come in later steps.
+# lb_ctl writes the key lb of the haproxy data and the key lb_tcp_ports of each iptables row. Migration 0018
+# holds that rule in the trigger config_data_guard, so a grant here cannot widen it.
+- name: Create the load balancer controller database role
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_role
+  vars:
+    db_role: lb_ctl
+    db_role_db: "{{ lb_controller_db }}"
+
+- name: Grant the load balancer controller its privileges
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_grants
+  vars:
+    grants_db: "{{ lb_controller_db }}"
+    grants:
+      # The write path of the config pipeline: data, hashes of the rendered files, the templates it renders.
+      - { role: lb_ctl, table: config_data, privs: "SELECT, INSERT, UPDATE" }
+      - { role: lb_ctl, table: config_templates, privs: SELECT }
+      - { role: lb_ctl, table: config_rendered, privs: "SELECT, INSERT, UPDATE, DELETE" }
+      # The refresh of the hashes reads which template versions a node runs.
+      - { role: lb_ctl, table: config_apply_status, privs: SELECT }
+      - { role: lb_ctl, table: lb_services, privs: "SELECT, INSERT, UPDATE, DELETE" }
+      - { role: lb_ctl, table: lb_listeners, privs: "SELECT, INSERT, UPDATE, DELETE" }
+      - { role: lb_ctl, table: lb_hosts, privs: "SELECT, INSERT, UPDATE, DELETE" }
+      - { role: lb_ctl, table: apps, privs: SELECT }

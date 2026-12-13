@@ -45,12 +45,19 @@ class Refused(Exception):
 
 
 def reserved_ports(iptables_data):
-    """The ports that no Service may take. iptables_data is the data dict of every iptables row of config_data."""
-    ports = set(FIXED_RESERVED)
+    """The ports that the appliance holds, from the data dict of every iptables row of config_data.
+    Returns {"everywhere": set, "on": {address: set}}. A port is reserved only where the appliance binds it:
+    sshd, the API server and the kubelet listen on every address, so their ports are out of reach everywhere.
+    The admin UI and haproxy bind the external VIP, so 8080 and 8443 are reserved on that address alone. The ports
+    that bind an internal address (etcd, Postgres, nginx) clash with nothing on a pool address."""
+    everywhere, on = set(FIXED_RESERVED), {}
     for data in iptables_data:
-        for key in ("external_tcp_ports", "external_vip_tcp_ports"):
-            ports.update(p for p in data.get(key, []) if isinstance(p, int))
-    return ports
+        everywhere.update(p for p in data.get("external_tcp_ports", []) if isinstance(p, int))
+        if data.get("external_vip"):
+            on.setdefault(data["external_vip"], set()).update(
+                p for p in data.get("external_vip_tcp_ports", []) if isinstance(p, int)
+            )
+    return {"everywhere": everywhere, "on": on}
 
 
 def workers(nodes, pool):
@@ -78,6 +85,21 @@ def _show(addresses):
         if len(addresses) > 1
         else (addresses[0] if addresses else "no address")
     )
+
+
+def validate_pool(cidr, addresses=None, networks=None):
+    """The addresses of a pool that the operator reserved, or ValueError. The pool may not hold any of addresses
+    ({label: address}, for example the admin VIP) and may not overlap any of networks ({label: cidr}, for example
+    the internal network). The whole network counts, so a VIP on its network address is refused too."""
+    found = pool_addresses(cidr)
+    net = ipaddress.ip_network(cidr)
+    for label, value in (addresses or {}).items():
+        if ipaddress.ip_address(value) in net:
+            raise ValueError("the pool %s holds %s %s. Reserve a range without it." % (cidr, label, value))
+    for label, other in (networks or {}).items():
+        if net.overlaps(ipaddress.ip_network(other, strict=False)):
+            raise ValueError("the pool %s overlaps %s %s." % (cidr, label, other))
+    return found
 
 
 def pool_addresses(cidr, exclude=()):
@@ -164,7 +186,7 @@ def _claims(svc, addresses, reserved):
         if id(p) in taken:
             continue
         port = p["port"]
-        if port in reserved or not MIN_PORT <= port <= MAX_PORT:
+        if port in reserved["everywhere"] or not MIN_PORT <= port <= MAX_PORT:
             raise Refused(
                 "PortReserved",
                 "port %d is not available. Use %d to %d, outside the ports the appliance holds."
@@ -182,7 +204,7 @@ def plan(services, nodes, apps, addresses, reserved, cert_hosts=(), owners=None)
     """Everything the controller writes for one pass.
 
     services: Service objects of type LoadBalancer. nodes: Node objects. apps: {app name: pool or None}.
-    addresses: the pool, sorted strings from pool_addresses(). reserved: ports from reserved_ports().
+    addresses: the pool, sorted strings from validate_pool(). reserved: the result of reserved_ports().
     cert_hosts: host names that an uploaded certificate covers. owners: {"addresses": {"namespace/name": address},
     "hosts": {host: "namespace/name"}} from the last pass, so a Service that is published keeps its address and
     its host name against a newer claim.
@@ -247,17 +269,26 @@ def plan(services, nodes, apps, addresses, reserved, cert_hosts=(), owners=None)
             )
             if not candidates:
                 raise Refused("NoAddress", "the pool holds no address")
-            address, clash = None, None
+            address, blocker = None, None
             for candidate in candidates:
-                clash = next(
-                    ((p, claimed[(candidate, p)]) for p, _n, _c in dedicated if (candidate, p) in claimed), None
-                )
-                if clash is None:
+                blocker = None
+                for p, _n, _c in dedicated:
+                    if p in reserved["on"].get(candidate, ()):
+                        blocker = ("PortReserved", p, None)
+                        break
+                    if (candidate, p) in claimed:
+                        blocker = ("PortInUse", p, claimed[(candidate, p)])
+                        break
+                if blocker is None:
                     address = candidate
                     break
             if address is None:
-                where = "on %s" % wanted if wanted else "on every address of the pool"
-                raise Refused("PortInUse", "port %d %s is used by %s" % (clash[0], where, clash[1]))
+                reason, port, holder = blocker
+                one = wanted or (addresses[0] if len(addresses) == 1 else None)
+                where = "on %s" % one if one else "on every address of the pool"
+                if reason == "PortReserved":
+                    raise Refused(reason, "port %d %s belongs to the appliance" % (port, where))
+                raise Refused(reason, "port %d %s is used by %s" % (port, where, holder))
         except Refused as exc:
             result[key] = _refusal(app, exc)
             continue

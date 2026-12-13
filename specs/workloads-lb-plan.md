@@ -48,13 +48,14 @@ L1 (done 2026-12-13, with the address pool). `appliance_common/lb.py`: Service a
     The `appliance/app` label in `manifest_rules.render()`, so a Service maps to its app and pool. Check: unit
     tests for the one port and two port examples of the research, every refusal, and the rendered text passes
     `haproxy -c` where haproxy is installed.
-L2. Migration 0018 (tables `lb_services`, `lb_listeners` with the key (`address`, `port`), `lb_hosts` with an
+L2 (done 2026-12-13). Migration 0018 (tables `lb_services`, `lb_listeners` with the key (`address`, `port`), `lb_hosts` with an
     `address` column, trigger), role `lb_ctl` and grants. The trigger checks each `lb_tcp_ports` entry against
     `external_tcp_ports` and `external_vip_tcp_ports`. The seed
     keeps the `lb` keys, because it replaces the whole data row today. Check: unit tests for the trigger, and a
     reinstall on the VMs keeps a hand written `lb` key.
 L2b. Installer: `LB_POOL` in `install.sh`, `join.sh` and the config file (a CIDR, optional, validated with
-    `pool_addresses()` logic, not overlapping the internal network, the external VIP or the gateway). The
+    `validate_pool()`: it may not hold the external VIP or an admin node address, and may not overlap the internal
+    network. A bad pool stops the install with the message of the check). The
     keepalived reconciler gets a second external instance that holds the pool addresses (the range form of
     `virtual_ipaddress`), and `lb_pool` goes into the haproxy and iptables data. Check: on the VMs the master holds
     every pool address on the external interface, the backup holds none, and a failover moves all of them.

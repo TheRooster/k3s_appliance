@@ -517,8 +517,15 @@ other hosts out of the range.
    `lb_listeners` has the key (`address`, `port`). The `bind` line of haproxy uses the address of the listener.
 4. The reserved ports apply to every address, because sshd and the k3s ports bind on all addresses.
 5. Without `LB_POOL` the pool is the external VIP alone.
-6. `appliance_common/lb.py` holds `pool_addresses()` (at most 256 addresses) and the allocation. The installer
+6. `appliance_common/lb.py` holds `validate_pool()` (at most 256 addresses) and the allocation. The installer
    and keepalived steps are L2b in `specs/workloads-lb-plan.md`.
+7. A port is reserved only where the appliance binds it. Everywhere: the sshd ports (`external_tcp_ports`), 6443,
+   6444 and 10250, which bind every address, and 80 and 443 for host routes. On the external VIP alone: 8080 and
+   8443 (haproxy and the admin UI). Ports that bind an internal address (etcd 2379 and 2380, Postgres 5432, Patroni
+   8008, nginx 80) are free on a pool address. This replaces the table of reserved ports in section 5.
+8. The pool may not hold the external VIP and may not overlap the internal network or any admin node address.
+   `validate_pool()` refuses it, and the installer calls it. Without `LB_POOL` the pool is the external VIP alone,
+   and 8080 and 8443 are refused on it.
 
 ## L0 results (2026-12-13, Debian 12 test cluster)
 
