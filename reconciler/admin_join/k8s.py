@@ -24,6 +24,14 @@ def kubectl(*args, stdin=None, check=True, timeout=60):
     return proc.stdout
 
 
+def kubectl_result(*args, stdin=None, timeout=120):
+    """Run k3s kubectl and return (exit code, stdout and stderr together), for a caller that shows the text."""
+    k3s = shutil.which("k3s") or "/usr/local/bin/k3s"
+    proc = subprocess.run([k3s, "kubectl"] + list(args), input=stdin, capture_output=True, text=True,
+                          timeout=timeout)
+    return proc.returncode, (proc.stdout + proc.stderr).strip()
+
+
 def k8s_nodes(node_id):
     """Return {name: ready} for the k3s nodes that carry this worker's node-id label."""
     items = json.loads(kubectl("get", "nodes", "-l", "%s=%s" % (NODE_LABEL, node_id), "-o", "json"))["items"]

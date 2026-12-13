@@ -14,7 +14,9 @@ DEPLOY='apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web}
 spec:
+  selector: {matchLabels: {app: web}}
   template:
+    metadata: {labels: {app: web}}
     spec:
       containers:
         - {name: web, image: nginx}
@@ -36,7 +38,6 @@ check "pool for the test" "$(call POST /api/pools '{"name": "mtest", "labels": {
 check "cluster manifest stored" "$(call PUT /api/manifests/ns "$(body '' $'apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n')")" 200
 check "pool manifest stored" "$(get PUT /api/manifests/web "$(body mtest "$DEPLOY")" | field "d['manifest']['state']")" checking
 check "content kept as typed" "$(get GET /api/manifests/web | field "d['manifest']['content'] == '''$DEPLOY'''" )" True
-check "applied stays empty before a check" "$(sql "select applied is null from manifests where name = 'web'")" t
 check "a check was queued" "$(sql "select count(*) from node_ops where kind = 'check_manifest' and target = 'manifest:web'")" 1
 check "list has both" "$(get GET /api/manifests | field "[m['name'] for m in d['manifests']]")" "['ns', 'web']"
 check "unknown pool" "$(call PUT /api/manifests/x "$(body nope "$DEPLOY")")" 400
@@ -51,28 +52,49 @@ check "nothing stored for refusals" "$(sql "select count(*) from manifests")" 2
 check "unknown manifest" "$(call GET /api/manifests/nope)" 404
 check "unknown manifest delete" "$(call DELETE /api/manifests/nope)" 404
 
-echo "=== the join service sees the check"
-# No handler runs the check before step 2, so the operation ends as failed. It must not block anything.
-wait_until 120 "check operation finished" "[ \"\$(sql \"select count(*) from node_ops where kind = 'check_manifest' and state in ('requested', 'running')\")\" = 0 ]"
-check "the service still runs" "$(vm 1 'systemctl is-active k8s-admin-join')" active
+echo "=== the join service checks the manifests"
+state() { sql "select state from manifests where name = '$1'"; }
+wait_state() { wait_until 180 "$1 is $2" "[ \"\$(state $1)\" = $2 ]"; }
+wait_state ns valid
+wait_state web valid
+check "applied text has the pool selector" "$(sql "select applied like '%appliance/pool: mtest%' from manifests where name = 'web'")" t
+check "cluster manifest has none" "$(sql "select applied like '%appliance/pool%' from manifests where name = 'ns'")" f
+check "check operations are done" "$(sql "select count(*) from node_ops where kind = 'check_manifest' and state <> 'done'")" 0
+GOOD=$(sql "select md5(applied) from manifests where name = 'web'")
+
+NSCM=$'apiVersion: v1\nkind: Namespace\nmetadata: {name: mtest-ns}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm, namespace: mtest-ns}\ndata: {a: b}\n'
+check "namespace and its object" "$(call PUT /api/manifests/nscm "$(body '' "$NSCM")")" 200
+wait_state nscm valid
+
+BAD="${DEPLOY/spec:/spec:
+  replicas: many}"
+check "server side error: replicas" "$(call PUT /api/manifests/web "$(body mtest "$BAD")")" 200
+wait_state web invalid
+check "the message names the dry run" "$(sql "select message like '%server side dry run failed%' from manifests where name = 'web'")" t
+check "the last good text stays" "$(sql "select md5(applied) from manifests where name = 'web'")" "$GOOD"
+check "unknown kind fails the dry run" "$(call PUT /api/manifests/nokind "$(body '' $'apiVersion: example.com/v1\nkind: Nothing\nmetadata: {name: x}\n')")" 200
+wait_state nokind invalid
+check "a fixed manifest becomes valid again" "$(call PUT /api/manifests/web "$(body mtest "$DEPLOY")")" 200
+wait_state web valid
 
 echo "=== a pool with manifests stays"
 check "pool delete refused" "$(call DELETE /api/pools/mtest)" 409
-check "save again after the check" "$(call PUT /api/manifests/web "$(body mtest "$DEPLOY")")" 200
-# The join service has no handler yet and ends a check within seconds, so an open one is made by hand.
-wait_until 120 "second check finished" "[ \"\$(sql \"select count(*) from node_ops where kind = 'check_manifest' and state in ('requested', 'running')\")\" = 0 ]"
 sql "insert into node_ops (kind, target, controller, state, created_by) values ('check_manifest', 'manifest:web', 'x', 'running', 'test')" >/dev/null
 check "save while an operation is open" "$(call PUT /api/manifests/web "$(body mtest "$DEPLOY")")" 409
-sql "update manifests set applied = 'x' where name = 'web'" >/dev/null
 check "delete with objects while an operation is open" "$(call DELETE "/api/manifests/web?objects=true")" 409
-sql "update node_ops set state = 'done' where target = 'manifest:web'" >/dev/null
-check "delete with objects" "$(call DELETE "/api/manifests/web?objects=true")" 202
-check "state is deleting" "$(sql "select state from manifests where name = 'web'")" deleting
-wait_until 120 "delete operation finished" "[ \"\$(sql \"select count(*) from node_ops where kind = 'delete_manifest' and state in ('requested', 'running')\")\" = 0 ]"
-check "a manifest that is being deleted cannot be saved" "$(call PUT /api/manifests/web "$(body mtest "$DEPLOY")")" 409
+sql "update node_ops set state = 'done' where target = 'manifest:web' and controller = 'x'" >/dev/null
+
 echo "=== deletion"
-check "delete without objects" "$(call DELETE /api/manifests/ns)" 204
-sql "delete from manifests where name = 'web'" >/dev/null
+check "delete without objects" "$(call DELETE /api/manifests/nokind)" 204
+check "delete with objects" "$(call DELETE "/api/manifests/web?objects=true")" 202
+check "state is deleting" "$(state web)" deleting
+check "a manifest that is being deleted cannot be saved" "$(call PUT /api/manifests/web "$(body mtest "$DEPLOY")")" 409
+wait_until 180 "web row removed" "[ \"\$(sql \"select count(*) from manifests where name = 'web'\")\" = 0 ]"
+check "the delete operation is done" "$(sql "select state from node_ops where kind = 'delete_manifest' order by op_id desc limit 1")" "done"
+check "delete the namespace manifest with objects" "$(call DELETE "/api/manifests/nscm?objects=true")" 202
+wait_until 180 "nscm row removed" "[ \"\$(sql \"select count(*) from manifests where name = 'nscm'\")\" = 0 ]"
+check "the namespace is gone or ending" "$(vm 1 'sudo k3s kubectl get ns mtest-ns --no-headers 2>&1 | grep -c "Active"')" 0
+check "delete the cluster manifest" "$(call DELETE /api/manifests/ns)" 204
 check "none left" "$(sql "select count(*) from manifests")" 0
 check "pool delete works now" "$(call DELETE /api/pools/mtest)" 204
 cleanup

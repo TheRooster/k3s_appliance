@@ -1,0 +1,123 @@
+"""Rules for the manifests of node pools (feature roadmap 4, specs/manifests-plan.md). The admin backend checks
+a manifest with these functions when it is saved, and the join service checks it again before the dry run.
+No database and no Flask here."""
+import copy
+
+import yaml
+
+
+class ManifestError(ValueError):
+    """The manifest breaks a rule. The message is for the operator."""
+
+
+MAX_BYTES = 256 * 1024
+MAX_DOCS = 50
+POOL_KEY = "appliance/pool"
+# Capabilities a container may add. Anything else gives it power over the node.
+ALLOWED_CAPS = {"NET_BIND_SERVICE"}
+# Pod spec of each workload kind, as a path from the object.
+POD_PATHS = {
+    "Pod": ("spec",),
+    "ReplicationController": ("spec", "template", "spec"),
+    "Deployment": ("spec", "template", "spec"),
+    "ReplicaSet": ("spec", "template", "spec"),
+    "StatefulSet": ("spec", "template", "spec"),
+    "DaemonSet": ("spec", "template", "spec"),
+    "Job": ("spec", "template", "spec"),
+    "CronJob": ("spec", "jobTemplate", "spec", "template", "spec"),
+}
+
+
+def parse_documents(text):
+    """The YAML documents of text as a list of objects, or raise ManifestError. Anchors and aliases are refused,
+    because a small file of nested aliases expands to gigabytes."""
+    if not isinstance(text, str) or not text.strip():
+        raise ManifestError("the manifest is empty")
+    if len(text.encode()) > MAX_BYTES:
+        raise ManifestError("the manifest is larger than %d KiB" % (MAX_BYTES // 1024))
+    try:
+        if any(isinstance(e, yaml.AliasEvent) for e in yaml.parse(text)):
+            raise ManifestError("anchors and aliases are not accepted")
+        docs = [d for d in yaml.safe_load_all(text) if d is not None]
+    except yaml.YAMLError as exc:
+        problem = getattr(exc, "problem", None) or "invalid YAML"
+        mark = getattr(exc, "problem_mark", None)
+        raise ManifestError("YAML error: %s%s" % (problem, " (line %d)" % (mark.line + 1) if mark else "")) from None
+    if not docs:
+        raise ManifestError("the manifest is empty")
+    if len(docs) > MAX_DOCS:
+        raise ManifestError("a manifest holds at most %d objects" % MAX_DOCS)
+    for i, doc in enumerate(docs, 1):
+        meta = doc.get("metadata") if isinstance(doc, dict) else None
+        if (not isinstance(meta, dict) or not isinstance(doc.get("apiVersion"), str)
+                or not isinstance(doc.get("kind"), str) or not isinstance(meta.get("name"), str)):
+            raise ManifestError("object %d needs apiVersion, kind and metadata.name" % i)
+        if doc["kind"] == "List":
+            raise ManifestError("object %d is a List. Write its items as separate objects." % i)
+    return docs
+
+
+def pod_specs(doc):
+    """The pod specs inside one object. They are the live dicts, so a change shows in doc."""
+    node = doc
+    for key in POD_PATHS.get(doc["kind"], ()):
+        node = node.get(key) if isinstance(node, dict) else None
+    return [node] if isinstance(node, dict) and doc["kind"] in POD_PATHS else []
+
+
+def check_pod_spec(spec, where):
+    """Refuse the settings that give a pod power over its node."""
+    for key in ("hostNetwork", "hostPID", "hostIPC"):
+        if spec.get(key):
+            raise ManifestError("%s sets %s" % (where, key))
+    for volume in spec.get("volumes") or []:
+        if isinstance(volume, dict) and "hostPath" in volume:
+            raise ManifestError("%s uses a hostPath volume" % where)
+    for group in ("containers", "initContainers", "ephemeralContainers"):
+        for c in spec.get(group) or []:
+            if not isinstance(c, dict):
+                continue
+            ctx = c.get("securityContext") or {}
+            if ctx.get("privileged") or ctx.get("allowPrivilegeEscalation"):
+                raise ManifestError("%s runs container %s with privileges" % (where, c.get("name", "?")))
+            extra = set((ctx.get("capabilities") or {}).get("add") or []) - ALLOWED_CAPS
+            if extra:
+                raise ManifestError("%s adds the capabilities %s" % (where, ", ".join(sorted(extra))))
+            for port in c.get("ports") or []:
+                if isinstance(port, dict) and port.get("hostPort"):
+                    raise ManifestError("%s uses hostPort %s" % (where, port["hostPort"]))
+
+
+def render(text, pool):
+    """Check text and return the YAML the cluster receives. A pool manifest gets the nodeSelector
+    appliance/pool=<pool> in each pod template. Raises ManifestError."""
+    docs = copy.deepcopy(parse_documents(text))
+    for doc in docs:
+        where = "%s %s" % (doc["kind"], doc["metadata"]["name"])
+        for spec in pod_specs(doc):
+            check_pod_spec(spec, where)
+            if pool is None:
+                continue
+            if spec.get("nodeName"):
+                raise ManifestError("%s sets nodeName, which skips the scheduler and the pool" % where)
+            selector = spec.setdefault("nodeSelector", {})
+            if not isinstance(selector, dict) or selector.get(POOL_KEY, pool) != pool:
+                raise ManifestError("%s selects another pool with %s. The appliance sets that key." % (where, POOL_KEY))
+            selector[POOL_KEY] = pool
+    return yaml.safe_dump_all(docs, sort_keys=False, default_flow_style=False)
+
+
+def _namespaces_created(docs):
+    return {d["metadata"]["name"] for d in docs if d["kind"] == "Namespace"}
+
+
+def dry_run_groups(rendered):
+    """(server, client): the YAML text for a server side dry run and the text for a client side one.
+    A server side dry run of an object fails while its namespace does not exist yet, so the objects of a
+    namespace that the same manifest creates get the weaker client side check. Either text may be empty."""
+    docs = list(yaml.safe_load_all(rendered))
+    made = _namespaces_created(docs)
+    inside = [d for d in docs if d["metadata"].get("namespace") in made]
+    outside = [d for d in docs if d not in inside]
+    dump = lambda items: yaml.safe_dump_all(items, sort_keys=False, default_flow_style=False) if items else ""  # noqa: E731
+    return dump(outside), dump(inside)

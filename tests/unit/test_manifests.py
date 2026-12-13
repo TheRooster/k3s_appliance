@@ -143,3 +143,20 @@ def test_the_input_is_not_changed_by_rendering():
     docs = manifests.parse_documents(DEPLOY)
     manifests.render(DEPLOY, "rack")
     assert "nodeSelector" not in docs[0]["spec"]["template"]["spec"]
+
+
+def test_dry_run_groups_split_off_the_objects_of_a_new_namespace():
+    from appliance_common import manifest_rules as rules
+    text = ("apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n---\n"
+            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, namespace: shop}\n---\n"
+            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: b, namespace: kube-system}\n---\n"
+            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c}\n")
+    server, client = rules.dry_run_groups(text)
+    assert [d["metadata"]["name"] for d in yaml.safe_load_all(server)] == ["shop", "b", "c"]
+    assert [d["metadata"]["name"] for d in yaml.safe_load_all(client)] == ["a"]
+
+
+def test_dry_run_groups_without_a_new_namespace_send_everything_to_the_server():
+    from appliance_common import manifest_rules as rules
+    server, client = rules.dry_run_groups(DEPLOY)
+    assert client == "" and "Deployment" in server

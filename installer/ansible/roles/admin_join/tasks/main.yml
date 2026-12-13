@@ -95,6 +95,8 @@
       # Relabel (node pools): the pool's labels, and the labels already on the node.
       - { role: admin_join, table: node_pools, privs: SELECT }
       - { role: admin_join, table: worker_nodes, privs: UPDATE, columns: [labels_applied] }
+      # Manifests of node pools: the dry run result, and the delete of a manifest with its objects.
+      - { role: admin_join, table: manifests, privs: "SELECT, UPDATE, DELETE" }
       - { role: admin_join, table: worker_node_mac_history, privs: "SELECT, DELETE" }
       - { role: admin_join, table: lease4, privs: "SELECT, DELETE" }
       - { role: admin_join, table: config_data, privs: "SELECT, INSERT, UPDATE, DELETE" }

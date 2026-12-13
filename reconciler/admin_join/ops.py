@@ -2,19 +2,21 @@
 import ipaddress
 import json
 import logging
+import os
+import re
 import shutil
 import socket
 import subprocess
 import time
 import uuid
 
-from appliance_common import tokens
+from appliance_common import manifest_rules, tokens
 
 from .ansible import PLAY_INPUTS, build_inventory, joiner_priority, run_playbook
 from .db import admin_nodes
 from .errors import OpFailed
 from .etcd import etcd_unhealthy, etcdctl
-from .k8s import DRAIN_TIMEOUT, POWEROFF_WAIT, k8s_nodes, kubectl, poweroff_job
+from .k8s import DRAIN_TIMEOUT, POWEROFF_WAIT, k8s_nodes, kubectl, kubectl_result, poweroff_job
 from .queue import _update, set_op, set_row
 
 log = logging.getLogger("admin-join")
@@ -223,9 +225,80 @@ def cleanup_join(conn, me, op_id, target, force):
     return "join %s: %s" % (target, message.replace("%s removed" % hostname, "half-joined %s removed" % hostname))
 
 
+MANIFEST_TARGET = re.compile(r"^manifest:([a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?)$")
+# The admin nodes remove the file of a deleted manifest within one pass of manifest_sync.
+MANIFEST_FILE_WAIT = int(os.environ.get("MANIFEST_FILE_WAIT", "25"))
+
+
+def _manifest_name(target):
+    found = MANIFEST_TARGET.match(target)
+    if not found:
+        raise OpFailed("bad manifest target %r" % target)
+    return found.group(1)
+
+
+def check_manifest(conn, me, op_id, target, force):
+    """Render the manifest and run a server side dry run. A text that passes becomes the text the admin nodes
+    write to the k3s manifest directory. A text that fails leaves the last good one in place."""
+    name = _manifest_name(target)
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT content, pool FROM manifests WHERE name = %s AND state = 'checking'", (name,))
+        row = cur.fetchone()
+    if row is None:
+        return "manifest %s is gone or was not waiting for a check" % name
+    content, pool = row
+
+    def finish(state, message, applied=None):
+        with conn, conn.cursor() as cur:
+            cur.execute("UPDATE manifests SET state = %s, message = %s, applied = COALESCE(%s, applied), "
+                        "updated_at = now() WHERE name = %s AND content = %s",
+                        (state, message, applied, name, content))
+        return "%s: %s" % (name, message or state)
+
+    try:
+        rendered = manifest_rules.render(content, pool)
+    except manifest_rules.ManifestError as exc:
+        return finish("invalid", str(exc))
+    server, client = manifest_rules.dry_run_groups(rendered)
+    set_op(conn, op_id, progress="dry run of %s" % name)
+    for mode, text in (("server", server), ("client", client)):
+        if not text:
+            continue
+        code, output = kubectl_result("apply", "--dry-run=" + mode, "-f", "-", stdin=text)
+        if code != 0:
+            return finish("invalid", "the %s side dry run failed: %s" % (mode, output[-800:]))
+    return finish("valid", None, rendered)
+
+
+def delete_manifest(conn, me, op_id, target, force):
+    """Delete the cluster objects of a manifest, then its row. The state 'deleting' makes the admin nodes
+    remove the file first, so k3s does not apply the objects again. A failure keeps the row, and the
+    operator can try again."""
+    name = _manifest_name(target)
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT applied FROM manifests WHERE name = %s AND state = 'deleting'", (name,))
+        row = cur.fetchone()
+    if row is None:
+        return "manifest %s is gone" % name
+    if row[0]:
+        set_op(conn, op_id, progress="waiting for the admin nodes to remove the file")
+        time.sleep(MANIFEST_FILE_WAIT)
+        set_op(conn, op_id, progress="deleting the objects of %s" % name)
+        # The objects of a namespace go with the namespace, so a delete may report them as gone.
+        code, output = kubectl_result("delete", "--ignore-not-found", "--wait=false", "-f", "-", stdin=row[0])
+        if code != 0:
+            with conn, conn.cursor() as cur:
+                cur.execute("UPDATE manifests SET message = %s WHERE name = %s", (output[-800:], name))
+            raise OpFailed("kubectl delete failed: %s" % output[-800:])
+    with conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM manifests WHERE name = %s AND state = 'deleting'", (name,))
+    return "manifest %s deleted with its objects" % name
+
+
 # kind -> function(conn, me, op_id, target, force) that returns the done message or raises OpFailed.
 OP_HANDLERS = {"remove_worker": remove_worker, "remove_admin": remove_admin, "cleanup_join": cleanup_join,
-               "relabel_worker": relabel_worker}
+               "relabel_worker": relabel_worker, "check_manifest": check_manifest,
+               "delete_manifest": delete_manifest}
 
 
 def run_op(conn, me, row):
