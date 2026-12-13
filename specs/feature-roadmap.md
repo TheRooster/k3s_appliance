@@ -95,18 +95,24 @@ only on save or deploy, never again by itself.
 
 ## 5. Workloads and load balancers
 
-- The deploy page takes an image, replicas, ports, environment, volumes and a node pool. A second tab takes
-  YAML.
-- A load balancer is published on the external VIP in one of two ways, chosen per service:
-  - Its own TCP port. This works for HTTP and other TCP protocols.
-  - A host name on ports 80 and 443. haproxy picks the backend from the `Host` header or the TLS server name.
-- A host name on 443 either ends TLS in haproxy, with an uploaded certificate, or passes TLS through to the pod.
-- The backends of both kinds are a NodePort on the ready workers.
-- `haproxy.j2` gains frontends and backends from `config_data`. It has one frontend with no backend now.
-- The ports in use join `external_vip_tcp_ports` in the iptables data. Ports 22, 6443 and 8443 are refused for
-  a service. A host name is unique across services.
-- Uploaded private keys are stored where only the root service and haproxy read them.
-- Worker addresses come from DHCP. The backend list must follow them, or Kea needs a reservation per node.
+Re-planned 2026-12-13. Feature 5 has 2 parts.
+
+5a. Apps page. The apps panel moves from the admin page to its own page, `/ui/apps/`, behind the same login.
+The apps logic of feature 4 stays (manifests in order, deploy, delete). A form that builds a Deployment and a
+Service from an image, replicas, ports, environment, volumes and a node pool is an optional later addition. It
+would write manifests into an app.
+
+5b. Load balancers through a custom cloud controller manager (CCM). A controller on the admin nodes watches
+Services of type `LoadBalancer`, and only those. For each one it builds a load balancer in haproxy on the
+external VIP and writes the address to `status.loadBalancer.ingress`. A Service is published in one of two ways:
+
+- Its own TCP port. This works for HTTP and other TCP protocols.
+- A host name on ports 80 and 443. haproxy picks the backend from the `Host` header or the TLS server name.
+
+A host name on 443 either ends TLS in haproxy, with an uploaded certificate, or passes TLS through to the pod.
+Ports 22, 6443 and 8443 are refused, and a host name is unique across Services. Uploaded private keys are stored
+where only the root service and haproxy read them. Worker addresses come from DHCP, so the backend list must
+follow them. The research on how to build the CCM is in `specs/ccm-research.md`. The steps follow from it.
 
 Decided: both ports and host names.
 
