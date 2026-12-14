@@ -66,11 +66,13 @@ print(update_config_data(conn, "haproxy", "global", lambda d: dict(d, lb={"liste
 PY
 vm 1 "cat > /tmp/lbpipe.py" < /tmp/lbpipe.py
 pipe() { vm 1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/lb_ctl_db_password) PYTHONPATH=/opt/k8s-appliance/lib python3 /tmp/lbpipe.py' 2>&1 | tail -1"; }
-before=$(sql "select hash from config_rendered where app_name = 'haproxy' and scope = 'global'" | head -1)
 check "update_config_data as lb_ctl" "$(pipe)" True
 check "the data is stored" "$(sql "select data -> 'lb' ->> 'n' from config_data where app_name = 'haproxy'")" 1
-# The template has no section for lb yet (step L3), so the data change leaves the rendered file and its hash as they are.
-check "the hash of the file is unchanged" "$(sql "select hash from config_rendered where app_name = 'haproxy' and scope = 'global'" | head -1)" "$before"
+# Since step L3 the template renders the lb listeners, and an empty list renders no section. The stored render is the
+# one that the template gives for the data (the first data change after an upgrade renders with the new template), and
+# admin1 writes that render to its file.
+wait_until 90 "admin1 writes the rendered file" "[ \"\$(vm 1 \"sudo sha256sum /etc/haproxy/haproxy.cfg\" | cut -c1-64)\" = \"\$(sql \"select hash from config_rendered where app_name = 'haproxy' and scope = 'global'\" | head -1)\" ]"
+check "an empty listener list renders no lb frontend" "$(vm 1 "sudo grep -c 'frontend lb_' /etc/haproxy/haproxy.cfg || true")" 0
 wait_until 90 "both nodes applied it" "[ \"\$(su_sql 1 \"select count(*) from config_apply_status s join config_rendered r on r.app_name = s.app_name where s.app_name = 'haproxy' and s.status = 'ok' and s.applied_hash = r.hash\")\" -ge 2 ]"
 
 echo "=== a reseed keeps the keys of lb_ctl"
@@ -85,7 +87,17 @@ check "maxconn is back" "$(sql "select data ->> 'maxconn' from config_data where
 check "the lb key survived again" "$(sql "select data -> 'lb' ->> 'n' from config_data where app_name = 'haproxy'")" 1
 
 echo "=== clean up"
-vm 1 "sudo rm -f /tmp/lbseed.json /tmp/lbpipe.py"; rm -f /tmp/lbpipe.py
-sql "update config_data set data = data - 'lb' where app_name = 'haproxy'" >/dev/null
-sql "update config_data set data = data - 'lb_tcp_ports' where app_name = 'iptables'" >/dev/null
+# Clear through the pipeline, so that the stored render follows the data. A direct UPDATE leaves the render of the
+# data of the tests above, and the next test would take that file as its base.
+cat > /tmp/lbclear.py <<'PY'
+import psycopg2
+from appliance_common.pipeline import update_config_data
+conn = psycopg2.connect("host=10.10.0.1 user=lb_ctl dbname=kea")
+update_config_data(conn, "haproxy", "global", lambda d: dict(d, lb={"listeners": []}))
+for node in ("admin1", "admin2"):
+    update_config_data(conn, "iptables", node, lambda d: dict(d, lb_tcp_ports=[]))
+PY
+vm 1 "cat > /tmp/lbclear.py" < /tmp/lbclear.py; rm -f /tmp/lbclear.py
+vm 1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/lb_ctl_db_password) PYTHONPATH=/opt/k8s-appliance/lib python3 /tmp/lbclear.py' 2>&1 | tail -3"
+vm 1 "sudo rm -f /tmp/lbseed.json /tmp/lbpipe.py /tmp/lbclear.py"; rm -f /tmp/lbpipe.py
 echo "=== LBDBTEST END"

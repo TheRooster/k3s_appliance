@@ -6,6 +6,7 @@
 |---|---|---|
 | Internal network | `10.10.0.0/24` | Private IPv4, /26 or larger, on a segment with no other DHCP server |
 | External VIP | `192.0.2.10` | A free address on the external subnet, different from every node address |
+| Load balancer pool (optional) | `192.0.2.240/29` | A range on the external subnet that only the appliance uses, at most 256 addresses. It may not hold the VIP, a node address or the gateway |
 | Internal VIP | `10.10.0.1` | Set by the installer: the first address |
 | Admin nodes | `10.10.0.2` to `10.10.0.32` | The first node takes `.2` |
 | Worker DHCP pool | from `10.10.0.33` | To the end of the network |
@@ -46,6 +47,7 @@ after the install.
 | `--check` | Validates the inputs and changes nothing |
 | `--check --diff` | Also shows what a run would change |
 | `--pg-data-dir DIR` | Sets the Postgres data directory |
+| `--lb-pool CIDR` | Reserves addresses for Services of type LoadBalancer (`LB_POOL` in a config file). Set it on the first node. Joins take it from the cluster |
 | `--help` | Lists every option and config key |
 
 A re-run after a failure finishes the install. A re-run on a finished node reports `changed=0`. A different

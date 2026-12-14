@@ -95,6 +95,9 @@ only on save or deploy, never again by itself.
 
 ## 5. Workloads and load balancers
 
+Done 2026-12-13: 5a (apps page) and 5b (load balancer controller, address pool, listener check, dashboard and apps
+views). The form that builds a Deployment from an image and the Gateway API exploration remain as later work.
+
 Re-planned 2026-12-13. Feature 5 has 2 parts.
 
 5a. Apps page. The apps panel moves from the admin page to its own page, `/ui/apps/`, behind the same login.

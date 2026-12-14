@@ -13,6 +13,12 @@ sum() { vm "$1" "sudo sha256sum $2 | cut -c1-16"; }
 # applied APP: both nodes applied the newest hash of APP.
 applied() { sql "select count(*) from config_apply_status s join config_rendered r on r.app_name = s.app_name and r.app_version = s.app_version and r.scope in (s.node_id, 'global') where s.app_name = '$1' and s.status = 'ok' and s.applied_hash = r.hash"; }
 
+# The files of an earlier test may still be changing (a reconciler applies its data within seconds). Take the base
+# when the live file of each node equals the stored render.
+rendered() { sql "select left(hash, 16) from config_rendered where app_name = '$1' and scope = '$2'" | head -1; }
+settled() { [ "$(sum 1 $CFG)" = "$(rendered haproxy global)" ] && [ "$(sum 2 $CFG)" = "$(rendered haproxy global)" ] \
+  && [ "$(sum 1 $RULES)" = "$(rendered iptables admin1)" ] && [ "$(sum 2 $RULES)" = "$(rendered iptables admin2)" ]; }
+[ -n "${BASE_FILES:-}" ] || wait_until 180 "the files match their renders" settled
 # BASE_FILES: the 4 hashes of an earlier run, for a rerun that starts with lb data in place.
 BASE="${BASE_FILES:-$(sum 1 $CFG) $(sum 2 $CFG) $(sum 1 $RULES) $(sum 2 $RULES)}"
 echo "files before: $BASE"
@@ -48,7 +54,7 @@ for n in 1 2; do check "iptables data of admin$n written" "$(setdata iptables ad
 for n in 1 2; do
   wait_until 120 "admin$n listens on the pool address" "[ \"\$(vm $n \"sudo ss -ltn | grep -c '$ADDR:$PORT'\")\" = 1 ]"
   check "admin$n config has the frontend" "$(vm $n "sudo grep -c 'bind $ADDR:$PORT' $CFG")" 1
-  check "admin$n opened the address and port" "$(vm $n "sudo iptables -S APPL-INPUT | grep -cE -- '-d $ADDR/32 .*--dport $PORT -j ACCEPT'")" 1
+  check "admin$n opened the address and port, on both sides" "$(vm $n "sudo iptables -S APPL-INPUT | grep -cE -- '-d $ADDR/32 .*--dport $PORT -j ACCEPT'")" 2
 done
 # An SSLRequest of the Postgres protocol: the server answers one byte, S or N. The byte proves haproxy reached it.
 check "Postgres answers through the pool address" "$(printf '\000\000\000\010\004\322\026\057' | nc -w 3 $ADDR $PORT 2>/dev/null | head -c1 | grep -c '[SN]')" 1

@@ -44,6 +44,30 @@ until the next save or deploy. An object that an edit removes from the YAML stay
 host networking, `hostPort`, `hostPath` volumes, added capabilities other than `NET_BIND_SERVICE`, YAML anchors
 and `List` objects are refused. A manifest holds at most 50 objects and 256 KiB.
 
+## Load balancers
+
+A Service of type `LoadBalancer` gets an address of the pool and is published by haproxy on the admin nodes. The
+pool is the `LB_POOL` range that the operator gave to the installer (a CIDR, at most 256 addresses). Without
+it, the pool is the external VIP alone. The pool addresses move with the VIP when keepalived fails over.
+
+- **Address.** A Service takes the first pool address where all its ports are free and keeps it. The annotation
+  `appliance.io/address` or `spec.loadBalancerIP` names one. A name outside the pool is refused.
+- **Ports.** A port is unique per address. Ports 22, 6443, 6444 and 10250 are refused on every address, and 8080
+  and 8443 on the external VIP. Ports 80 and 443 are open to a Service, so an ingress controller can take them.
+  UDP and SCTP are refused. A refusal covers the whole Service.
+- **Backends.** haproxy sends traffic to the NodePort of each ready, uncordoned worker in the pool of the app. The
+  annotation `appliance.io/proxy-protocol: v2` adds the PROXY header. The admin nodes serve no NodePort themselves.
+- **Status.** The dashboard lists each Service with its state, reason, message and ports, and says when haproxy
+  is not in sync on an admin node. The apps page lists the Services of each app with address and NodePort.
+- **Reasons.** `PortReserved`, `PortInUse` and the others appear as an Event on the Service and as the message on
+  the dashboard. `ListenerMissing` means a node could not bind the port because another process holds it. The
+  Service stays published on the other node, and the node applies the config again when the port is free.
+- **Host names.** The appliance does not route by host name. Run an ingress controller, and give its Service the
+  ports 80 and 443 of a pool address.
+
+A Service is ignored until it carries the label `appliance/app`, which the apps page adds to every Service that it
+applies. A Service applied by hand with `kubectl` stays pending.
+
 ## Remove a worker
 
 On the admin page, press **Deprovision** in the worker row. The node is drained and powered off, and its record is deleted. Its
@@ -86,6 +110,7 @@ Do one admin node at a time. Check health between nodes.
 | Join service | `journalctl -u k8s-admin-join` |
 | Config changes | `journalctl -u haproxy-reconciler` (also `keepalived-`, `iptables-`, `nginx-`) |
 | Worker status | `journalctl -u k8s-node-sync` |
+| Load balancers | `journalctl -u k8s-lb-controller` |
 | Manifest apply, app deploy and delete | `journalctl -u k8s-admin-join` (the **Operations** table of the admin page shows the result) |
 | Worker boot | The worker console, lines that start with `k8s-appliance` |
 

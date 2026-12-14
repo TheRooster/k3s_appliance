@@ -40,6 +40,8 @@ flowchart TB
     sync --> k3s
     join --> k3s
     rec[reconcilers] --> pg
+    lbc[k8s-lb-controller] --> pg
+    lbc --> k3s
     rec --> conf[haproxy, keepalived, iptables, nginx config]
 ```
 
@@ -48,14 +50,16 @@ flowchart TB
 | `k8s-admin-backend` | Dashboard (`/ui/`), apps page (`/ui/apps/`), admin page (`/ui/admin/`), API, worker discovery, boot scripts |
 | `k8s-admin-join` | Adds and removes nodes, applies manifests, deploys apps in order and deletes them with `kubectl` |
 | `k8s-node-sync` | Copies k3s node status into the database, marks lost workers |
-| `*-reconciler` | One per app: haproxy, keepalived, iptables, nginx |
-| haproxy | Listens on port 8080 of the external VIP. No backends yet, so it answers 503 |
+| `*-reconciler` | One per app: haproxy, keepalived, iptables, nginx. After a haproxy reload it reads the listening sockets and reports a bind that failed |
+| `k8s-lb-controller` | Watches Services of type LoadBalancer. One node at a time holds the lock and writes listeners for haproxy and ports for iptables |
+| haproxy | Answers 503 on port 8080 of the external VIP. It also listens on each load balancer address and port, with the NodePorts of the ready workers as servers |
 
 ## Ports
 
 | Side | Ports | Open to |
 |---|---|---|
 | External VIP | TCP 8443, 8080 | Any |
+| Load balancer pool addresses | TCP, one entry per published Service port | Any |
 | External interface | sshd port | Any |
 | Internal | UDP 67, 69, 8472. TCP 80, 6443 | Internal network |
 | Internal | TCP 22, 2379, 2380, 5432, 8008, 10250 | Admin addresses (`.2` to `.32`) |

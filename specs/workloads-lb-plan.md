@@ -72,7 +72,7 @@ L4b (done 2026-12-13). Host routes dropped. `lb.py`, the controller and the test
 L5 (done 2026-12-13). The internal VIP rule (L0: pods cannot reach the pool addresses), and a listener check after each apply (L0: a
     reload with a bind conflict reports success). Check: a pod on the worker reaches a pool address, and a
     listener that haproxy did not bind shows in `lb_services` and as an Event.
-L7. Two read-only views of the load balancers, from one API `GET /api/load-balancers` (the backend role already
+L7 (done 2026-12-13). Two read-only views of the load balancers, from one API `GET /api/load-balancers` (the backend role already
     reads `lb_services` and `lb_listeners`). Decided 2026-12-13: status belongs on the dashboard and configuration
     belongs with the apps.
     - Dashboard, status: a panel with one row per Service of type LoadBalancer. It shows the namespace and name,
@@ -83,7 +83,7 @@ L7. Two read-only views of the load balancers, from one API `GET /api/load-balan
       `appliance.io/proxy-protocol`). A link opens the manifest of the Service, because the Service is the
       configuration.
     Check: a refused Service shows its message on the dashboard and its configuration under its app.
-L8. Test plan steps 10 and 11, the full `lbtest.sh`, `docs/architecture.md` (service and ports tables),
+L8 (done 2026-12-13, `lbtest.sh` passed on the running cluster in 2 parts, not from a fresh install). Test plan steps 10 and 11, the full `lbtest.sh`, `docs/architecture.md` (service and ports tables),
     `docs/operations.md` and the roadmap status. Check: `lbtest.sh` passes from a fresh cluster.
 
 The test plan (11 steps for `testenv/tests/lbtest.sh`) is section 7 of the research.

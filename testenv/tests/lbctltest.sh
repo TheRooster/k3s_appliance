@@ -85,7 +85,7 @@ MIP=$(svcip multi)
 for p in 15432 19187; do
   wait_until 120 "port $p answers" "[ \"\$(curl -s --max-time 5 http://$MIP:$p/)\" = hello-lb ]"
   for n in 1 2; do
-    check "admin$n opens $MIP:$p" "$(vm $n "sudo iptables -S APPL-INPUT | grep -cE -- '-d $MIP/32 .*--dport $p -j ACCEPT'")" 1
+    check "admin$n opens $MIP:$p on both sides" "$(vm $n "sudo iptables -S APPL-INPUT | grep -cE -- '-d $MIP/32 .*--dport $p -j ACCEPT'")" 2
   done
 done
 
@@ -98,7 +98,7 @@ check "edge is active" "$(lbstate edge)" "active -"
 for p in 80 443; do
   wait_until 120 "port $p answers" "[ \"\$(curl -s --max-time 5 http://$EIP:$p/)\" = hello-lb ]"
   for n in 1 2; do
-    check "admin$n opens $EIP:$p" "$(vm $n "sudo iptables -S APPL-INPUT | grep -cE -- '-d $EIP/32 .*--dport $p -j ACCEPT'")" 1
+    check "admin$n opens $EIP:$p on both sides" "$(vm $n "sudo iptables -S APPL-INPUT | grep -cE -- '-d $EIP/32 .*--dport $p -j ACCEPT'")" 2
   done
 done
 check "a host name annotation changes nothing" "$(kc "annotate svc edge appliance.io/hostname=shop.test --overwrite" | grep -c annotated)" 1
