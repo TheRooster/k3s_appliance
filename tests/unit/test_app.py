@@ -32,5 +32,5 @@ def test_status_needs_a_session(monkeypatch):
     for name in ("INTERNAL_CIDR", "K3S_SERVER_URL", "K3S_AGENT_TOKEN"):
         monkeypatch.setenv(name, "x")
     client = create_app().test_client()
-    for path in ("/api/status", "/api/load-balancers"):
+    for path in ("/api/status", "/api/load-balancers", "/api/ssh-keys"):
         assert client.get(path, headers={"X-Appliance-Proxy": "s3cret"}).status_code == 401

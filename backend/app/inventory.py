@@ -13,12 +13,12 @@ import logging
 import re
 import uuid
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 from psycopg2.extras import Json
 
 from appliance_common import tokens
 
-from . import auth, leases, pci
+from . import auth, leases, pci, sshkeys
 from .db import get_db
 from .validate import DISK, MAC, Invalid
 
@@ -187,6 +187,20 @@ def heartbeat():
     if row is None:
         return jsonify(error="unknown MAC, post discovery first"), 404
     return jsonify(node_id=str(row[0]))
+
+
+@bp.get("/ssh-keys")
+def ssh_keys():
+    """The public keys that may log in to a worker that waits for pre-config, as authorized_keys text. Public keys
+    are no secret, so any address with a DHCP lease gets them. A discovery boot starts sshd only for a text with a
+    line."""
+    db = get_db()
+    if leases.leased_mac(db) is None:
+        return jsonify(error="this address has no current DHCP lease"), 403
+    with db, db.cursor() as cur:
+        cur.execute("SELECT label, public_key FROM worker_ssh_keys ORDER BY label")
+        text = sshkeys.authorized_keys(cur.fetchall())
+    return Response(text, mimetype="text/plain", headers={"Cache-Control": "no-store"})
 
 
 @bp.post("/complete")

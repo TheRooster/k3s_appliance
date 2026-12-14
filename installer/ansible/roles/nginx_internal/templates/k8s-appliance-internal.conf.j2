@@ -35,10 +35,10 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
     }
 
-    # Discovery and heartbeat posts from workers. The header tells the backend this request
-    # arrived on the internal side. Nothing a client sends can set it.
+    # Discovery and heartbeat posts from workers, and the one GET of the SSH keys of a pre-config worker. The header
+    # tells the backend this request arrived on the internal side. Nothing a client sends can set it.
     location /inventory/ {
-        limit_except POST { deny all; }
+        limit_except GET POST { deny all; }
         client_max_body_size 64k;
         proxy_pass http://{{ nginx_backend_addr }};
         proxy_set_header X-Appliance-Listener internal;
