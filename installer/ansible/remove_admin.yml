@@ -129,7 +129,7 @@
       # The Kea unit name differs between packages. Only units present on the target are listed.
       loop: >-
         {{ ['etcd', 'haproxy', 'nginx', 'tftpd-hpa', 'kea-dhcp4-server', 'isc-kea-dhcp4-server',
-            'k8s-admin-backend', 'k8s-node-sync', 'k8s-admin-join', 'haproxy-reconciler',
+            'k8s-admin-backend', 'k8s-node-sync', 'k8s-lb-controller', 'k8s-admin-join', 'haproxy-reconciler',
             'keepalived-reconciler', 'iptables-reconciler', 'nginx-reconciler']
            | select('in', ansible_facts.services | map('regex_replace', '\.service$', '') | list) | list }}
 

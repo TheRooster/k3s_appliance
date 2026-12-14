@@ -684,3 +684,13 @@ def test_iptables_opens_each_address_and_port_of_the_load_balancers():
     marker = "# Forwarding: internal to external"
     block = "# Load balancers: one address and one port each, written by the load balancer controller.\n" + rules
     assert text == old.replace(marker, block + marker)
+
+
+def test_host_routes_can_be_switched_off():
+    svc_ = host_svc(name="a", host="a.example.com")
+    on = run([svc_])["services"]["shop/a"]
+    assert on["state"] == "active"
+    off = lb.plan([svc_], NODES, APPS, POOL, RESERVED, host_routes=False)
+    assert (off["services"]["shop/a"]["state"], off["services"]["shop/a"]["reason"]) == ("refused", "HostRoutesOff")
+    assert off["lb"] == {"listeners": [], "hosts": []} and off["tcp_ports"] == []
+    assert lb.plan([WEB], NODES, APPS, POOL, RESERVED, host_routes=False)["services"]["shop/web"]["state"] == "active"

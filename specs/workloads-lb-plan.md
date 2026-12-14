@@ -62,7 +62,7 @@ L2b (done 2026-12-13). Installer: `LB_POOL` in `install.sh`, `join.sh` and the c
 L3 (done 2026-12-13). `haproxy.j2` (`bind {{ l.address }}:{{ l.port }}`) and `iptables.j2` (`lb_tcp_ports` entries are
     `{address, port}`, with `-d <address>`) gain `lb is defined` sections. Check: with no `lb` key the rendered files are
     byte for byte the old ones on the VMs.
-L4. `reconciler/lb_controller.py`: list, watch, relist on HTTP 410, advisory lock, data writes, status patch,
+L4 (done 2026-12-13). `reconciler/lb_controller.py`: list, watch, relist on HTTP 410, advisory lock, data writes, status patch,
     events. Installer role `lb_controller` (user, service account, RBAC, token, unit). Port mode only. Check:
     steps 1 to 6 and 9 of the test plan.
 L5. Host routes on port 80, the internal VIP rule (L0: pods cannot reach the VIP), and a listener check after

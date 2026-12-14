@@ -1,0 +1,9 @@
+---
+# The service runs the reconciler package, so a new copy of it restarts the service too. On a first install that
+# copy lands before this role writes the unit, so a missing unit is skipped here and started by this role's tasks.
+- name: Restart lb controller
+  ansible.builtin.shell: |
+    systemctl daemon-reload
+    systemctl cat k8s-lb-controller >/dev/null 2>&1 || exit 0
+    systemctl restart k8s-lb-controller
+  listen: Restart reconcilers

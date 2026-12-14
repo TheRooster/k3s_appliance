@@ -1,2 +1,4 @@
 ---
 lb_controller_db: kea
+lb_controller_user: k8s-lbctl
+lb_controller_state_dir: /etc/k8s-appliance/lb-controller

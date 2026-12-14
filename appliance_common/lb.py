@@ -201,14 +201,15 @@ def _refusal(app, exc):
     return {"state": "refused", "reason": exc.reason, "message": exc.message, "app": app, "ingress": None}
 
 
-def plan(services, nodes, apps, addresses, reserved, cert_hosts=(), owners=None):
+def plan(services, nodes, apps, addresses, reserved, cert_hosts=(), owners=None, host_routes=True):
     """Everything the controller writes for one pass.
 
     services: Service objects of type LoadBalancer. nodes: Node objects. apps: {app name: pool or None}.
     addresses: the pool, sorted strings from validate_pool(). reserved: the result of reserved_ports().
     cert_hosts: host names that an uploaded certificate covers. owners: {"addresses": {"namespace/name": address},
     "hosts": {host: "namespace/name"}} from the last pass, so a Service that is published keeps its address and
-    its host name against a newer claim.
+    its host name against a newer claim. host_routes False refuses a Service with a host name, for a controller whose
+    haproxy template has no host routes yet.
 
     Returns {"services", "lb", "tcp_ports", "rows"}. services maps "namespace/name" to {"state": "active",
     "refused" or "ignored", "reason", "message", "app", "ingress"}. lb is {"listeners", "hosts"} for the data of
@@ -250,6 +251,8 @@ def plan(services, nodes, apps, addresses, reserved, cert_hosts=(), owners=None)
         pool = apps[app]
         try:
             if host:
+                if not host_routes:
+                    raise Refused("HostRoutesOff", "host routes are not available yet. Use a port of its own.")
                 if claimed_hosts.get(host["host"], key) != key:
                     raise Refused(
                         "HostnameInUse", "host name %s is used by %s" % (host["host"], claimed_hosts[host["host"]])

@@ -1,6 +1,6 @@
 ---
-# Load balancers of Services (feature roadmap 5, specs/workloads-lb-plan.md step L2). The database role of the
-# controller k8s-lb-controller and its grants. The unit, the service account and the pool come in later steps.
+# Load balancers of Services (feature roadmap 5, specs/workloads-lb-plan.md steps L2 and L4). The database role of
+# the controller k8s-lb-controller and its grants, then the k3s service account, the token files and the unit.
 # lb_ctl writes the key lb of the haproxy data and the key lb_tcp_ports of each iptables row. Migration 0018
 # holds that rule in the trigger config_data_guard, so a grant here cannot widen it.
 - name: Create the load balancer controller database role
@@ -28,3 +28,148 @@
       - { role: lb_ctl, table: lb_listeners, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: lb_ctl, table: lb_hosts, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: lb_ctl, table: apps, privs: SELECT }
+
+- name: Find nologin
+  ansible.builtin.shell: PATH="$PATH:/usr/sbin:/sbin" command -v nologin
+  register: lb_controller_nologin
+  changed_when: false
+  check_mode: false
+
+- name: Create the load balancer controller service account
+  ansible.builtin.user:
+    name: "{{ lb_controller_user }}"
+    system: true
+    create_home: false
+    shell: "{{ lb_controller_nologin.stdout }}"
+
+# It lists and watches Services and Nodes, patches the status of Services, and creates Events. No kubectl and no
+# admin kubeconfig. The token Secret does not expire.
+- name: Apply the k3s service account, role and token Secret
+  ansible.builtin.command: "{{ k3s_bin }} kubectl apply -f -"
+  args:
+    stdin: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata: { name: appliance-lb-controller, namespace: kube-system }
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata: { name: appliance-lb-controller }
+      rules:
+        - apiGroups: [""]
+          resources: ["services", "nodes"]
+          verbs: ["get", "list", "watch"]
+        - apiGroups: [""]
+          resources: ["services/status"]
+          verbs: ["patch"]
+        - apiGroups: [""]
+          resources: ["events"]
+          verbs: ["create"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata: { name: appliance-lb-controller }
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: appliance-lb-controller }
+      subjects:
+        - { kind: ServiceAccount, name: appliance-lb-controller, namespace: kube-system }
+      ---
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: appliance-lb-controller-token
+        namespace: kube-system
+        annotations: { kubernetes.io/service-account.name: appliance-lb-controller }
+      type: kubernetes.io/service-account-token
+  register: lb_controller_apply
+  changed_when: lb_controller_apply.stdout_lines | reject('search', ' unchanged$') | list | length > 0
+  when: not ansible_check_mode
+
+- name: Read the service account token
+  ansible.builtin.command: >-
+    {{ k3s_bin }} kubectl -n kube-system get secret appliance-lb-controller-token -o jsonpath={.data.token}
+  register: lb_controller_token
+  until: lb_controller_token.stdout | length > 0
+  retries: 20
+  delay: 1
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+# The CA that signs the k3s API certificate.
+- name: Read the k3s API CA
+  ansible.builtin.command: >-
+    {{ k3s_bin }} kubectl -n kube-system get configmap kube-root-ca.crt -o 'jsonpath={.data.ca\.crt}'
+  register: lb_controller_ca
+  changed_when: false
+  failed_when: lb_controller_ca.rc != 0 or 'BEGIN CERTIFICATE' not in lb_controller_ca.stdout
+  check_mode: false
+
+- name: Create the load balancer controller state directory
+  ansible.builtin.file:
+    path: "{{ lb_controller_state_dir }}"
+    state: directory
+    owner: root
+    group: "{{ lb_controller_user }}"
+    mode: "0750"
+
+- name: Write the token and CA files
+  ansible.builtin.copy:
+    dest: "{{ lb_controller_state_dir }}/{{ item.name }}"
+    content: "{{ item.content }}\n"
+    owner: root
+    group: "{{ lb_controller_user }}"
+    mode: "0640"
+  loop:
+    - { name: token, content: "{{ lb_controller_token.stdout | b64decode }}" }
+    - { name: ca.crt, content: "{{ lb_controller_ca.stdout }}" }
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Restart lb controller
+  no_log: true
+
+- name: Write the load balancer controller environment
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/lb-controller.env"
+    content: |
+      LB_DSN=postgresql://lb_ctl:{{ secret_lb_ctl_db_password }}@{{ internal_vip }}:5432/{{ lb_controller_db }}
+      LB_TOKEN_FILE={{ lb_controller_state_dir }}/token
+      LB_CA_FILE={{ lb_controller_state_dir }}/ca.crt
+      LB_INTERVAL={{ lb_interval | default(30) }}
+    owner: root
+    group: "{{ lb_controller_user }}"
+    mode: "0640"
+  notify: Restart lb controller
+  no_log: true
+
+- name: Install the load balancer controller unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/k8s-lb-controller.service
+    content: |
+      [Unit]
+      Description=K8S Appliance load balancer controller
+      After=network-online.target patroni.service k3s.service
+      Wants=network-online.target
+
+      [Service]
+      User={{ lb_controller_user }}
+      EnvironmentFile={{ appliance_etc_dir }}/lb-controller.env
+      Environment=PYTHONPATH={{ appliance_lib_dir }}
+      ExecStart={{ ansible_python.executable }} -m reconciler.lb_controller
+      Restart=always
+      RestartSec=5
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ProtectHome=true
+      PrivateTmp=true
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+  notify: Restart lb controller
+
+- name: Enable the load balancer controller
+  ansible.builtin.systemd:
+    name: k8s-lb-controller
+    enabled: true
+    state: started
+    daemon_reload: true
