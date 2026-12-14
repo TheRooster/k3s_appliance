@@ -565,9 +565,17 @@ def test_iptables_opens_each_address_and_port_of_the_load_balancers():
     entries = [{"address": "192.0.2.241", "port": 9000}, {"address": "192.0.2.242", "port": 9000}]
     text = shipped("iptables", dict(IPTABLES_DATA, lb_tcp_ports=entries))
     old = golden("iptables_no_lb.rules")
-    rules = "".join("-A APPL-INPUT -i eth0 -d %s -p tcp --dport 9000 -j ACCEPT\n" % e["address"] for e in entries)
+    rules = "".join(
+        "-A APPL-INPUT -i eth0 -d %s -p tcp --dport 9000 -j ACCEPT\n"
+        "-A APPL-INPUT -i eth1 -s 10.10.0.0/24 -d %s -p tcp --dport 9000 -j ACCEPT\n" % (e["address"], e["address"])
+        for e in entries
+    )
     marker = "# Forwarding: internal to external"
-    block = "# Load balancers: one address and one port each, written by the load balancer controller.\n" + rules
+    block = (
+        "# Load balancers: one address and one port each, written by the load balancer controller. Pods and workers "
+        "reach\n# a pool address from the internal side, and a pool address that this node holds gets that traffic "
+        "as input.\n" + rules
+    )
     assert text == old.replace(marker, block + marker)
 
 

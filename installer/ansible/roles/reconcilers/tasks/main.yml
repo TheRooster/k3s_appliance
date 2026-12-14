@@ -8,12 +8,13 @@
     name: "{{ packages.reconcilers }}"
     state: present
 
-- name: Find nologin, systemctl and nginx
+- name: Find nologin, systemctl, nginx and ss
   ansible.builtin.shell: |
     PATH="$PATH:/usr/sbin:/sbin"
     command -v nologin
     command -v systemctl
     command -v nginx
+    command -v ss || echo /usr/bin/ss
   register: reconcilers_bin
   changed_when: false
   check_mode: false
@@ -139,13 +140,14 @@
   loop_control:
     label: "{{ item.item }}"
 
-# Reload and config test need root. These sudo rules allow nothing else.
+# Reload and config test need root, and so does reading which process holds a listening port (the haproxy reconciler
+# checks its listeners after a reload). These sudo rules allow nothing else.
 - name: Allow the service account to reload its services
   ansible.builtin.copy:
     dest: /etc/sudoers.d/k8s-reconciler
     content: |
       # Managed by installer/ansible (role reconcilers).
-      {{ reconciler_user }} ALL=(root) NOPASSWD: {{ reconcilers_bin.stdout_lines[1] }} reload nginx, {{ reconcilers_bin.stdout_lines[1] }} reload-or-restart haproxy, {{ reconcilers_bin.stdout_lines[2] }} -t
+      {{ reconciler_user }} ALL=(root) NOPASSWD: {{ reconcilers_bin.stdout_lines[1] }} reload nginx, {{ reconcilers_bin.stdout_lines[1] }} reload-or-restart haproxy, {{ reconcilers_bin.stdout_lines[2] }} -t, {{ reconcilers_bin.stdout_lines[3] }} -Hltnp
     mode: "0440"
     validate: visudo -cf %s
 

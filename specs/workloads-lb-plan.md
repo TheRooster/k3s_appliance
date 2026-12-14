@@ -69,7 +69,7 @@ L4 (done 2026-12-13). `reconciler/lb_controller.py`: list, watch, relist on HTTP
 L4b (done 2026-12-13). Host routes dropped. `lb.py`, the controller and the tests lose the host name, TLS and
     certificate code. Ports 80 and 443 are open to a Service. Migration 0019 drops `lb_hosts`. Steps 7 and 8 of the
     test plan are gone, and so is step L6.
-L5. The internal VIP rule (L0: pods cannot reach the pool addresses), and a listener check after each apply (L0: a
+L5 (done 2026-12-13). The internal VIP rule (L0: pods cannot reach the pool addresses), and a listener check after each apply (L0: a
     reload with a bind conflict reports success). Check: a pod on the worker reaches a pool address, and a
     listener that haproxy did not bind shows in `lb_services` and as an Event.
 L7. Apps page: load balancers per app with state and message. Check: the page shows a refused Service with its

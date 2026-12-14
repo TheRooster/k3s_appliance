@@ -41,9 +41,11 @@ COMMIT
 -A APPL-INPUT -i {{ external_iface }} -d {{ external_vip }} -p tcp --dport {{ port }} -j ACCEPT
 {% endfor -%}
 {% if lb_tcp_ports is defined and lb_tcp_ports -%}
-# Load balancers: one address and one port each, written by the load balancer controller.
+# Load balancers: one address and one port each, written by the load balancer controller. Pods and workers reach
+# a pool address from the internal side, and a pool address that this node holds gets that traffic as input.
 {% for entry in lb_tcp_ports -%}
 -A APPL-INPUT -i {{ external_iface }} -d {{ entry.address }} -p tcp --dport {{ entry.port }} -j ACCEPT
+-A APPL-INPUT -i {{ internal_iface }} -s {{ internal_cidr }} -d {{ entry.address }} -p tcp --dport {{ entry.port }} -j ACCEPT
 {% endfor -%}
 {% endif -%}
 # Forwarding: internal to external (NAT), plus replies. Nothing new from external to internal.

@@ -20,6 +20,7 @@ import datetime
 import json
 import logging
 import os
+import re
 import socket
 import ssl
 import threading
@@ -35,6 +36,7 @@ from appliance_common.pipeline import update_config_data
 
 log = logging.getLogger("lb_controller")
 LOCK_KEY = 0x4C4243  # "LBC"
+LISTENER = re.compile(r"(\d+\.\d+\.\d+\.\d+:\d+)")
 COMPONENT = "appliance-lb-controller"
 DEBOUNCE = 0.5
 
@@ -176,6 +178,13 @@ class Store:
             row = cur.fetchone()
             cur.execute("SELECT namespace, name, state, reason, message, address FROM lb_services")
             services = cur.fetchall()
+            # The haproxy reconciler of a node reports a listener it could not bind (a port that another process holds).
+            cur.execute(
+                "SELECT node_id, error_message FROM config_apply_status "
+                "WHERE app_name = 'haproxy' AND status = 'error' AND error_message LIKE %s",
+                ("%haproxy does not listen on %",),
+            )
+            apply_errors = cur.fetchall()
         if not iptables or not row:
             raise RuntimeError("the haproxy and iptables data are not seeded yet")
         pool = (row[0] or {}).get("lb_pool") or ""
@@ -183,8 +192,13 @@ class Store:
         addresses = lb.pool_addresses(pool) if pool else ([vip] if vip else [])
         if not addresses:
             raise RuntimeError("no external address is known yet")
+        missing = {}
+        for node, message in apply_errors:
+            for found in LISTENER.findall(message):
+                missing.setdefault(found, []).append(node)
         return {
             "apps": apps,
+            "missing": missing,
             "scopes": [s for s, _d in iptables],
             "reserved": lb.reserved_ports([d for _s, d in iptables]),
             "addresses": addresses,
@@ -271,6 +285,18 @@ def reconcile(kube, store, last):
         data["reserved"],
         owners=data["owners"],
     )
+    # A listener that a node could not bind keeps its Service active. The Service carries the reason, so the
+    # operator sees which node and port.
+    for x in result["rows"]["listeners"]:
+        nodes_without = data["missing"].get("%s:%d" % (x["address"], x["port"]))
+        info = result["services"]["%s/%s" % (x["namespace"], x["name"])]
+        if nodes_without and not info.get("reason"):
+            info["reason"] = "ListenerMissing"
+            info["message"] = "haproxy on %s does not listen on %s:%d. Another process may hold the port." % (
+                ", ".join(sorted(nodes_without)),
+                x["address"],
+                x["port"],
+            )
     fingerprint = json.dumps(
         {k: result[k] for k in ("services", "lb", "tcp_ports", "rows")}, sort_keys=True, default=str
     )
@@ -281,7 +307,7 @@ def reconcile(kube, store, last):
             now = (info["state"], info.get("reason"), info.get("message"))
             if data["previous"].get(key) == now:
                 continue
-            if info["state"] == "active":
+            if info["state"] == "active" and not info.get("reason"):
                 ports = ", ".join(str(p["port"]) for p in info["ingress"]["ports"])
                 post(kube, by_key[key], "Normal", "Published", "published on %s, ports %s" % (info["address"], ports))
             else:

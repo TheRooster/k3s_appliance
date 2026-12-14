@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 EXTRA_PATH = ["/usr/local/sbin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/bin", "/bin"]
 MANAGED_DIR = "/etc/k8s-appliance/managed"
@@ -111,6 +112,28 @@ class Nginx(App):
         return _result(privileged([find_bin("systemctl"), "reload", "nginx"]))
 
 
+BIND = re.compile(r"^\s*bind\s+(\S+):(\d+)\s*$", re.M)
+LISTEN_WAIT = 5.0  # seconds that a new worker gets to bind its listeners
+
+
+def wanted_binds(config):
+    """The (address, port) pairs that a haproxy config binds, sorted."""
+    return sorted({(a, int(p)) for a, p in BIND.findall(config)})
+
+
+def bound_by(owner, ss_output):
+    """The (address, port) pairs that a process called owner listens on, from `ss -Hltnp`."""
+    found = set()
+    for line in ss_output.splitlines():
+        fields = line.split()
+        if len(fields) < 6 or fields[0] != "LISTEN" or '"%s"' % owner not in line:
+            continue
+        address, _, port = fields[3].rpartition(":")
+        if port.isdigit():
+            found.add((address.strip("[]"), int(port)))
+    return found
+
+
 class Haproxy(App):
     name, binary, version_flags = "haproxy", "haproxy", ("-v",)
     config_path = "/etc/haproxy/haproxy.cfg"
@@ -121,7 +144,29 @@ class Haproxy(App):
     def apply(self):
         # EL9's sample config binds port 5000, which the backend holds, so haproxy is still stopped
         # before the first apply there. reload-or-restart starts it, a plain reload fails.
-        return _result(privileged([find_bin("systemctl"), "reload-or-restart", "haproxy"]))
+        ok, out = _result(privileged([find_bin("systemctl"), "reload-or-restart", "haproxy"]))
+        if not ok:
+            return ok, out
+        with open(self.config_path) as f:
+            return self.listeners(wanted_binds(f.read()))
+
+    def listeners(self, wanted):
+        """A reload reports success when the new worker could not bind a port that another process holds. The old
+        worker then keeps serving the old config. Read the listening sockets, so that case is an error (the
+        reconciler puts the old file back and tries again on its next pass)."""
+        ss = find_bin("ss")
+        if ss is None or not wanted:
+            return True, ""
+        end = time.monotonic() + LISTEN_WAIT
+        while True:
+            done = privileged([ss, "-Hltnp"])
+            missing = [w for w in wanted if w not in bound_by("haproxy", done.stdout)]
+            if not missing or done.returncode != 0 or time.monotonic() >= end:
+                break
+            time.sleep(0.5)
+        if done.returncode != 0 or not missing:
+            return True, ""
+        return False, "haproxy does not listen on %s" % ", ".join("%s:%d" % m for m in missing)
 
 
 class Keepalived(App):

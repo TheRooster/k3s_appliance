@@ -35,8 +35,9 @@ class FakeKube:
 class FakeStore:
     """What Store.read returns for the cluster, and a record of what the controller writes."""
 
-    def __init__(self, pool=None):
+    def __init__(self, pool=None, missing=None):
         self.pool = pool
+        self.missing = missing or {}
         self.writes = []
         self.rows = {}  # key -> (state, reason, message), as lb_services holds them
 
@@ -44,6 +45,7 @@ class FakeStore:
         addresses = lb.pool_addresses(self.pool) if self.pool else [ADMIN_VIP]
         return {
             "apps": APPS,
+            "missing": self.missing,
             "scopes": ["admin1", "admin2"],
             "reserved": lb.reserved_ports([IPTABLES]),
             "addresses": addresses,
@@ -198,3 +200,22 @@ def test_the_watcher_lists_again_after_410_and_wakes_the_loop():
     assert kube.lists == 2
     assert kube.watches == ["1", "2", "9"]
     assert wake.is_set()
+
+
+def test_a_listener_that_a_node_could_not_bind_marks_its_service_and_gets_an_event():
+    kube, store = FakeKube([copy.deepcopy(WEB)]), FakeStore(missing={"%s:9000" % ADMIN_VIP: ["admin2"]})
+    ctl.reconcile(kube, store, None)
+    info = store.writes[0][0]["services"]["shop/web"]
+    assert info["state"] == "active" and info["reason"] == "ListenerMissing"
+    assert "admin2" in info["message"] and "%s:9000" % ADMIN_VIP in info["message"]
+    assert [(e[1], e[2]) for e in kube.events] == [("Warning", "ListenerMissing")]
+    assert len(kube.patches) == 1  # the Service stays published
+
+
+def test_the_mark_goes_when_the_node_binds_the_listener_again():
+    kube, store = FakeKube([copy.deepcopy(WEB)]), FakeStore(missing={"%s:9000" % ADMIN_VIP: ["admin2"]})
+    last = ctl.reconcile(kube, store, None)
+    store.missing = {}
+    ctl.reconcile(kube, store, last)
+    assert store.writes[-1][0]["services"]["shop/web"]["reason"] is None
+    assert [(e[1], e[2]) for e in kube.events] == [("Warning", "ListenerMissing"), ("Normal", "Published")]
