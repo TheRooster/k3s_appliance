@@ -20,8 +20,22 @@ The internal network must be physically separate. Workers trust it during boot.
 3. Copy this repository to the node.
 4. Run `sudo installer/install.sh`.
 
-The installer asks for each missing value. It finds the internal interface when only one other physical
-interface exists. Use `--internal-iface` to choose.
+The installer asks for each missing value. On a terminal with `whiptail` installed (Debian and Ubuntu ship it,
+Rocky needs `dnf install newt`) it shows screens for the mode (new cluster or join), the CIDR, the internal
+interface, the external VIP, the admin user, the password and the HA posture. A review menu lists every value
+and the optional ones (load balancer pool, Postgres data directory). Choose a line to change it. **Continue**
+runs the full validation of the installer as a check run. A refused value shows the message and returns to the
+menu, and nothing on the host changes until the check passes. Without `whiptail`, plain prompts ask for the
+same values.
+
+A node with an earlier install record resumes from it and asks only for what the record lacks. A run with
+every value in flags or a config file shows no screens. `--non-interactive` never asks.
+
+The installer finds the internal interface when only one other physical interface exists. Use
+`--internal-iface` to choose, or pick it on the interface screen.
+
+The join mode asks for the values of the join command from the admin UI (peer, address, SSH key, token). The
+check contacts the peer with the token and removes what it added.
 
 ### Unattended install
 

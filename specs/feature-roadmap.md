@@ -11,7 +11,7 @@ Draft of 2026-12-10. Sizes: S is up to 2 days, M is 3 to 5 days, L is over 1 wee
 | 3 | Node pools | L | 2 |
 | 4 | Apps of manifests per node pool (done) | M | 3 |
 | 5 | Workloads and load balancers | L | 2 |
-| 6 | TUI installer | S to M | nothing |
+| 6 | TUI installer (done) | S to M | nothing |
 | 7 | SSH and disk tools on pre-config workers (done) | M | nothing |
 
 Documentation comes first because it describes the current system. Each later feature updates it.
@@ -130,6 +130,10 @@ taint gets root on an admin node, which holds the etcd CA key. The design needs 
 - Each change is recorded with the user name.
 
 ## 6. TUI installer
+
+Done 2026-12-14. `installer/tui.sh` holds the screens. The review menu runs `install.sh --check --non-interactive` with
+the typed values, so the validation exists once. Tested with the real whiptail under a pseudo terminal
+(`testenv/tests/tuitest.sh`) and with a stub whiptail (`tests/unit/test_tui.py`).
 
 - `install.sh` shows `whiptail` screens when it runs on a terminal and inputs are missing.
 - The screens cover mode (new cluster or join), interfaces, CIDR, external VIP, admin user and password.

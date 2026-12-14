@@ -2,8 +2,8 @@
 # Admin node installer: bootstrap a new cluster (design doc 4.1 and 4.2), or join a running one
 # with the command from the admin UI (design doc 4.3, installer/join.sh).
 #
-# Every input comes from a flag, then the config file, then an interactive prompt. A run with all
-# inputs supplied needs no terminal. The installer validates each input first, then applies
+# Every input comes from a flag, then the config file, then an interactive prompt (whiptail screens when whiptail
+# is installed, installer/tui.sh). A run with all inputs supplied needs no terminal. The installer validates each input first, then applies
 # installer/ansible/site.yml to this host. Its network role assigns the internal static address. Every role converges, so a
 # re-run after a failure, or on a finished node, changes only what differs from the wanted state.
 # A re-run with a different CIDR, interface or address is refused.
@@ -35,7 +35,9 @@ Usage: $0 [--config FILE] [--cidr CIDR] [--external-vip IP] [--admin-user USER]
                      "Admin nodes", "Add admin node". --peer, --address, --pubkey and --token come from it
   --token            "-" reads the join token from stdin, as the command from the admin UI does
   --internal-iface   interface for the internal network (detected when only one candidate exists)
-  --non-interactive  fail on a missing input instead of asking
+  --non-interactive  fail on a missing input instead of asking. On a terminal with whiptail installed, a fresh node
+                     with inputs missing gets whiptail screens (mode, interfaces, addresses, admin user, a review
+                     menu). Without whiptail, plain prompts ask for the missing inputs
   --check            read and validate every input, print the plan, then stop (changes nothing)
   --diff             with --check, also run the Ansible play in check mode and show what it would change
 
@@ -118,6 +120,11 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 # first and leaves out /usr/local/bin, where etcd and k3s live).
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 . "$HERE/lib.sh"
+. "$HERE/tui.sh"
+
+# On a terminal with whiptail, a fresh node with inputs still missing gets screens in place of the prompts below.
+TUI_DONE=""
+if tui_wanted; then tui_main; fi
 
 if [ "$MODE" = join ]; then
   . "$HERE/join.sh"
@@ -171,7 +178,7 @@ ask ADMIN_USER "Admin UI user name"
 if [ ! -f "$STATE_DIR/admin-user-created" ]; then ask ADMIN_PASSWORD "Admin UI password (8 characters or more)" secret; fi
 ask HA_POSTURE "HA posture (single or ha3)"
 [ -z "$MISSING" ] || die "missing input(s):$MISSING. Pass them as flags or in --config FILE."
-if [ -z "$PG_DATA_DIR" ] && interactive; then
+if [ -z "$PG_DATA_DIR" ] && [ -z "$TUI_DONE" ] && interactive; then
   read -r -p "Postgres data directory (empty for the default): " PG_DATA_DIR
 fi
 

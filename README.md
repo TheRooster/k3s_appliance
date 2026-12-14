@@ -25,7 +25,8 @@ On a fresh machine, from a copy of this repository:
 sudo installer/install.sh
 ```
 
-The installer asks for the internal network, the external address and the first UI user. Then open
+The installer asks for the internal network, the external address and the first UI user, on whiptail screens
+when whiptail is installed. Then open
 `https://EXTERNAL_VIP:8443/ui/`, the dashboard. Apps are on `/ui/apps/` and node and pool actions on `/ui/admin/`. All pages ask for a
 login. The certificate is self-signed.
 
