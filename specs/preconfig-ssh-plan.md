@@ -24,8 +24,10 @@
 - Disks carry `name`, `size_bytes`, `rotational` and the ids `uuid` (filesystem), `serial` and `wwn`. Pre-config names a
   mount by one of them (`pools.disk_id`), and `alpine_ops.write_fstab` formats an empty device and writes the
   filesystem UUID to fstab.
-- `write_fstab` decides that a device is empty from `blkid` output alone. busybox `blkid` prints nothing for a disk
-  that holds a partition table, so a partitioned disk would be formatted. Step S3 closes this before partitions exist.
+- `write_fstab` decides that a device is empty from `blkid` output alone. S0 shows that busybox 1.38 `blkid` prints
+  `PTTYPE` for a disk with a partition table and `PARTUUID` for an empty partition. Neither is empty output, so a
+  partitioned disk is not formatted by accident, but an empty partition ends in "no filesystem UUID" and an exit.
+  Step S3 tests for `TYPE=` instead.
 
 ## Design
 
@@ -65,8 +67,8 @@ first member of a volume). It also gains `fstype` when `blkid` reports one. The 
 
 - Pool match rules count `kind: disk` entries only (and entries with no `kind`, which older nodes post), so a partition
   never counts as a disk in `min_disks` or the size and solid state rules.
-- A device that holds a filesystem is not formatted. A device that has partitions, or that another device holds (a PV, a
-  RAID member), is refused with a message, because `blkid` does not see that.
+- A device that holds a filesystem (`TYPE=` in `blkid`) is not formatted. A device with a partition table (`PTTYPE=`), or
+  that another device holds (`/sys/block/<dev>/holders` is not empty: a PV, a RAID member), is refused with a message.
 
 ### Boot of a configured worker
 
@@ -83,9 +85,7 @@ filesystem UUID. Workers boot from the network every time, so this runs on every
 
 ## Steps
 
-S0. Facts on a live discovery boot (VM): which packages install from the manifest repository and how long they take,
-    what busybox `blkid` prints for a partition (`PARTUUID`?) and for a partitioned disk, `/sys` for dm and md
-    devices, and the test worker with 2 extra disks. Check: a note in this file, no code.
+S0 (done 2026-12-13, results below). Facts on a live worker VM. Check: a note in this file, no code.
 S1. Migration, key validation, the 3 routes, unit tests. Check: the API refuses each bad key form.
 S2. `discover.sh`: sshd, tools, key refresh, re-report. Backend parses `ssh` and `kind`. Check: the VM test logs in
     with a key from an admin node, password login fails, and removing the key stops `sshd` within 60 seconds.
@@ -95,6 +95,34 @@ S4. LVM and RAID on boot, in `alpine_ops`. Check: a worker with an LV and a RAID
     and keeps its data.
 S5. Admin UI: the keys panel and the pre-config changes. Check: page and script served, ids exist, one look in a browser.
 S6. `sshtest.sh` end to end, `docs/operations.md` and `docs/architecture.md`, roadmap status. Check: the test passes.
+
+## S0 results
+
+Run on the worker `kube-7` (Alpine 3.25.0, kernel 7.3.7-1-virt, busybox 1.38) through a privileged pod that entered
+the host namespaces, with loop devices as disks. The worker has no real disk, so the VM test needs extra disks
+(`WORKER_DISK` gives one, S2 extends it to 3).
+
+- Repository: `https://dl-cdn.alpinelinux.org/alpine/v3.25/main`, reachable through the admin node. `apk add` of
+  `openssh parted sfdisk util-linux e2fsprogs xfsprogs lvm2 mdadm` took 53 seconds, 119 packages, 77.9 MiB. The root is
+  tmpfs, so the packages use RAM. A worker with under 1 GiB of RAM needs a smaller set. The first `apk add` is `openssh`
+  alone, so `sshd` starts early.
+- Before the install the image has busybox `blkid`, `lsblk` (limited), `findfs`. It has no `parted`, `sfdisk`,
+  `wipefs`, `mdadm`, `lvm`, `sshd`.
+- Modules for loop, device mapper and md load on demand. `modprobe -n` does not exist in busybox.
+- `blkid`: a disk with a table prints `PTUUID` and `PTTYPE`. A partition prints `UUID` and `TYPE` when it holds a
+  filesystem and only `PARTUUID` when empty. An empty LV and an empty md array print nothing.
+- Partitions: `/sys/block/<disk>/<disk>pN` exists, and `/sys/class/block/<name>/partition` holds the number.
+  `findfs PARTUUID=<id>` resolves an empty partition.
+- LVM: `/sys/block/dm-N/dm/name` is `vg-lv` and `dm/uuid` starts with `LVM-`. The device is `/dev/mapper/<name>`.
+  A PV partition lists `dm-N` in its `holders`.
+- RAID: `/sys/block/mdN/md/uuid` holds the array UUID (`48785113-c8c5-3531-9b69-75118a35385a`), the same 32 hex digits
+  as `mdadm --detail --export` shows as `MD_UUID`. mdadm is not needed to read it. A member lists `mdN` in its
+  `holders`. After `mdadm --assemble --scan` the device is `md0` or another number, so the UUID names the array.
+- `ssh-keygen -A` makes the host keys in under a second. `ssh-keygen -lf` gives `SHA256:...` for the ed25519 key.
+  `sshd -t` passes with the default config. `root` has the shell `/bin/sh`.
+
+Consequence for the design: discovery reads everything from `/sys` and busybox `blkid`, so the first post needs no
+package. `util-linux` `lsblk -J` would be shorter, but it arrives 53 seconds late, so there is one code path.
 
 ## Limits and risks
 
