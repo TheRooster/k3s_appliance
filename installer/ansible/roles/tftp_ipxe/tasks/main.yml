@@ -30,12 +30,24 @@
     mode: "0755"
 
 # Every admin node serves the controller's copy, so all of them hand out the same binary.
-- name: Download the arm64 iPXE binary
+- name: Download the iPXE release archive
   ansible.builtin.get_url:
-    url: "{{ ipxe_arm64_url }}"
-    dest: "{{ ipxe_download_dir }}/ipxe-arm64.efi"
+    url: https://github.com/ipxe/ipxe/releases/download/{{ ipxe_release }}/ipxeboot.tar.gz
+    dest: "{{ ipxe_download_dir }}/ipxeboot-{{ ipxe_release }}.tar.gz"
     mode: "0644"
-    checksum: "sha256:{{ ipxe_arm64_sha256 }}"
+    checksum: "sha256:{{ ipxe_release_sha256 }}"
+  when: is_controller
+
+- name: Extract the arm64 iPXE binary
+  ansible.builtin.shell: |
+    set -e
+    new="$(mktemp)"; trap 'rm -f "$new"' EXIT
+    tar -xzOf {{ ipxe_download_dir }}/ipxeboot-{{ ipxe_release }}.tar.gz ipxeboot/arm64/ipxe.efi > "$new"
+    cmp -s "$new" {{ ipxe_download_dir }}/ipxe-arm64.efi && exit 0
+    install -m 0644 "$new" {{ ipxe_download_dir }}/ipxe-arm64.efi
+    echo changed
+  register: tftp_ipxe_extract
+  changed_when: "'changed' in tftp_ipxe_extract.stdout"
   when: is_controller
 
 - name: Copy the arm64 iPXE binary from the controller
