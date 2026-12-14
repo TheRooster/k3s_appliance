@@ -80,9 +80,9 @@ def _node_id(value):
         return None
 
 
-def parse_pre_config(body, disks):
-    """Validate the operator's pre-config. disks is the set of disk identifiers the node reported
-    (pools.disk_id): a filesystem UUID, a serial or a WWN, which survive a reboot."""
+def parse_pre_config(body, disks, used=frozenset()):
+    """Validate the operator's pre-config. disks is the set of device identifiers the node reported (pools.disk_id),
+    which survive a reboot. used is the subset that another device uses, and a mount may not name one."""
     if not isinstance(body, dict):
         raise Invalid("JSON object required")
     os_name = body.get("os")
@@ -97,7 +97,10 @@ def parse_pre_config(body, disks):
             raise Invalid("each mount must be an object")
         disk, point, fs = m.get("disk"), m.get("mountpoint"), m.get("fstype", "ext4")
         if not isinstance(disk, str) or disk not in disks:
-            raise Invalid("disk %r was not reported by the node. A disk is named by uuid:, serial: or wwn:" % (disk,))
+            raise Invalid("disk %r was not reported by the node. A device is named by uuid:, partuuid:, lv:, md:, "
+                          "serial: or wwn:" % (disk,))
+        if disk in used:
+            raise Invalid("%s has partitions or is part of another device. Mount one of those instead" % disk)
         check_mountpoint(point)
         if fs not in FS_CHOICES:
             raise Invalid("fstype must be one of: %s" % ", ".join(FS_CHOICES))
@@ -110,6 +113,12 @@ def parse_pre_config(body, disks):
 
 def _disk_ids(hw):
     return {i for i in (pools.disk_id(d) for d in (hw or {}).get("disks", [])) if i}
+
+
+def _used_ids(hw):
+    """The ids of the devices that something else uses (a disk with partitions, a PV, a RAID member). A mount of one
+    would format a device under the volumes on top of it."""
+    return {i for i in (pools.disk_id(d) for d in (hw or {}).get("disks", []) if not pools.is_free(d)) if i}
 
 
 @bp.get("")
@@ -194,7 +203,7 @@ def set_pre_config(node):
             return jsonify(error="unknown node"), 404
         hw, label, status, old_pool = row
         try:
-            pre = parse_pre_config(body, _disk_ids(hw))
+            pre = parse_pre_config(body, _disk_ids(hw), _used_ids(hw))
             typed = parse_hostname(body)
             pool = parse_pool_name(body) or old_pool
         except Invalid as exc:

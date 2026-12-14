@@ -128,20 +128,42 @@ def parse_pool(body, creating):
     return out
 
 
+# The id fields of a device and the prefix of each in a mount: what survives a reboot. A filesystem UUID goes first,
+# then what names an empty device: the PARTUUID of a partition, the device mapper name of an LVM volume, the UUID of
+# a RAID array, the serial or WWN of a disk.
+ID_FIELDS = (("uuid", "uuid"), ("partuuid", "partuuid"), ("lv", "lv"), ("md_uuid", "md"), ("serial", "serial"),
+             ("wwn", "wwn"))
+
+
 def disk_id(disk):
-    """A name for a disk that survives a reboot: its filesystem UUID, else its serial or WWN. None when
-    discovery found none of them, and then no mount can name the disk."""
-    for field in ("uuid", "serial", "wwn"):
+    """A name for a device that survives a reboot (see ID_FIELDS). None when discovery found none of them, and then
+    no mount can name the device."""
+    for field, prefix in ID_FIELDS:
         if isinstance(disk, dict) and isinstance(disk.get(field), str) and disk[field]:
-            return "%s:%s" % (field, disk[field])
+            return "%s:%s" % (prefix, disk[field])
     return None
+
+
+def is_disk(entry):
+    """True for a whole disk. Nodes from before partitions were reported send no kind, and they send disks only."""
+    return not isinstance(entry, dict) or entry.get("kind", "disk") == "disk"
+
+
+# Signatures of a device that belongs to a volume or an encrypted container, even while the volume is not assembled.
+MEMBER_TYPES = ("linux_raid_member", "LVM2_member", "crypto_LUKS", "zfs_member", "isw_raid_member", "ddf_raid_member")
+
+
+def is_free(entry):
+    """True when nothing else uses the device: no partition table (the partitions are the devices to use), no holder
+    (a PV or RAID member belongs to the volume on top) and no member signature."""
+    return not entry.get("ptable") and not entry.get("held") and entry.get("fstype") not in MEMBER_TYPES
 
 
 def pool_matches(rules, mac, vendor, facts):
     """True when the hardware meets every rule. A pool without rules never matches."""
     if not rules:
         return False
-    disks = facts.get("disks") or []
+    disks = [d for d in facts.get("disks") or [] if is_disk(d)]
     gpus = facts.get("gpus") or []
     checks = {
         "arch": lambda v: facts.get("arch") == v,
@@ -181,14 +203,15 @@ def disk_fits(entry, disk):
 
 
 def suggest_mounts(template, disks):
-    """One suggestion per template entry: the first unused, identifiable disk that fits. An entry with no
-    disk gets disk None, and the operator picks one. The result is a starting point the operator can change."""
+    """One suggestion per template entry: the first unused, identifiable whole disk that fits and that nothing else
+    uses. An entry with no disk gets disk None, and the operator picks one, a partition or a volume too. The result
+    is a starting point the operator can change."""
     used, out = set(), []
     for entry in template:
         found = None
         for d in disks:
             ident = disk_id(d)
-            if ident and ident not in used and disk_fits(entry, d):
+            if ident and ident not in used and is_disk(d) and is_free(d) and disk_fits(entry, d):
                 found = ident
                 break
         if found:

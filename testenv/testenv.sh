@@ -11,7 +11,7 @@
 #   external address 192.168.105.12. WORKER_MAC sets the worker MAC, WORKER=2 runs a second worker beside the first.
 #   WORKER_FW=efi boots the x86_64 worker with UEFI firmware in place of SeaBIOS. Homebrew's x86 edk2
 #   has no PXE, so it uses Debian's OVMF (package ovmf) from OVMF_DIR (default .state/ovmf).
-#   WORKER_DISK=1 gives the x86_64 worker a blank 1 GiB data disk with the serial TESTDISK1.
+#   WORKER_DISK=N gives the x86_64 worker N blank 1 GiB data disks with the serials TESTDISK1 to TESTDISKN.
 #   WORKER_ARCH=aarch64 runs an arm64 worker (HVF). The prebuilt arm64 edk2 has no network stack,
 #   so WORKER_EFI_APP names an arm64 iPXE EFI binary that the firmware starts from a FAT disk.
 set -euo pipefail
@@ -181,8 +181,14 @@ cmd_worker() {
           -netdev "vde,id=int,sock=$VDE_SOCK")
   local disk=()
   if [ -n "${WORKER_DISK:-}" ]; then
-    [ -f "$STATE/$WORKER_NAME-data.qcow2" ] || qemu-img create -q -f qcow2 "$STATE/$WORKER_NAME-data.qcow2" 1G
-    disk=(-drive if=none,id=data,format=qcow2,file="$STATE/$WORKER_NAME-data.qcow2" -device virtio-blk-pci,drive=data,serial=TESTDISK1)
+    # WORKER_DISK=N gives N blank 1 GiB data disks with the serials TESTDISK1 to TESTDISKN. The first image keeps the
+    # name that earlier tests used.
+    local i img
+    for i in $(seq "$WORKER_DISK"); do
+      img="$STATE/$WORKER_NAME-data.qcow2"; [ "$i" = 1 ] || img="$STATE/$WORKER_NAME-data$i.qcow2"
+      [ -f "$img" ] || qemu-img create -q -f qcow2 "$img" 1G
+      disk+=(-drive if=none,id=data$i,format=qcow2,file="$img" -device virtio-blk-pci,drive=data$i,serial=TESTDISK$i)
+    done
   fi
   if [ "${WORKER_ARCH:-x86_64}" = aarch64 ]; then
     [ -f "${WORKER_EFI_APP:-}" ] || { echo "WORKER_EFI_APP must name an arm64 iPXE EFI binary" >&2; return 1; }

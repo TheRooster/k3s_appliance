@@ -57,6 +57,9 @@ def _number(body, field, kind):
 
 # A filesystem UUID, serial or WWN as discover.sh sends it: letters, digits and . _ - only.
 DISK_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+DISK_KINDS = ("disk", "partition", "lvm", "raid")
+# A server with 24 disks of 4 partitions each, and the LVM volumes and RAID arrays on top.
+MAX_DISK_ENTRIES = 256
 MODEL = re.compile(r"^[ -~]{1,128}$")
 
 
@@ -67,15 +70,41 @@ def parse_disk(d):
     out = {"name": d["name"]}
     if "size_bytes" in d:
         out["size_bytes"] = _number(d, "size_bytes", int)
-    if "rotational" in d:
-        if not isinstance(d["rotational"], bool):
-            raise Invalid("rotational must be true or false")
-        out["rotational"] = d["rotational"]
-    for field in ("uuid", "serial", "wwn"):
+    for field in ("rotational", "ptable", "held"):
+        if field in d:
+            if not isinstance(d[field], bool):
+                raise Invalid("%s must be true or false" % field)
+            out[field] = d[field]
+    # kind and parent are left out by nodes that only know disks, and then the entry is a disk.
+    if "kind" in d:
+        if d["kind"] not in DISK_KINDS:
+            raise Invalid("disk kind must be one of: %s" % ", ".join(DISK_KINDS))
+        out["kind"] = d["kind"]
+    if "parent" in d:
+        if not isinstance(d["parent"], str) or not DISK.fullmatch(d["parent"]):
+            raise Invalid("disk parent must be a device name such as sda")
+        out["parent"] = d["parent"]
+    for field in ("uuid", "partuuid", "lv", "md_uuid", "fstype", "serial", "wwn"):
         if field in d:
             if not isinstance(d[field], str) or not DISK_ID.match(d[field]):
                 raise Invalid("disk %s must be 1 to 128 characters of letters, digits, . _ -" % field)
             out[field] = d[field]
+    return out
+
+
+SSH_STATES = ("installing", "no-keys", "ready")
+HOST_KEY = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
+
+
+def parse_ssh(value):
+    """The SSH facts of a pre-config node: state, whether the disk tools are installed, the host key fingerprint."""
+    if not isinstance(value, dict) or value.get("state") not in SSH_STATES or not isinstance(value.get("tools"), bool):
+        raise Invalid("ssh needs a state (%s) and tools (true or false)" % ", ".join(SSH_STATES))
+    out = {"state": value["state"], "tools": value["tools"]}
+    if "host_key" in value:
+        if not isinstance(value["host_key"], str) or not HOST_KEY.match(value["host_key"]):
+            raise Invalid("ssh host_key must be a SHA256 fingerprint")
+        out["host_key"] = value["host_key"]
     return out
 
 
@@ -117,14 +146,16 @@ def parse_discovery(body):
         facts["arch"] = body["arch"]
     if "disks" in body:
         disks = body["disks"]
-        if not isinstance(disks, list) or len(disks) > 64:
-            raise Invalid("disks must be a list of at most 64 objects")
+        if not isinstance(disks, list) or len(disks) > MAX_DISK_ENTRIES:
+            raise Invalid("disks must be a list of at most %d objects" % MAX_DISK_ENTRIES)
         facts["disks"] = [parse_disk(d) for d in disks]
     if "gpus" in body:
         gpus = body["gpus"]
         if not isinstance(gpus, list) or len(gpus) > 8:
             raise Invalid("gpus must be a list of at most 8 objects")
         facts["gpus"] = [parse_gpu(g) for g in gpus]
+    if "ssh" in body:
+        facts["ssh"] = parse_ssh(body["ssh"])
     if "model" in body:
         if not isinstance(body["model"], str) or not MODEL.match(body["model"]):
             raise Invalid("model must be 1 to 128 printable characters")

@@ -114,3 +114,44 @@ def test_parse_pool_needs_a_dns_label_name_only_when_creating():
             pools.parse_pool(bad, creating=True)
     with pytest.raises(pools.Invalid):
         pools.parse_pool({"name": "x", "os": "windows"}, creating=True)
+
+
+# Devices as discover.sh reports them since partitions, volumes and arrays are listed too.
+SDA = {"name": "sda", "kind": "disk", "size_bytes": 500 * GIB, "rotational": False, "serial": "S1", "ptable": True}
+SDA1 = {"name": "sda1", "kind": "partition", "size_bytes": 100 * GIB, "partuuid": "p-1", "parent": "sda"}
+SDA2 = {"name": "sda2", "kind": "partition", "size_bytes": 400 * GIB, "partuuid": "p-2", "uuid": "u-2",
+        "fstype": "ext4"}
+LV = {"name": "dm-0", "kind": "lvm", "size_bytes": 50 * GIB, "lv": "vg0-data"}
+RAID = {"name": "md0", "kind": "raid", "size_bytes": 900 * GIB, "md_uuid": "48785113c8c535319b6975118a35385a"}
+
+
+def test_every_kind_of_device_has_an_id_that_survives_a_reboot():
+    assert pools.disk_id(SDA) == "serial:S1"
+    assert pools.disk_id(SDA1) == "partuuid:p-1"
+    assert pools.disk_id(SDA2) == "uuid:u-2"  # a filesystem UUID goes first
+    assert pools.disk_id(LV) == "lv:vg0-data"
+    assert pools.disk_id(RAID) == "md:48785113c8c535319b6975118a35385a"
+
+
+def test_a_disk_rule_counts_whole_disks_only():
+    facts = dict(FACTS, disks=[SDA, SDA1, SDA2, LV, RAID])
+    assert pools.pool_matches({"min_disks": 1}, MAC, "", facts)
+    assert not pools.pool_matches({"min_disks": 2}, MAC, "", facts)
+    # A node from before partitions were reported sends no kind, and each entry is a disk.
+    assert pools.pool_matches({"min_disks": 2}, MAC, "", FACTS)
+
+
+def test_a_used_device_is_not_free():
+    assert not pools.is_free(SDA)  # a partition table
+    assert not pools.is_free({"name": "vdb1", "held": True})
+    for kind in ("linux_raid_member", "LVM2_member", "crypto_LUKS"):
+        assert not pools.is_free({"name": "vdb", "fstype": kind})
+    assert pools.is_free(SDA1) and pools.is_free({"name": "vdb", "fstype": "ext4", "uuid": "u"})
+
+
+def test_suggestions_pick_free_whole_disks_and_leave_partitions_and_volumes_to_the_operator():
+    template = [{"mountpoint": "/a", "fstype": "ext4"}, {"mountpoint": "/b", "fstype": "ext4"}]
+    free = {"name": "sdb", "kind": "disk", "size_bytes": GIB, "serial": "S2"}
+    out = pools.suggest_mounts(template, [SDA, SDA1, SDA2, LV, RAID, free])
+    assert out == [{"disk": "serial:S2", "mountpoint": "/a", "fstype": "ext4"},
+                   {"disk": None, "mountpoint": "/b", "fstype": "ext4"}]
