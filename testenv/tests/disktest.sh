@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# SSH and disk tools on pre-config workers, step S3 (specs/preconfig-ssh-plan.md), on the Debian test cluster. The
-# worker boots into discovery with 3 data disks. Over SSH it gets partitions, an LVM volume group with 2 volumes and a
-# RAID1 array. Checks: the facts name every kind with its ids, pre-config refuses a device that another device uses,
-# accepts partitions, volumes and arrays, and a boot mounts an empty and a formatted partition by UUID without touching
-# the partition table, and keeps the data over a second boot.
+# SSH and disk tools on pre-config workers, steps S3 and S4 (specs/preconfig-ssh-plan.md), on the Debian test cluster.
+# The worker boots into discovery with 3 data disks. Over SSH it gets partitions, an LVM volume group with 2 volumes and
+# a RAID1 array. Checks: the facts name every kind with its ids, pre-config refuses a device that another device uses,
+# accepts partitions, volumes and arrays. A boot mounts 5 devices: an empty and a formatted partition, an empty volume,
+# an empty array and a volume that holds a filesystem (named by its UUID, so the volume group must start first). The
+# partition table, the PV and the RAID member stay untouched, and a second boot keeps the data on all of them.
 # SKIP_DEPLOY=1 skips the copy and the install run. Stops at the first failure.
 set -u -o pipefail
 cd "$(dirname "$0")/../.." || exit 1
@@ -112,25 +113,29 @@ check "the message names the device" "$(api -X PUT -d "$(mounts serial:TESTDISK1
 MD=$(dev md0 md_uuid)
 check "partitions, a volume and an array are accepted" "$(put_pre "$(mounts "uuid:$(dev vda1 uuid)" "partuuid:$(dev vda2 partuuid)" lv:vgt-data "md:$MD")")" 200
 
-echo "=== a boot mounts the 2 partitions"
+echo "=== a boot mounts 5 devices"
 V1=$(dev vda1 uuid); V2=$(dev vda2 partuuid)
-check "pre-config of the 2 partitions" "$(put_pre "$(mounts "uuid:$V1" "partuuid:$V2")")" 200
+VF=$(row "(select d ->> 'uuid' from jsonb_array_elements(hw_facts -> 'disks') d where d ->> 'lv' = 'vgt-full')")
+check "the volume with a filesystem has a uuid" "$([ -n "$VF" ] && echo yes)" yes
+check "pre-config of 5 devices" "$(put_pre "$(mounts "uuid:$V1" "partuuid:$V2" lv:vgt-data "md:$MD" "uuid:$VF")")" 200
 check "reboot" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/nodes/$ID/reboot)" 200
 sleep 30
 wait_until 1800 "the worker is active and Ready" "configured"
 FSTAB=$(onworker 'cat /etc/fstab')
-check "fstab has the 2 UUIDs" "$(echo "$FSTAB" | grep -cE '^UUID=[0-9a-f-]+ /m[01] ext4')" 2
-# The stock Alpine fstab has /dev/cdrom and /dev/usbdisk lines, so only the lines for the 2 mounts count.
-check "fstab names no device for the 2 mounts" "$(echo "$FSTAB" | grep -E ' /m[01] ' | grep -c '^/dev/')" 0
-check "both are mounted" "$(onworker 'grep -cE " /m[01] ext4 " /proc/mounts')" 2
+check "fstab has the 5 UUIDs" "$(echo "$FSTAB" | grep -cE '^UUID=[0-9a-f-]+ /m[0-4] ext4')" 5
+# The stock Alpine fstab has /dev/cdrom and /dev/usbdisk lines, so only the lines for the 5 mounts count.
+check "fstab names no device for the 5 mounts" "$(echo "$FSTAB" | grep -E ' /m[0-4] ' | grep -c '^/dev/')" 0
+check "all 5 are mounted" "$(onworker 'grep -cE " /m[0-4] ext4 " /proc/mounts')" 5
 check "the empty partition got a filesystem" "$(onworker 'blkid /dev/vda2' | grep -c 'TYPE="ext4"')" 1
 check "the partition table is untouched" "$(onworker 'dd if=/dev/vda bs=512 skip=1 count=1 2>/dev/null | head -c 8')" "EFI PART"
 check "no filesystem was made on the disk itself" "$(onworker 'blkid /dev/vda | grep -c TYPE=')" 0
 # busybox blkid knows neither LVM nor RAID signatures, so the sectors are read.
 check "the PV is untouched" "$(onworker 'dd if=/dev/vdb bs=512 skip=1 count=1 2>/dev/null | head -c 8')" "LABELONE"
 check "the RAID member is untouched" "$(onworker 'dd if=/dev/vdc1 bs=1 skip=4096 count=4 2>/dev/null | od -An -tx1 | tr -d " "')" "fc4e2ba9"
-U2=$(onworker 'blkid /dev/vda2' | sed -n 's/.* UUID="\([^"]*\)".*/\1/p')
-onworker 'echo kept > /m1/marker; sync' >/dev/null
+check "the volume group and the array are active" "$(onworker 'ls /dev/mapper/vgt-data /dev/mapper/vgt-full >/dev/null 2>&1 && grep -c "^md" /proc/mdstat')" 1
+FSU=$(onworker 'grep -E " /m[0-4] ext4 " /proc/mounts | cut -d" " -f1,2 | sort | cut -d" " -f2 | tr "\n" " "; blkid | sed -n "s/.* UUID=\"\([^\"]*\)\".*/\1/p" | sort | tr "\n" " "')
+onworker 'for p in /m1 /m2 /m3 /m4; do echo kept-$p > $p/marker; done; sync' >/dev/null
+check "a marker on each of the 4 writable mounts" "$(onworker 'cat /m1/marker /m2/marker /m3/marker /m4/marker | tr "\n" " "')" "kept-/m1 kept-/m2 kept-/m3 kept-/m4 "
 
 echo "=== a second boot keeps the data"
 # The reboot API serves only nodes that wait for pre-config, so a joined worker restarts through a privileged pod.
@@ -142,7 +147,9 @@ sleep 60
 booted_again() { [ -n "$(onworker 'cat /proc/sys/kernel/random/boot_id')" ] && [ "$(onworker 'cat /proc/sys/kernel/random/boot_id')" != "$BOOT1" ]; }
 wait_until 1800 "the worker booted again" booted_again
 wait_until 1800 "the worker is active and Ready again" "configured"
-check "the marker is there" "$(onworker 'cat /m1/marker')" kept
-check "the filesystem is the same" "$(onworker 'blkid /dev/vda2' | sed -n 's/.* UUID="\([^"]*\)".*/\1/p')" "$U2"
+check "all 5 are mounted again" "$(onworker 'grep -cE " /m[0-4] ext4 " /proc/mounts')" 5
+check "the markers are there" "$(onworker 'cat /m1/marker /m2/marker /m3/marker /m4/marker | tr "\n" " "')" "kept-/m1 kept-/m2 kept-/m3 kept-/m4 "
+check "the mounts and the filesystems are the same" "$(onworker 'grep -E " /m[0-4] ext4 " /proc/mounts | cut -d" " -f1,2 | sort | cut -d" " -f2 | tr "\n" " "; blkid | sed -n "s/.* UUID=\"\([^\"]*\)\".*/\1/p" | sort | tr "\n" " "')" "$FSU"
+check "the PV is still untouched" "$(onworker 'dd if=/dev/vdb bs=512 skip=1 count=1 2>/dev/null | head -c 8')" "LABELONE"
 sql "delete from worker_ssh_keys" >/dev/null
 echo "=== DISKTEST END"

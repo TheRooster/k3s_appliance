@@ -255,11 +255,58 @@ def _holders(dev):
         return []
 
 
+# Kernel modules for volume groups and RAID. On a diskless node they sit in the modloop, which mounts late.
+VOLUME_MODULES = ["dm_mod", "md_mod", "raid0", "raid1", "raid10", "raid456"]
+
+
+def _volume_members():
+    """The kinds of LVM and RAID member among the block devices. Disks and partitions only: a volume or an array
+    is not a member of itself."""
+    found = set()
+    try:
+        names = sorted(os.listdir(SYS_CLASS_BLOCK))
+    except OSError:
+        return found
+    for name in names:
+        if name.startswith(("loop", "ram", "dm-", "md", "sr", "fd", "nbd")):
+            continue
+        kind = _member_signature("/dev/" + name)
+        if kind in ("LVM2_member", "linux_raid_member"):
+            found.add(kind)
+    return found
+
+
+def activate_volumes():
+    """Start the RAID arrays and the LVM volume groups on the disks, so that a mount can name a volume or an array,
+    or a filesystem that lives on one. The tools come in only when a member exists, because they use about 10 MiB of
+    the RAM that a diskless node has. RAID starts first, since an array can be a physical volume. Each step is safe
+    to run again."""
+    found = _volume_members()
+    if not found:
+        return
+    _wait_for_modules()
+    for name in VOLUME_MODULES:
+        _run(["modprobe", name], check=False)
+    if "linux_raid_member" in found:
+        install_package("mdadm")
+        # No config file exists on a diskless node, so the arrays are listed from the members themselves.
+        config = _run(["mdadm", "--examine", "--scan"], check=False).stdout
+        _write_if_changed("/tmp/mdadm.conf", config)
+        _run(["mdadm", "--assemble", "--scan", "--run", "--config=/tmp/mdadm.conf"], check=False)
+    if "LVM2_member" in found or "linux_raid_member" in found:
+        install_package("lvm2")
+        _run(["vgscan", "--mknodes"], check=False)
+        _run(["vgchange", "-ay"], check=False)
+    _run(["mdev", "-s"], check=False)
+
+
 def write_fstab(mounts):
     """mounts: list of {disk, mountpoint, fstype}, disk being uuid:, partuuid:, lv:, md:, serial: or wwn: and a
     value. An empty device gets a filesystem, a device that already holds one is left alone. A device with a
     partition table, a holder or a volume member signature is refused. fstab entries use the filesystem UUID and
     never a device name, because device names change between boots."""
+    if mounts:
+        activate_volumes()
     for m in mounts:
         disk, point, fs = m["disk"], m["mountpoint"], m["fstype"]
         if fs not in FS_TOOLS or not point.startswith("/"):
@@ -314,13 +361,19 @@ K3S_MODULES = ["br_netfilter", "nf_conntrack", "nf_tables", "nft_compat", "nft_c
                "xt_mark", "xt_MASQUERADE", "xt_nat", "vxlan"]
 
 
-def _load_kernel_modules():
-    """On a diskless node the modules sit in the modloop, which mounts late. Wait for it, then load."""
+def _wait_for_modules():
+    """On a diskless node the modules sit in the modloop, which mounts late. Wait for it."""
+    if DRY:
+        return
     moddir = "/lib/modules/" + os.uname().release
     for _ in range(60):
         if os.path.isdir(moddir):
             break
         time.sleep(1)
+
+
+def _load_kernel_modules():
+    _wait_for_modules()
     print("+ modprobe " + " ".join(K3S_MODULES), flush=True)
     for name in K3S_MODULES:
         done = subprocess.run(["modprobe", name], capture_output=True, text=True)

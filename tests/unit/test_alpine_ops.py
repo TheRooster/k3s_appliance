@@ -287,3 +287,72 @@ def test_a_member_that_blkid_does_not_show_is_never_formatted(ops, monkeypatch):
     with pytest.raises(SystemExit, match="LVM2_member"):
         ops.write_fstab([{"disk": "sdb", "mountpoint": "/data", "fstype": "ext4"}])
     assert not any(c[0].startswith("mkfs") for c in calls)
+
+
+def activate(ops, monkeypatch, members, config="ARRAY /dev/md/a metadata=1.2 UUID=1:2:3:4\n"):
+    """activate_volumes with the given member kinds. Returns the commands that ran, in order."""
+    calls = []
+
+    def run(argv, env=None, check=True):
+        calls.append(argv)
+        return ops_done(argv, config if argv[:2] == ["mdadm", "--examine"] else "")
+
+    monkeypatch.setattr(ops, "_run", run)
+    monkeypatch.setattr(ops, "_volume_members", lambda: set(members))
+    monkeypatch.setattr(ops, "install_package", lambda name: calls.append(["apk", name]))
+    ops.activate_volumes()
+    return calls
+
+
+def test_no_member_means_no_package_and_no_command(ops, monkeypatch):
+    assert activate(ops, monkeypatch, []) == []
+
+
+def test_an_array_is_assembled_before_the_volume_groups_start(ops, monkeypatch):
+    written = []
+    monkeypatch.setattr(ops, "_write_if_changed", lambda path, text: written.append((path, text)))
+    calls = activate(ops, monkeypatch, ["linux_raid_member", "LVM2_member"])
+    names = [" ".join(c) for c in calls]
+    assert names.index("apk mdadm") < names.index("mdadm --examine --scan")
+    assemble = next(i for i, n in enumerate(names) if n.startswith("mdadm --assemble"))
+    assert names.index("mdadm --examine --scan") < assemble < names.index("vgchange -ay")
+    assert "apk lvm2" in names and names[-1] == "mdev -s"
+    assert written == [("/tmp/mdadm.conf", "ARRAY /dev/md/a metadata=1.2 UUID=1:2:3:4\n")]
+
+
+def test_a_volume_group_alone_needs_no_mdadm(ops, monkeypatch):
+    names = [" ".join(c) for c in activate(ops, monkeypatch, ["LVM2_member"])]
+    assert "apk lvm2" in names and "vgchange -ay" in names
+    assert not any("mdadm" in n for n in names)
+
+
+def test_an_array_alone_still_starts_the_volume_groups_that_may_sit_on_it(ops, monkeypatch):
+    names = [" ".join(c) for c in activate(ops, monkeypatch, ["linux_raid_member"])]
+    assert "apk mdadm" in names and "vgchange -ay" in names
+
+
+def test_the_volume_modules_load_before_any_tool_runs(ops, monkeypatch):
+    names = [" ".join(c) for c in activate(ops, monkeypatch, ["LVM2_member"])]
+    assert names[0] == "modprobe dm_mod" and "modprobe raid1" in names
+
+
+def test_volume_members_come_from_disks_and_partitions_only(ops, monkeypatch, tmp_path):
+    for name in ("vda", "vda1", "vdb", "dm-0", "md0", "loop0", "sr0"):
+        (tmp_path / name).mkdir()
+    kinds = {"/dev/vda1": "LVM2_member", "/dev/vdb": "linux_raid_member", "/dev/dm-0": "LVM2_member",
+             "/dev/md0": "LVM2_member", "/dev/vda": ""}
+    monkeypatch.setattr(ops, "SYS_CLASS_BLOCK", str(tmp_path))
+    monkeypatch.setattr(ops, "_member_signature", lambda dev: kinds.get(dev, ""))
+    assert ops._volume_members() == {"LVM2_member", "linux_raid_member"}
+    kinds["/dev/vda1"] = kinds["/dev/vdb"] = ""
+    assert ops._volume_members() == set()  # a volume or an array never counts as a member of itself
+
+
+def test_write_fstab_starts_the_volumes_first_and_only_when_a_mount_exists(ops, monkeypatch):
+    seen = []
+    monkeypatch.setattr(ops, "activate_volumes", lambda: seen.append("activate"))
+    ops.write_fstab([])
+    assert seen == []
+    with pytest.raises(SystemExit):
+        ops.write_fstab([{"disk": "uuid:x", "mountpoint": "bad", "fstype": "ext4"}])
+    assert seen == ["activate"]
