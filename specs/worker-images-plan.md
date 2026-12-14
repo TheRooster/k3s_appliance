@@ -34,6 +34,20 @@
 8. **UI, 1 to 2 days.** Add an images panel and an image version list on the pool form. Show which nodes still run an older version and need a reboot. Refuse deletion while a pool uses the version. Verify: unit tests, and you check the page in a browser.
 9. **Full test and docs, 2 to 4 days.** Add `imagetest.sh`: upload, assign to a pool, reboot a member, roll back and fail over. Write the operator guide.
 
+## Step 1 results (2026-12-14)
+Each image booted over iPXE on a 4 GB diskless VM, joined k3s v1.37.3 as Ready, and ran a pod that reached DNS, the k3s API and the internet. Debian and Rocky ran on arm64 at native speed, Arch on emulated x86_64. Debian and Rocky on x86_64, and physical hardware, are not tested.
+- Debian 13: root image 175 MB, joined 26 s after kernel start, 3.1 GB RAM free after the join, 2.0 GB writable space.
+- Rocky 9: root image 129 MB, 37 s (25 s on the run before), 3.1 GB free, 781 MB writable space, SELinux enforcing with 0 denials.
+- Arch: root image 335 MB, 71 s, 2.5 GB free, 2.0 GB writable space. Its boot hook keeps the root image in RAM twice.
+
+What the steps must include:
+- Step 3: the appliance adds `BOOTIF` with the MAC that iPXE used. Arch also needs `net.ifnames=0`, or DHCP fails when udev renames the interface.
+- Step 4: the recipes list their kernel arguments, with `cow_spacesize=50%` for Arch. Its 256 MB default is too small for k3s.
+- Step 7: give `/var/lib/rancher` its own tmpfs when no disk is mounted there, because the writable space differs per distro and Rocky's 781 MB holds few container images.
+- Step 7: install k3s with `INSTALL_K3S_SKIP_SELINUX_RPM=true`, then label the k3s binary before the agent starts. The k3s installer otherwise calls `yum`, which the image lacks.
+- Step 7: set the hostname without the `hostname` command, which Arch lacks.
+- The DHCP address stayed the same from iPXE to the booted OS on all three, so the token lease check holds.
+
 ## Risks
 - Trust: an uploaded image runs as root on workers and receives the k3s join token. Upload needs an admin login, an audit record, and validated kernel arguments, because a newline could add iPXE commands.
 - Support: a bad image fails before our hook runs, so the admin page sees only silence. Show "image sent, no report" after a timeout.

@@ -38,7 +38,7 @@ VMNET_CLIENT="${VMNET_CLIENT:-/opt/homebrew/opt/socket_vmnet/bin/socket_vmnet_cl
 EXT_NET=192.168.105   # socket_vmnet default: gateway and DNS .1, DHCP for the rest
 ADMIN_IP="$EXT_NET.$((10 + ADMIN))"
 EXTERNAL_VIP="$EXT_NET.250"   # shared external address for the install config, high to avoid DHCP leases
-ADMIN_MEM="${ADMIN_MEM:-4096}" ADMIN_CPUS=2 ADMIN_DISK=20G WORKER_MEM=2048 WORKER_CPUS=2
+ADMIN_MEM="${ADMIN_MEM:-4096}" ADMIN_CPUS=2 ADMIN_DISK=20G WORKER_MEM="${WORKER_MEM:-2048}" WORKER_CPUS=2
 
 # vde_up: start the internal switch once. Every VM connects to it.
 vde_up() {
