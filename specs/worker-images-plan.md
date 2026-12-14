@@ -1,0 +1,44 @@
+# Support operator-supplied worker images
+
+**Effort (estimate):** 21 to 32 working days. Arch adds about 2 to 3 of them.
+**What you gain:** any systemd distro that meets the image contract works with no new code here, and operators own image rebuilds and security fixes.
+**What you pay:** upload, storage, replication between admin nodes, and support for images we did not build.
+
+## What changes from the first plan
+- Removed: the image build pipeline, GitHub release hosting, the `WORKER_OSES` installer input, and one operation library per distro.
+- Added: a written image contract, a hook bundle with a check script, upload, and replication to every admin node.
+- Unchanged: the prototype, the library split, the boot path work, and Alpine for discovery. Built-in Alpine stays the default.
+
+## The image contract
+- Files per architecture: kernel, initramfs and squashfs root, plus a kernel argument line with a placeholder for the root image URL.
+- The initramfs must fetch the root over HTTP into RAM (`live-boot` on Debian, dracut `livenet` on Rocky, `mkinitcpio-archiso` on Arch). The contract allows a base URL as well as a file URL, because the Arch hook expects its own directory layout.
+- The root needs systemd, DHCP, python3, curl, iptables, filesystem tools, LVM and mdadm. SELinux images also need `k3s-selinux`.
+- The operator installs our hook bundle: one script and one systemd unit that fetch and run the bootstrap script.
+- Workers install no packages at boot, so one `systemd_ops.py` can serve every distro.
+
+## Decisions made
+- Upload is through the admin page, with the same API usable from `curl`.
+- Every upload is a new, unchangeable version. An administrator assigns one version to a node pool, and members get it at their next boot. Assignment reboots nothing.
+- The pool alone decides the image, so the OS field leaves the per-node pre-config form. Existing pools and nodes stay on built-in Alpine.
+- Rollback means assigning the earlier version to the pool. To try a version, put one node in a test pool.
+- Example recipes cover Debian 13, Rocky 9 and Arch. Image files live on the disk of each admin node.
+
+## Steps
+1. **Prototype, 4 to 5 days.** Build Debian, Rocky and Arch images by hand to the contract, boot each over iPXE, and join k3s. Verify: all three nodes Ready, with RAM use recorded. **Stop here for your review.**
+2. **Split the operation library, 2 to 3 days.** Move disk, fstab and report code to `common_ops.py`. Verify: unit tests pass and an Alpine worker still joins.
+3. **Make the boot path image-aware, 2 to 3 days.** `/ipxe/node` picks files and arguments from the version assigned to the node's pool, and discovery stays on Alpine. Verify: Alpine output stays byte-identical, and a missing image prints a clear console error.
+4. **Contract, hook bundle and recipes, 3 to 4 days.** Add `check-image.sh`, which operators run inside the root before packing it. Pin Arch to a dated package snapshot, because it has no releases. Verify: all three recipes pass, and an image without python3 fails with its name.
+5. **Upload and storage, 3 to 4 days.** Store image files on the disk of each admin node, served by the internal nginx (decided). Add a `worker_images` table for names, versions, sums and kernel arguments only, and an API for upload, assign and delete. Upload in chunks, because the backend accepts only 64 KB per request today. Check sha256, file type and free disk space. Verify: a broken upload can never be assigned.
+6. **Replication, 2 to 3 days.** Add a service on each admin node that pulls missing files from a peer and checks sha256. A version can be assigned only when every live admin node has its files. Verify: a failover and a newly joined admin node both serve the image.
+7. **systemd operations, 2 to 4 days.** Write `systemd_ops.py`: services, `udevadm settle`, journald logs, and the `native` snapshotter on an `overlay` root. Verify: join, mounts, reboot and deprovision pass on all three images, with SELinux enforcing on Rocky.
+8. **UI, 1 to 2 days.** Add an images panel and an image version list on the pool form. Show which nodes still run an older version and need a reboot. Refuse deletion while a pool uses the version. Verify: unit tests, and you check the page in a browser.
+9. **Full test and docs, 2 to 4 days.** Add `imagetest.sh`: upload, assign to a pool, reboot a member, roll back and fail over. Write the operator guide.
+
+## Risks
+- Trust: an uploaded image runs as root on workers and receives the k3s join token. Upload needs an admin login, an audit record, and validated kernel arguments, because a newline could add iPXE commands.
+- Support: a bad image fails before our hook runs, so the admin page sees only silence. Show "image sent, no report" after a timeout.
+- Arch: official packages are x86_64 only, so the recipe has no arm64 build. Its newer kernels may break k3s networking sooner than Debian or Rocky.
+- Mixed pools: a version may lack files for a member's architecture. The pool form warns, and the node prints a console error at boot.
+- Unplanned reboots: a power loss after assignment also moves a node to the new version.
+- Disk: versions multiply by architecture and by admin node. The images panel shows disk use, and operators delete unassigned versions.
+- Lease check, boot load on the internal nginx, and the missing test VMs with 17 GB free remain from the first plan.
