@@ -1,6 +1,8 @@
 "use strict";
 let poolList = [];
 
+const LB_STATE = { active: "g", refused: "r", ignored: "m" };
+
 const APP_STATE = { idle: "m", deploying: "a", deployed: "g", failed: "r", deleting: "a" };
 const MANIFEST_STATE = { applied: "g", invalid: "r", checking: "a", deleting: "a" };
 let editingManifest = null, deletingTarget = null, appTimer = null;
@@ -14,7 +16,7 @@ function stateCell(state, colours, message) {
 }
 
 async function loadApps() {
-  const { apps } = await api("GET", "/api/apps");
+  const [{ apps }, lbs] = await Promise.all([api("GET", "/api/apps"), api("GET", "/api/load-balancers")]);
   const body = $("apps"); body.replaceChildren();
   for (const a of apps) {
     const busy = pending(a), tr = document.createElement("tr"), act = td("", "acts");
@@ -27,6 +29,13 @@ async function loadApps() {
         btn("Down", "", () => moveManifest(a, i, 1), busy || i === a.manifests.length - 1), btn("Delete", "danger", () => askDelete(a, m), m.state === "deleting"));
       row.append(td("\u21b3 " + m.name, "mono"), td(""), stateCell(m.state, MANIFEST_STATE, m.message), td("step " + (i + 1)), ma); body.append(row);
     });
+    // The configuration of the load balancers of this app: where each Service port is published and where it goes.
+    for (const s of lbs.services.filter((x) => x.app === a.name)) {
+      const row = document.createElement("tr");
+      const ports = s.listeners.map((l) => l.address + ":" + l.port + " \u2192 NodePort " + l.node_port).join("; ");
+      row.append(td("\u21b3 load balancer " + s.name, "mono"), td(a.pool || "whole cluster"), stateCell(s.state, LB_STATE, s.reason ? s.reason + ": " + (s.message || "") : ""),
+        td(ports || "no address", "mono"), td("")); body.append(row);
+    }
   }
   finish(body, "No app.");
   // Applies, deploys and deletes run in the join service. Look again every 3 seconds until none is pending.

@@ -54,6 +54,17 @@
   </section>
 
   <section class="panel">
+    <div class="head"><h2>Load balancers</h2></div>
+    <p class="note">Services of type LoadBalancer. The controller gives each an address of the pool and opens its ports on the admin nodes.
+      A refused Service shows the reason and the message. Its configuration is under its app.</p>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Service</th><th>App</th><th>State</th><th>Address</th><th>Ports</th><th>Message</th></tr></thead>
+      <tbody id="lbs"></tbody>
+    </table></div>
+    <p id="lb-haproxy" class="note"></p>
+  </section>
+
+  <section class="panel">
     <div class="head"><h2>Config reconcilers</h2></div>
     <div class="scroll"><table class="stack">
       <thead><tr><th>App</th><th>Admin node</th><th>State</th><th>Applied</th><th>Error</th></tr></thead>

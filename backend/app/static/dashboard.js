@@ -1,8 +1,10 @@
 "use strict";
 
+const LB_STATE = { active: "g", refused: "r", ignored: "m" };
+
 async function load() {
-  const [admins, workers, status] = await Promise.all([
-    api("GET", "/api/admin-nodes"), api("GET", "/api/nodes"), api("GET", "/api/status")]);
+  const [admins, workers, status, lbs] = await Promise.all([
+    api("GET", "/api/admin-nodes"), api("GET", "/api/nodes"), api("GET", "/api/status"), api("GET", "/api/load-balancers")]);
 
   $("admin-count").textContent = admins.nodes.length;
   $("admin-lamps").replaceChildren(...admins.nodes.map((n) => lamp(n.hostname, n.internal_ip, "green")));
@@ -37,6 +39,19 @@ async function load() {
   for (const p of status.pools) { const tr = document.createElement("tr"); tr.append(td(p.name), td(p.nodes), td(p.apps)); pools.append(tr); }
   if (status.cluster_apps) { const tr = document.createElement("tr"); tr.append(td("whole cluster"), td(""), td(status.cluster_apps)); pools.append(tr); }
   finish(pools, "No pool.");
+
+  const lb = $("lbs"); lb.replaceChildren();
+  for (const s of lbs.services) {
+    const tr = document.createElement("tr");
+    tr.append(td(s.namespace + "/" + s.name, "mono"), td(s.app || ""), tdNode(pill(s.state, LB_STATE[s.state] || "m")), td(s.address || "", "mono"),
+      td(s.listeners.map((l) => l.port).join(", "), "mono"), td((s.reason ? s.reason + ": " : "") + (s.message || ""), "pre"));
+    lb.append(tr);
+  }
+  finish(lb, "No Service of type LoadBalancer.");
+  const bad = lbs.haproxy.filter((h) => h.status !== "ok");
+  $("lb-haproxy").textContent = bad.length ? "haproxy is not in sync on " + bad.map((h) => h.node).join(", ") + (bad[0].error ? ": " + bad[0].error : "") + "." :
+    lbs.haproxy.length ? "haproxy is in sync on " + lbs.haproxy.map((h) => h.node).join(" and ") + "." : "";
+  $("lb-haproxy").className = bad.length ? "note err" : "note";
 
   const rec = $("reconcilers"); rec.replaceChildren();
   for (const r of status.reconcilers) {
