@@ -3,7 +3,7 @@ import json
 import threading
 
 import pytest
-from test_lb import ADMIN_VIP, APPS, IPTABLES, NODES, PG, WEB, host_svc, svc, tcp
+from test_lb import ADMIN_VIP, APPS, IPTABLES, NODES, PG, WEB, svc, tcp
 
 from appliance_common import lb
 from reconciler import lb_controller as ctl
@@ -101,7 +101,7 @@ def test_a_refused_service_gets_an_event_and_no_ingress():
     ctl.reconcile(kube, store, None)
     assert kube.patches == []
     assert [(e[1], e[2]) for e in kube.events] == [("Warning", "PortReserved")]
-    assert store.writes[0][0]["lb"] == {"listeners": [], "hosts": []}
+    assert store.writes[0][0]["lb"] == {"listeners": []}
 
 
 def test_the_ingress_of_a_refused_service_is_removed():
@@ -144,14 +144,6 @@ def test_an_api_failure_changes_nothing():
     with pytest.raises(OSError):
         ctl.reconcile(kube, store, None)
     assert store.writes == [] and kube.patches == [] and kube.events == []
-
-
-def test_a_service_with_a_host_name_is_refused_until_host_routes_exist():
-    host = host_svc(name="site", host="a.example.com")
-    kube, store = FakeKube([host]), FakeStore()
-    ctl.reconcile(kube, store, None)
-    assert [(e[1], e[2]) for e in kube.events] == [("Warning", "HostRoutesOff")]
-    assert store.writes[0][0]["tcp_ports"] == []
 
 
 def test_a_pool_gives_each_service_an_address_of_the_pool():

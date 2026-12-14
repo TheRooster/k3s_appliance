@@ -14,9 +14,10 @@ These come from the research. Nothing is built before the user confirms them.
 2. It runs on every admin node. A Postgres session advisory lock picks the one writer. It adds 0 packages.
 3. Its database role `lb_ctl` may change only the `lb` key of the haproxy row and `lb_tcp_ports` in the iptables
    rows of `config_data`. A trigger in migration 0018 enforces it, so migration 0011 stays intact.
-4. A Service gets one VIP port per Service port (1024 to 29999, reserved ports refused). With the annotation
-   `appliance.io/hostname` it gets a host route on ports 80 and 443 instead. `appliance.io/tls` is `terminate`
-   (uploaded certificate) or `passthrough`. ACME comes later.
+4. A Service gets one port on its address per Service port (1024 to 29999, 80 and 443, reserved ports refused).
+   Changed 2026-12-13: there are no host routes, no `appliance.io/hostname` and no certificates. An ingress
+   controller deployed as an app serves host names and TLS. It takes a Service of type LoadBalancer on ports 80
+   and 443 like any other. The roadmap keeps a note to explore Gateway API HTTPRoutes in the listener.
 5. Backends are the NodePorts of ready, uncordoned workers in the pool of the app. Addresses come from the Node
    objects, because `node_sync` stores none.
 6. The apps panel moves to its own page, `/ui/apps/`, behind the login. A form that builds a Deployment from an
@@ -65,14 +66,14 @@ L3 (done 2026-12-13). `haproxy.j2` (`bind {{ l.address }}:{{ l.port }}`) and `ip
 L4 (done 2026-12-13). `reconciler/lb_controller.py`: list, watch, relist on HTTP 410, advisory lock, data writes, status patch,
     events. Installer role `lb_controller` (user, service account, RBAC, token, unit). Port mode only. Check:
     steps 1 to 6 and 9 of the test plan.
-L5. Host routes on port 80, the internal VIP rule (L0: pods cannot reach the VIP), and a listener check after
-    each apply (L0: a reload with a bind conflict reports success). Check: step 7, and a pod on the
-    worker reaches the VIP.
-L6. Certificates: table `lb_certs`, upload API in the backend that cannot read keys back, a copy to
-    `/etc/haproxy/certs/lb/` on each admin node (mode 0600), a default certificate, terminate and passthrough.
-    Check: step 8, and the backend role gets a permission error on `SELECT key_pem`.
-L7. Apps page: load balancers per app with state and message, certificate upload. Check: the page shows a refused
-    Service with its message.
+L4b (done 2026-12-13). Host routes dropped. `lb.py`, the controller and the tests lose the host name, TLS and
+    certificate code. Ports 80 and 443 are open to a Service. Migration 0019 drops `lb_hosts`. Steps 7 and 8 of the
+    test plan are gone, and so is step L6.
+L5. The internal VIP rule (L0: pods cannot reach the pool addresses), and a listener check after each apply (L0: a
+    reload with a bind conflict reports success). Check: a pod on the worker reaches a pool address, and a
+    listener that haproxy did not bind shows in `lb_services` and as an Event.
+L7. Apps page: load balancers per app with state and message. Check: the page shows a refused Service with its
+    message.
 L8. Test plan steps 10 and 11, the full `lbtest.sh`, `docs/architecture.md` (service and ports tables),
     `docs/operations.md` and the roadmap status. Check: `lbtest.sh` passes from a fresh cluster.
 
@@ -80,10 +81,10 @@ The test plan (11 steps for `testenv/tests/lbtest.sh`) is section 7 of the resea
 
 ## Limits and risks
 
-- A tenant must not claim port 6443 or the host name of another app. The controller refuses both and writes the
-  reason into an Event and into `lb_services.message`.
+- A tenant must not claim port 6443 or a port of another app on the same address. The controller refuses both and
+  writes the reason into an Event and into `lb_services.message`.
 - A bind conflict may pass `haproxy -c` and the reload. L0 settles it, and L4 checks the listeners after apply.
-- Pods on workers cannot reach the VIP today, because every VIP rule names the external interface. L5 adds the
-  internal rule.
+- Pods on workers cannot reach the pool addresses today, because every rule for them names the external interface.
+  L5 adds the internal rule.
 - A worker that leaves the pool or is deprovisioned drops out of the backends at the next watch event. The status
   stays.

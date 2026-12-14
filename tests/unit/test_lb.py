@@ -109,7 +109,6 @@ def test_the_two_examples_of_the_research():
                 "servers": servers(31000),
             },
         ],
-        "hosts": [],
     }
     assert out["tcp_ports"] == [{"address": A1, "port": p} for p in (9000, 15432, 19187)]
     assert out["services"]["shop/web"]["ingress"] == {
@@ -181,8 +180,6 @@ def test_a_service_of_an_unknown_app_is_ignored():
     "port, reason",
     [
         (22, "PortReserved"),
-        (80, "PortReserved"),
-        (443, "PortReserved"),
         (6443, "PortReserved"),
         (6444, "PortReserved"),
         (10250, "PortReserved"),
@@ -206,13 +203,13 @@ def test_ports_of_the_edges_are_accepted():
 
 
 def test_ports_are_reserved_where_the_appliance_binds_them():
-    assert RESERVED["everywhere"] == {22, 80, 443, 6443, 6444, 10250}
+    assert RESERVED["everywhere"] == {22, 6443, 6444, 10250}
     assert RESERVED["on"] == {ADMIN_VIP: {8080, 8443}}
     other = lb.reserved_ports(
         [{"external_vip": "10.1.1.1", "external_vip_tcp_ports": [9000], "external_tcp_ports": [2222]}]
     )
     assert 2222 in other["everywhere"] and other["on"] == {"10.1.1.1": {9000}}
-    assert lb.reserved_ports([]) == {"everywhere": {80, 443, 6443, 6444, 10250}, "on": {}}
+    assert lb.reserved_ports([]) == {"everywhere": {6443, 6444, 10250}, "on": {}}
 
 
 def test_the_ports_of_the_admin_ui_and_haproxy_are_free_on_a_pool_address():
@@ -395,89 +392,7 @@ def test_pool_addresses():
         lb.pool_addresses("192.168.105.10/32", exclude=["192.168.105.10"])
 
 
-def host_svc(
-    name="site", host="shop.example.com", tls="none", ports=None, app="shop", created="2026-01-01T00:00:00Z", **extra
-):
-    notes = {"appliance.io/hostname": host}
-    if tls:
-        notes["appliance.io/tls"] = tls
-    return svc(
-        "shop",
-        name,
-        ports or [tcp(80, 31080, "http"), tcp(443, 31443, "https")],
-        app=app,
-        created=created,
-        notes=dict(notes, **extra),
-    )
-
-
-def test_a_host_route_uses_the_http_port_and_publishes_80():
-    out = run([host_svc()])
-    assert out["lb"]["listeners"] == [] and out["tcp_ports"] == [{"address": A1, "port": 80}]
-    (route,) = out["lb"]["hosts"]
-    assert (route["host"], route["tls"], route["id"]) == ("shop.example.com", "none", "shop_site")
-    assert route["http"] == servers(31080) and route["https"] == servers(31443)
-    assert out["services"]["shop/site"]["ingress"]["ports"] == [{"port": 80, "protocol": "TCP"}]
-
-
-def test_host_routes_find_ports_by_number_when_unnamed():
-    out = run([host_svc(ports=[tcp(80, 31080), tcp(443, 31443)])])
-    assert out["lb"]["hosts"][0]["http"] == servers(31080)
-
-
-def test_other_ports_of_a_host_service_stay_dedicated():
-    out = run([host_svc(ports=[tcp(80, 31080, "http"), tcp(9100, 31100)])])
-    assert [x["port"] for x in out["lb"]["listeners"]] == [9100]
-    assert out["lb"]["hosts"][0]["https"] is None
-
-
-def test_terminate_needs_a_certificate_for_the_host():
-    item = host_svc(tls="terminate")
-    state = run([item])["services"]["shop/site"]
-    assert (state["state"], state["reason"]) == ("refused", "NoCertificate")
-    ok = run([item], cert_hosts={"shop.example.com"})
-    assert ok["services"]["shop/site"]["ingress"]["ports"] == [
-        {"port": 80, "protocol": "TCP"},
-        {"port": 443, "protocol": "TCP"},
-    ]
-    assert ok["lb"]["hosts"][0]["tls"] == "terminate"
-
-
-def test_passthrough_needs_an_https_port_and_no_http_port():
-    out = run([host_svc(tls="passthrough", ports=[tcp(443, 31443, "https")])])
-    (route,) = out["lb"]["hosts"]
-    assert route["http"] is None and route["https"] == servers(31443)
-    state = run([host_svc(tls="passthrough", ports=[tcp(80, 31080, "http")])])["services"]["shop/site"]
-    assert state["reason"] == "NoHttpsPort"
-
-
-def test_a_host_route_without_an_http_port_is_refused():
-    state = run([host_svc(ports=[tcp(9100, 31100)])])["services"]["shop/site"]
-    assert state["reason"] == "NoHttpPort"
-
-
-@pytest.mark.parametrize(
-    "host",
-    [
-        "Shop.example.com",
-        "*.example.com",
-        "-a.example.com",
-        "a..example.com",
-        "a_b.example.com",
-        "shop.example.com\nbind *:22",
-        "a b",
-        "",
-        "x" * 64 + ".com",
-    ],
-)
-def test_bad_host_names_never_reach_the_data(host):
-    out = run([host_svc(host=host)])
-    assert out["services"]["shop/site"]["reason"] == "BadHostname"
-    assert out["lb"]["hosts"] == []
-
-
 def test_bad_annotation_values_are_refused():
-    assert run([host_svc(tls="maybe")])["services"]["shop/site"]["reason"] == "BadAnnotation"
     assert (
         run([svc("shop", "x", [tcp(9000, 31000)], notes={"appliance.io/proxy-protocol": "v1"})])["services"]["shop/x"][
             "reason"
@@ -491,29 +406,12 @@ def test_proxy_protocol_v2_is_carried_to_the_listener():
     assert out["lb"]["listeners"][0]["proxy_protocol"] is True
 
 
-def test_a_host_name_belongs_to_one_service():
-    older = host_svc(name="a", created="2026-01-01T00:00:00Z")
-    newer = host_svc(name="b", app="db", created="2026-02-01T00:00:00Z")
-    out = run([newer, older])
-    assert out["services"]["shop/a"]["state"] == "active"
-    assert out["services"]["shop/b"]["reason"] == "HostnameInUse"
-    assert [h["id"] for h in out["lb"]["hosts"]] == ["shop_a"]
-    kept = run([newer, older], owners={"hosts": {"shop.example.com": "shop/b"}})
-    assert kept["services"]["shop/b"]["state"] == "active"
-
-
 def test_limits_per_app_and_in_total(monkeypatch):
     many = [svc("shop", "s%d" % i, [tcp(9000 + i, 31000 + i)], created="2026-01-01T00:00:%02dZ" % i) for i in range(12)]
     out = run(many)
     assert sum(1 for s in out["services"].values() if s["state"] == "active") == lb.MAX_LISTENERS_PER_APP
     refused = [s for s in out["services"].values() if s["state"] == "refused"]
     assert len(refused) == 2 and all(s["reason"] == "TooManyPorts" for s in refused)
-    hosts = [
-        host_svc(name="h%d" % i, host="h%d.example.com" % i, created="2026-01-01T00:%02d:00Z" % i) for i in range(22)
-    ]
-    out = run(hosts)
-    assert len(out["lb"]["hosts"]) == lb.MAX_HOSTS_PER_APP
-    assert sum(1 for s in out["services"].values() if s["reason"] == "TooManyHosts") == 2
     monkeypatch.setattr(lb, "MAX_LISTENERS", 2)
     spread = [
         svc("shop", "a", [tcp(9000, 31000)], app="shop"),
@@ -610,19 +508,6 @@ def test_the_data_renders_into_text_for_haproxy(tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-def test_a_host_route_sits_on_the_address_of_its_service():
-    first = host_svc(name="a", host="a.example.com", **{"appliance.io/address": A3})
-    second = host_svc(name="b", host="b.example.com", tls="terminate")
-    out = run([first, second], cert_hosts={"b.example.com"})
-    assert {h["host"]: h["address"] for h in out["lb"]["hosts"]} == {"a.example.com": A3, "b.example.com": A1}
-    assert out["tcp_ports"] == [
-        {"address": A1, "port": 80},
-        {"address": A1, "port": 443},
-        {"address": A3, "port": 80},
-    ]
-    assert out["services"]["shop/a"]["ingress"]["ip"] == A3
-
-
 # --- the shipped templates, rendered the way the reconcilers render them (no trim_blocks)
 
 HAPROXY_DATA = {"bind_address": "192.0.2.10", "bind_port": 8080, "maxconn": 4096}
@@ -655,7 +540,7 @@ def golden(name):
 def test_haproxy_without_load_balancers_renders_the_old_file_byte_for_byte():
     old = golden("haproxy_no_lb.cfg")
     assert shipped("haproxy", HAPROXY_DATA) == old
-    assert shipped("haproxy", dict(HAPROXY_DATA, lb={"listeners": [], "hosts": []})) == old
+    assert shipped("haproxy", dict(HAPROXY_DATA, lb={"listeners": []})) == old
     assert shipped("haproxy", dict(HAPROXY_DATA, lb_pool="192.0.2.240/29")) == old
 
 
@@ -686,11 +571,21 @@ def test_iptables_opens_each_address_and_port_of_the_load_balancers():
     assert text == old.replace(marker, block + marker)
 
 
-def test_host_routes_can_be_switched_off():
-    svc_ = host_svc(name="a", host="a.example.com")
-    on = run([svc_])["services"]["shop/a"]
-    assert on["state"] == "active"
-    off = lb.plan([svc_], NODES, APPS, POOL, RESERVED, host_routes=False)
-    assert (off["services"]["shop/a"]["state"], off["services"]["shop/a"]["reason"]) == ("refused", "HostRoutesOff")
-    assert off["lb"] == {"listeners": [], "hosts": []} and off["tcp_ports"] == []
-    assert lb.plan([WEB], NODES, APPS, POOL, RESERVED, host_routes=False)["services"]["shop/web"]["state"] == "active"
+def test_the_web_ports_are_open_to_a_service():
+    web = svc("shop", "ingress", [tcp(80, 31080, "http"), tcp(443, 31443, "https")], externalTrafficPolicy="Cluster")
+    out = run([web])
+    assert out["services"]["shop/ingress"]["state"] == "active"
+    assert [x["port"] for x in out["lb"]["listeners"]] == [443, 80]
+    assert out["tcp_ports"] == [{"address": A1, "port": 80}, {"address": A1, "port": 443}]
+
+
+def test_other_ports_below_1024_stay_refused():
+    for port in (79, 81, 442, 1023):
+        state = run([svc("shop", "x", [tcp(port, 31000)])])["services"]["shop/x"]
+        assert (state["state"], state["reason"]) == ("refused", "PortReserved")
+
+
+def test_a_host_name_annotation_changes_nothing():
+    plain = svc("shop", "x", [tcp(9000, 31000)])
+    noted = svc("shop", "x", [tcp(9000, 31000)], notes={"appliance.io/hostname": "a.example.com"})
+    assert run([noted]) == run([plain])

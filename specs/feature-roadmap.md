@@ -103,20 +103,18 @@ Service from an image, replicas, ports, environment, volumes and a node pool is 
 would write manifests into an app.
 
 5b. Load balancers through a custom cloud controller manager (CCM). A controller on the admin nodes watches
-Services of type `LoadBalancer`, and only those. For each one it builds a load balancer in haproxy on the
-external VIP and writes the address to `status.loadBalancer.ingress`. A Service is published in one of two ways:
+Services of type `LoadBalancer`, and only those. For each port of a Service it builds a TCP listener in haproxy
+on an address of the pool that the operator reserved, and writes the address to
+`status.loadBalancer.ingress`. Ports 80 and 443 are open to a Service, so an ingress controller deployed as an
+app serves host names and TLS. Ports 22, 6443 and the admin ports of the VIP are refused. Worker addresses come
+from DHCP, so the backend list must follow them. The research on how to build the CCM is in
+`specs/ccm-research.md`. The steps follow from it.
 
-- Its own TCP port. This works for HTTP and other TCP protocols.
-- A host name on ports 80 and 443. haproxy picks the backend from the `Host` header or the TLS server name.
+Changed 2026-12-13: no host routes in the load balancers and no certificates. An ingress does that work.
 
-A host name on 443 either ends TLS in haproxy, with an uploaded certificate, or passes TLS through to the pod.
-Ports 22, 6443 and 8443 are refused, and a host name is unique across Services. Uploaded private keys are stored
-where only the root service and haproxy read them. Worker addresses come from DHCP, so the backend list must
-follow them. The research on how to build the CCM is in `specs/ccm-research.md`. The steps follow from it.
-
-Decided: both ports and host names.
-
-Decided: the first version takes uploaded certificates only. ACME comes in a later version.
+Explore later: expand the load balancer listener to handle Gateway API `HTTPRoute` objects, so haproxy routes by
+host name and path without an ingress controller. It needs the Gateway API CRDs, a watch on `Gateway` and
+`HTTPRoute`, and a decision on TLS termination (certificates and ACME come back in that design).
 
 ## Security constraint for 4 and 5
 

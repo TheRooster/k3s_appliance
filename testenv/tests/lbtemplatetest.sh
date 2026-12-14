@@ -41,7 +41,7 @@ PY
 vm 1 "cat > /tmp/lbset.py" < /tmp/lbset.py; rm -f /tmp/lbset.py
 setdata() { # APP SCOPE KEY JSON
   printf '%s' "$4" | vm 1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/lb_ctl_db_password) PYTHONPATH=/opt/k8s-appliance/lib python3 /tmp/lbset.py $1 $2 $3' 2>&1 | tail -1"; }
-LB='{"listeners": [{"id": "test_pg_15432", "address": "'$ADDR'", "port": '$PORT', "check_port": null, "proxy_protocol": false, "servers": [{"name": "pg", "addr": "10.10.0.1", "port": 5432}]}], "hosts": []}'
+LB='{"listeners": [{"id": "test_pg_15432", "address": "'$ADDR'", "port": '$PORT', "check_port": null, "proxy_protocol": false, "servers": [{"name": "pg", "addr": "10.10.0.1", "port": 5432}]}]}'
 PORTS='[{"address": "'$ADDR'", "port": '$PORT'}]'
 check "haproxy data written" "$(setdata haproxy global lb "$LB")" True
 for n in 1 2; do check "iptables data of admin$n written" "$(setdata iptables admin$n lb_tcp_ports "$PORTS")" True; done
@@ -55,7 +55,7 @@ check "Postgres answers through the pool address" "$(printf '\000\000\000\010\00
 check "the next port of the address stays closed" "$(nc -z -w 2 $ADDR $((PORT + 1)) >/dev/null 2>&1 && echo yes || echo no)" no
 
 echo "=== no lb data again: back to the old files"
-check "haproxy data cleared" "$(setdata haproxy global lb '{"listeners": [], "hosts": []}')" True
+check "haproxy data cleared" "$(setdata haproxy global lb '{"listeners": []}')" True
 for n in 1 2; do check "iptables data of admin$n cleared" "$(setdata iptables admin$n lb_tcp_ports '[]')" True; done
 wait_until 120 "the old haproxy file is back" "[ \"\$(sum 1 $CFG) \$(sum 2 $CFG)\" = \"$(echo $BASE | cut -d' ' -f1,2)\" ]"
 wait_until 120 "the old rules file is back" "[ \"\$(sum 1 $RULES) \$(sum 2 $RULES)\" = \"$(echo $BASE | cut -d' ' -f3,4)\" ]"

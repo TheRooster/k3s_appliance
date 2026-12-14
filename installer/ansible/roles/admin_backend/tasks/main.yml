@@ -52,7 +52,6 @@
       # Load balancers: the page of an app shows what the controller published.
       - { role: appliance_admin, table: lb_services, privs: SELECT }
       - { role: appliance_admin, table: lb_listeners, privs: SELECT }
-      - { role: appliance_admin, table: lb_hosts, privs: SELECT }
       - { role: appliance_admin, table: manifests, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: appliance_admin, table: config_apply_status, privs: SELECT }
       - { role: appliance_admin, table: login_failures, privs: "SELECT, INSERT, DELETE" }

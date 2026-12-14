@@ -69,7 +69,7 @@ BEGIN
             RAISE EXCEPTION 'port % is outside 1024 to 29999, 80 and 443', port USING ERRCODE = 'check_violation';
           END IF;
           -- sshd, the API server and the kubelet bind every address. The admin UI and haproxy bind the external VIP
-          -- alone. Ports 80 and 443 are host routes. The ports that bind an internal address clash with nothing here.
+          -- alone. Ports 80 and 443 are open to a Service. The ports that bind an internal address clash with nothing here.
           IF port IN (6443, 6444, 10250)
               OR (port NOT IN (80, 443) AND COALESCE(NEW.data -> 'external_tcp_ports', '[]'::jsonb) @> to_jsonb(port))
               OR (entry ->> 'address' = NEW.data ->> 'external_vip'

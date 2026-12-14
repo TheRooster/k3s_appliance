@@ -9,7 +9,7 @@ PW='$(sudo cat /etc/k8s-appliance/secrets/lb_ctl_db_password)'
 # SQL as lb_ctl: prints the result, or the error text on one line.
 lb() { printf '%s\n' "$1" | vm 1 "PGPASSWORD=$PW psql -w -tA -h 10.10.0.1 -U lb_ctl -d kea -v ON_ERROR_STOP=1 2>&1 | tr '\n' ' '"; }
 denied() { lb "$2" | grep -c "$3"; }
-LB='{"listeners": [], "hosts": []}'
+LB='{"listeners": []}'
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
@@ -20,8 +20,8 @@ vm 1 "sudo cat /etc/k8s-appliance/secrets/lb_ctl_db_password" | vm 2 "sudo tee /
 copy_repo 2; d=$(rerun 2); echo "admin2 deploy: $d"; [ -n "$d" ] || { echo "FAIL admin2 deploy"; exit 1; }
 check "admin1 re-run" "$(rerun 1)" changed=0
 fi
-check "migration head" "$(sql 'select version_num from alembic_version')" 0018
-check "tables" "$(sql "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_name like 'lb\_%'")" lb_hosts,lb_listeners,lb_services
+check "migration head" "$(sql 'select version_num from alembic_version')" 0019
+check "tables" "$(sql "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_name like 'lb\_%'")" lb_listeners,lb_services
 check "one secret on both nodes" "$(vm 1 'sudo md5sum < /etc/k8s-appliance/secrets/lb_ctl_db_password')" "$(vm 2 'sudo md5sum < /etc/k8s-appliance/secrets/lb_ctl_db_password')"
 check "lb_ctl logs in" "$(lb 'select current_user')" "lb_ctl "
 sql "update config_data set data = data - 'lb' where app_name = 'haproxy'" >/dev/null
@@ -29,7 +29,7 @@ sql "update config_data set data = data - 'lb_tcp_ports' where app_name = 'iptab
 
 echo "=== what lb_ctl may write"
 check "haproxy lb key" "$(lb "update config_data set data = data || '{\"lb\": $LB}' where app_name = 'haproxy' and scope = 'global'")" "UPDATE 1 "
-check "the key is stored" "$(sql "select data -> 'lb' from config_data where app_name = 'haproxy'")" '{"hosts": [], "listeners": []}'
+check "the key is stored" "$(sql "select data -> 'lb' from config_data where app_name = 'haproxy'")" '{"listeners": []}'
 check "iptables lb_tcp_ports" "$(lb "update config_data set data = data || '{\"lb_tcp_ports\": [{\"address\": \"192.168.105.242\", \"port\": 9000}, {\"address\": \"192.168.105.242\", \"port\": 80}]}' where app_name = 'iptables' and scope = 'admin1'")" "UPDATE 1 "
 check "an empty list" "$(lb "update config_data set data = data || '{\"lb_tcp_ports\": []}' where app_name = 'iptables' and scope = 'admin1'")" "UPDATE 1 "
 
@@ -62,7 +62,7 @@ cat > /tmp/lbpipe.py <<'PY'
 import os, psycopg2
 from appliance_common.pipeline import update_config_data
 conn = psycopg2.connect("host=10.10.0.1 user=lb_ctl dbname=kea")
-print(update_config_data(conn, "haproxy", "global", lambda d: dict(d, lb={"listeners": [], "hosts": [], "n": 1})))
+print(update_config_data(conn, "haproxy", "global", lambda d: dict(d, lb={"listeners": [], "n": 1})))
 PY
 vm 1 "cat > /tmp/lbpipe.py" < /tmp/lbpipe.py
 pipe() { vm 1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/lb_ctl_db_password) PYTHONPATH=/opt/k8s-appliance/lib python3 /tmp/lbpipe.py' 2>&1 | tail -1"; }

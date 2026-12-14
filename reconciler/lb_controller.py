@@ -5,7 +5,7 @@ It publishes the Services of type LoadBalancer through haproxy. Every admin node
 advisory lock picks the one that works. The leader watches Services and Nodes. On each change, and at least every
 LB_INTERVAL seconds (default 30), it lists both, computes the whole result with appliance_common.lb.plan, and writes it:
 
-  1. the tables lb_services, lb_listeners and lb_hosts,
+  1. the tables lb_services and lb_listeners,
   2. the key lb of the haproxy data and the key lb_tcp_ports of each iptables row (the config pipeline renders,
      validates and reloads from there),
   3. status.loadBalancer.ingress of each Service, and an Event when a Service is published or refused.
@@ -37,8 +37,6 @@ log = logging.getLogger("lb_controller")
 LOCK_KEY = 0x4C4243  # "LBC"
 COMPONENT = "appliance-lb-controller"
 DEBOUNCE = 0.5
-# The haproxy template has no host routes yet (step L5).
-HOST_ROUTES = False
 
 
 class Gone(Exception):
@@ -178,8 +176,6 @@ class Store:
             row = cur.fetchone()
             cur.execute("SELECT namespace, name, state, reason, message, address FROM lb_services")
             services = cur.fetchall()
-            cur.execute("SELECT hostname, namespace, name FROM lb_hosts")
-            hosts = cur.fetchall()
         if not iptables or not row:
             raise RuntimeError("the haproxy and iptables data are not seeded yet")
         pool = (row[0] or {}).get("lb_pool") or ""
@@ -195,7 +191,6 @@ class Store:
             "previous": {"%s/%s" % (ns, n): (st, rs, msg) for ns, n, st, rs, msg, _a in services},
             "owners": {
                 "addresses": {"%s/%s" % (ns, n): a for ns, n, st, _r, _m, a in services if st == "active" and a},
-                "hosts": {h: "%s/%s" % (ns, n) for h, ns, n in hosts},
             },
         }
 
@@ -230,18 +225,11 @@ class Store:
                     ),
                 )
             cur.execute("DELETE FROM lb_listeners")
-            cur.execute("DELETE FROM lb_hosts")
             for x in result["rows"]["listeners"]:
                 cur.execute(
                     """INSERT INTO lb_listeners (address, port, namespace, name, node_port, check_port)
                        VALUES (%s, %s, %s, %s, %s, %s)""",
                     (x["address"], x["port"], x["namespace"], x["name"], x["node_port"], x["check_port"]),
-                )
-            for x in result["rows"]["hosts"]:
-                cur.execute(
-                    """INSERT INTO lb_hosts (hostname, namespace, name, app, address, tls)
-                       VALUES (%s, %s, %s, %s, %s, %s)""",
-                    (x["host"], x["namespace"], x["name"], x["app"], x["address"], x["tls"]),
                 )
         # The pipeline renders from the data. A row that already holds the value is left alone, so no hash changes.
         new_lb = result["lb"]
@@ -282,7 +270,6 @@ def reconcile(kube, store, last):
         data["addresses"],
         data["reserved"],
         owners=data["owners"],
-        host_routes=HOST_ROUTES,
     )
     fingerprint = json.dumps(
         {k: result[k] for k in ("services", "lb", "tcp_ports", "rows")}, sort_keys=True, default=str

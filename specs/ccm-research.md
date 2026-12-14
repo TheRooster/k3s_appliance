@@ -551,6 +551,15 @@ other hosts out of the range.
 
 The VMs have no `nc`. Use `timeout 4 bash -c '</dev/tcp/ADDR/PORT'` for a TCP check on them.
 
+## Change of 2026-12-13: no host routes
+
+Host routes (sections 5 and 7, steps 7 and 8, phase L6) are dropped. An ingress controller deployed as an app
+serves host names and TLS, and it takes a Service of type LoadBalancer on ports 80 and 443 like any other. The
+code lost `appliance.io/hostname`, `appliance.io/tls`, `lb_hosts` (migration 0019), the certificate rules and the
+`hosts` part of the `lb` data. Ports 80 and 443 are open to a Service, because the appliance binds neither on an
+external address. Explore later: expand the listener to read Gateway API `HTTPRoute` objects, so haproxy routes by
+host name and path without an ingress controller.
+
 ## Summary
 
 The appliance needs a small controller, not a cloud provider. k3s with `disable: [servicelb]` already starts its

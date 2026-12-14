@@ -26,7 +26,6 @@
       - { role: lb_ctl, table: config_apply_status, privs: SELECT }
       - { role: lb_ctl, table: lb_services, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: lb_ctl, table: lb_listeners, privs: "SELECT, INSERT, UPDATE, DELETE" }
-      - { role: lb_ctl, table: lb_hosts, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: lb_ctl, table: apps, privs: SELECT }
 
 - name: Find nologin

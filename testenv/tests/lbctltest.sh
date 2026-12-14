@@ -89,6 +89,22 @@ for p in 15432 19187; do
   done
 done
 
+echo "=== the web ports"
+check "ports 80 and 443" "$(call PUT /api/apps/lbweb/manifests/4b-edge "$(body "$(service edge 80,443)")")" 200
+wait_state lbweb 4b-edge applied
+wait_until 90 "edge gets an address" "svcip edge | grep -qE '$POOLRE'"
+EIP=$(svcip edge)
+check "edge is active" "$(lbstate edge)" "active -"
+for p in 80 443; do
+  wait_until 120 "port $p answers" "[ \"\$(curl -s --max-time 5 http://$EIP:$p/)\" = hello-lb ]"
+  for n in 1 2; do
+    check "admin$n opens $EIP:$p" "$(vm $n "sudo iptables -S APPL-INPUT | grep -cE -- '-d $EIP/32 .*--dport $p -j ACCEPT'")" 1
+  done
+done
+check "a host name annotation changes nothing" "$(kc "annotate svc edge appliance.io/hostname=shop.test --overwrite" | grep -c annotated)" 1
+sleep 5
+check "edge stays active" "$(lbstate edge)" "active -"
+
 echo "=== both admin nodes"
 wait_until 120 "haproxy applied on both nodes" "[ \"\$(sql \"select count(distinct s.applied_hash) || ',' || count(*) from config_apply_status s join config_rendered r on r.app_name = s.app_name and r.app_version = s.app_version where s.app_name = 'haproxy' and s.status = 'ok' and s.applied_hash = r.hash\")\" = 1,2 ]"
 wait_until 120 "iptables applied on both nodes" "[ \"\$(sql \"select count(*) from config_apply_status s join config_rendered r on r.app_name = s.app_name and r.app_version = s.app_version and r.scope = s.node_id where s.app_name = 'iptables' and s.status = 'ok' and s.applied_hash = r.hash\")\" = 2 ]"
