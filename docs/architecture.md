@@ -77,6 +77,9 @@ sequenceDiagram
     A->>W: iPXE script, Alpine kernel and overlay
     alt First boot
         W->>A: Report hardware, then heartbeat
+        W->>A: GET /inventory/ssh-keys (each heartbeat)
+        O-->>W: SSH as root, prepare disks
+        W->>A: Report the new disks
         O->>A: Save pre-config, press Reboot
         A->>W: Connect to the reboot port
     else Configured node
@@ -87,6 +90,12 @@ sequenceDiagram
 ```
 
 The backend checks each worker request against the DHCP lease of its MAC address. A boot token works once.
+
+A worker in discovery runs `discover.sh`. It starts `sshd` while the admin page holds at least one public key, and
+installs the disk tools in the background. Every 30 seconds it rebuilds its facts (disks, partitions, LVM volumes,
+RAID arrays, `sshd` state and host key fingerprint) and posts them again when they changed. A configured worker
+starts its RAID arrays and volume groups, then mounts by UUID. Before it formats a device it reads the first
+sectors, because busybox `blkid` shows no partition table and no LVM or RAID signature.
 
 ## Configuration pipeline
 

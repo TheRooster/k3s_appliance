@@ -86,10 +86,12 @@ A hostname is one lowercase DNS label and is unique among all workers and admin 
 worker joined: deprovision the worker and boot it again. Pool numbers only grow, so a removed name is not reused.
 Workers set up before hostnames existed keep the name `node-` and the first 8 characters of their ID.
 
-A mount names its disk by filesystem UUID, or by serial or WWN when the disk has no filesystem yet. A disk with
-none of these cannot be mounted. `/etc/fstab` on the worker lists `UUID=` entries only.
+A mount names its device by filesystem UUID, partition GUID, LVM volume name, RAID array UUID, or by serial or WWN
+when a disk has no filesystem yet. A device with none of these cannot be mounted. `/etc/fstab` on the worker lists
+`UUID=` entries only. To make partitions, volumes or arrays first, store an SSH key and log in to the waiting
+worker (see `docs/operations.md`, "Prepare the disks of a waiting worker").
 
-A disk with no filesystem and no partition table gets a new filesystem (`ext4` or `xfs`). The boot script does
-not format a disk that already holds data. A worker keeps no OS on disk, so every boot repeats the network boot.
+A device with no filesystem, no partition table and no LVM or RAID signature gets a new filesystem (`ext4` or
+`xfs`). The boot script does not format a device that already holds data. A worker keeps no OS on disk, so every boot repeats the network boot.
 
 A discovered node with no pre-config is deleted after 24 hours without contact and without a DHCP lease.

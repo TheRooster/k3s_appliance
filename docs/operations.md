@@ -68,6 +68,30 @@ it, the pool is the external VIP alone. The pool addresses move with the VIP whe
 A Service is ignored until it carries the label `appliance/app`, which the apps page adds to every Service that it
 applies. A Service applied by hand with `kubectl` stays pending.
 
+## Prepare the disks of a waiting worker
+
+A worker that waits for pre-config accepts SSH logins as `root`, so partitions, LVM volumes and RAID arrays can be
+made by hand before the first configured boot.
+
+1. Store a public key under **Worker SSH keys** in `/ui/admin/`. Use the `.pub` file of the key. A change reaches a
+   waiting worker within 30 seconds. With no key stored, the worker runs no SSH server.
+2. Find the worker under **Workers**. The **SSH** column shows `ssh root@ADDRESS` and the host key fingerprint of
+   this boot. Compare the fingerprint with the one `ssh` prints, because the key is new on every boot.
+   The column reads `installing tools` for about a minute after boot, then `no key stored` or the command.
+3. Log in from an admin node, which has the internal address. The worker has `parted`, `sfdisk`, `wipefs`,
+   `e2fsprogs`, `xfsprogs`, `lvm2` and `mdadm`. A diskless guest has no udev: after `sfdisk` run `mdev -s` to
+   create the partition nodes.
+4. The worker reports its devices again within 30 seconds. **Pre-config** then lists disks, partitions, LVM
+   volumes and RAID arrays with kind, size and filesystem. A disk with partitions, a physical volume and a RAID
+   member are greyed out, because another device uses them. Mount the partition, volume or array instead.
+
+A device is named by its filesystem UUID, its partition GUID, its volume name (`lv:vg-name`), its array UUID
+(`md:`), or the serial or WWN of a disk. At every boot the worker starts its RAID arrays and volume groups before
+it mounts. A device with a filesystem is never formatted. A device with no filesystem, no partition table, no
+volume signature and no holder gets the filesystem chosen in pre-config. Pool rules count whole disks only.
+
+A configured worker runs no SSH server. Its keys and tools are gone after the first configured boot.
+
 ## Remove a worker
 
 On the admin page, press **Deprovision** in the worker row. The node is drained and powered off, and its record is deleted. Its

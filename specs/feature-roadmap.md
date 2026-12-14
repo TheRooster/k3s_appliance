@@ -12,7 +12,7 @@ Draft of 2026-12-10. Sizes: S is up to 2 days, M is 3 to 5 days, L is over 1 wee
 | 4 | Apps of manifests per node pool (done) | M | 3 |
 | 5 | Workloads and load balancers | L | 2 |
 | 6 | TUI installer | S to M | nothing |
-| 7 | SSH and disk tools on pre-config workers | M | nothing |
+| 7 | SSH and disk tools on pre-config workers (done) | M | nothing |
 
 Documentation comes first because it describes the current system. Each later feature updates it.
 
@@ -150,7 +150,7 @@ hardware.
 - The node reports its disks again after the operator changes them, so pre-config offers the current disks.
 - Configured workers get no `sshd` from this feature.
 
-Decided: pre-config accepts partitions and LVM volumes as well as whole disks.
+Done 2026-12-13 (specs/preconfig-ssh-plan.md). Decided: pre-config accepts partitions and LVM volumes as well as whole disks.
 
 - Discovery reports partitions, LVM volumes and RAID arrays with size, filesystem type and UUID.
 - Every boot of a configured worker assembles RAID arrays and activates volume groups before mounting.

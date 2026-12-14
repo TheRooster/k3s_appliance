@@ -31,7 +31,7 @@
       <small>Sets the pool's OS, suggested mounts and the next hostname. Reboot each node afterwards.</small>
     </div>
     <div class="scroll"><table class="stack">
-      <thead><tr><th></th><th>Node</th><th>Pool</th><th>IP</th><th>Hardware</th><th>State</th><th>Pre-config</th><th>Seen</th><th></th></tr></thead>
+      <thead><tr><th></th><th>Node</th><th>Pool</th><th>IP</th><th>Hardware</th><th>SSH</th><th>State</th><th>Pre-config</th><th>Seen</th><th></th></tr></thead>
       <tbody id="nodes"></tbody>
     </table></div>
     <form id="pre" class="card" hidden>
@@ -75,6 +75,22 @@
       <fieldset><legend>Suggested mounts. The first unused disk that fits gets each one. The operator can change them.</legend>
         <div id="pool-mounts"></div></fieldset>
       <button class="primary">Save pool</button> <button type="button" id="pool-cancel">Cancel</button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <div class="head"><h2>Worker SSH keys</h2><button id="add-key" class="act primary">Add key</button></div>
+    <p><small>A worker that waits for pre-config accepts these keys for <code>root</code>, so partitions, volumes and arrays can be made by hand.
+      A change reaches a waiting worker within 30 seconds. With no key stored, the worker runs no SSH server. A configured worker has none.</small></p>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Label</th><th>Type</th><th>Fingerprint</th><th>Added by</th><th>Added</th><th></th></tr></thead>
+      <tbody id="ssh-keys"></tbody>
+    </table></div>
+    <form id="key-form" class="card" hidden>
+      <h3>Add a public key</h3>
+      <label>Label <input id="key-label" name="label" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._@\-]{0,63}" placeholder="alice-laptop" required></label>
+      <label>Public key <textarea id="key-text" name="key" rows="3" maxlength="2048" placeholder="ssh-ed25519 AAAA... (one line, the .pub file)" required></textarea></label>
+      <button class="primary">Save key</button> <button type="button" id="key-cancel">Cancel</button>
     </form>
   </section>
 

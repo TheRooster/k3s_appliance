@@ -79,6 +79,9 @@ lvcreate -y -L 300M -n data vgt >/dev/null
 lvcreate -y -L 100M -n full vgt >/dev/null
 mkfs.ext4 -q /dev/vgt/full
 mdadm --create /dev/md0 --metadata=1.2 --level=1 --raid-devices=2 --run /dev/vdc1 /dev/vdc2 >/dev/null 2>&1
+# The array and the empty volume lie over the sectors of an earlier run, so they start with no filesystem.
+mdadm --wait /dev/md0 >/dev/null 2>&1 || true
+wipefs -af /dev/md0 /dev/vgt/data >/dev/null
 echo setup done
 SH
 # vm drops stderr, so call the ssh wrapper here to see why a login fails. The worker is a slow TCG guest that is still

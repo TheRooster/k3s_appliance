@@ -91,10 +91,10 @@ S2. `discover.sh`: sshd, tools, key refresh, re-report. Backend parses `ssh` and
     with a key from an admin node, password login fails, and removing the key stops `sshd` within 60 seconds.
 S3. Disk model and the format guard: facts, `pools.disk_id`, pool rules, `alpine_ops._find_disk` and a refusal to format
     a device with partitions or holders. Check: unit tests, then a VM test that a partitioned disk stays untouched.
-S4. LVM and RAID on boot, in `alpine_ops`. Check: a worker with an LV and a RAID1 array mounts both after 2 reboots
+S4 (done). LVM and RAID on boot, in `alpine_ops`. Check: a worker with an LV and a RAID1 array mounts both after 2 reboots
     and keeps its data.
-S5. Admin UI: the keys panel and the pre-config changes. Check: page and script served, ids exist, one look in a browser.
-S6. `sshtest.sh` end to end, `docs/operations.md` and `docs/architecture.md`, roadmap status. Check: the test passes.
+S5 (done). Admin UI: the keys panel and the pre-config changes. Check: page and script served, ids exist, one look in a browser.
+S6 (done). `preconfigtest.sh` end to end, `docs/operations.md` and `docs/architecture.md`, roadmap status. Check: the test passes.
 
 ## S0 results
 

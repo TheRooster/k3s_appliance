@@ -199,8 +199,54 @@ async function deletePool(p) {
 
 const waiting = (n) => n.status === "pre_config" && !n.pre_config;
 
+// What an operator needs to log in to a worker that waits for pre-config: the command, and the host key to compare.
+// The key is new on every boot, so the fingerprint comes from the worker's own report.
+function sshCell(n) {
+  const c = document.createElement("td"), s = (n.hw_facts || {}).ssh;
+  if (n.status !== "pre_config" || !s) return c;
+  const line = document.createElement("div");
+  if (s.state === "ready") {
+    line.className = "mono"; line.textContent = "ssh root@" + n.hw_facts.ip;
+    const fp = document.createElement("small"); fp.className = "mono fp"; fp.textContent = "host key " + (s.host_key || "unknown");
+    c.append(line, fp);
+  } else {
+    line.textContent = s.state === "no-keys" ? "no key stored" : "installing" + (s.tools ? "" : " tools");
+    c.append(line);
+  }
+  return c;
+}
+
+async function loadKeys() {
+  const { keys } = await api("GET", "/api/ssh-keys");
+  const body = $("ssh-keys"); body.replaceChildren();
+  for (const k of keys) {
+    const tr = document.createElement("tr");
+    tr.append(td(k.label), td(k.type), td(k.fingerprint, "mono fp"), td(k.created_by), when(k.created_at));
+    const act = td("", "acts"); act.append(btn("Delete", "danger", () => deleteKey(k))); tr.append(act); body.append(tr);
+  }
+  finish(body, "No key stored. Workers that wait for pre-config run no SSH server.");
+}
+
+async function deleteKey(k) {
+  say("");
+  if (!confirm("Delete key " + k.label + "?\nWaiting workers stop accepting it within 30 seconds. Open sessions stay open.")) return;
+  try { await api("DELETE", "/api/ssh-keys/" + encodeURIComponent(k.label)); say("Key " + k.label + " deleted", "ok"); await loadKeys(); }
+  catch (e) { say(e.message, "err"); }
+}
+
+$("add-key").onclick = () => { $("key-form").reset(); $("key-form").hidden = false; $("key-label").focus(); };
+$("key-cancel").onclick = () => { $("key-form").hidden = true; };
+$("key-form").onsubmit = async (ev) => {
+  ev.preventDefault(); say("");
+  try {
+    await api("POST", "/api/ssh-keys", { label: ev.target.label.value.trim(), key: ev.target.key.value });
+    ev.target.hidden = true; say("Key saved. Waiting workers pick it up within 30 seconds.", "ok"); await loadKeys();
+  } catch (e) { say(e.message, "err"); }
+};
+
 async function load() {
   await loadAdmins();
+  await loadKeys();
   await loadPools();
   const { nodes, ops } = await api("GET", "/api/nodes");
   const body = $("nodes"); body.replaceChildren();
@@ -214,7 +260,7 @@ async function load() {
     first.textContent = "found " + when(n.created_at).textContent; seen.append(first);
     const pick = document.createElement("input"); pick.type = "checkbox"; pick.className = "pick"; pick.value = n.node_id; pick.disabled = !waiting(n);
     pick.setAttribute("aria-label", "select " + nodeName(n));
-    tr.append(tdNode(pick), name, td(n.pool), td(f.ip || "", "mono"), td(hardware(f), "hw"), state, td(describePre(n.pre_config)), seen);
+    tr.append(tdNode(pick), name, td(n.pool), td(f.ip || "", "mono"), td(hardware(f), "hw"), sshCell(n), state, td(describePre(n.pre_config)), seen);
     const act = td("", "acts");
     act.append(btn("Pre-config", "", () => openForm(n)), btn("Reboot", "", () => doReboot(n), !n.pre_config),
                btn("Deprovision", "danger", () => deprovision(n)));
@@ -250,17 +296,39 @@ async function deprovision(n) {
   catch (e) { say(e.message, "err"); }
 }
 
-// A disk is named by what survives a reboot: its filesystem UUID, else its serial or WWN.
-function diskId(d) { return d.uuid ? "uuid:" + d.uuid : d.serial ? "serial:" + d.serial : d.wwn ? "wwn:" + d.wwn : null; }
+// A device is named by what survives a reboot. The order matches pools.disk_id on the server: a filesystem UUID, a
+// partition GUID, an LVM volume name, a RAID array UUID, a disk serial or a disk WWN.
+function diskId(d) {
+  return d.uuid ? "uuid:" + d.uuid : d.partuuid ? "partuuid:" + d.partuuid : d.lv ? "lv:" + d.lv : d.md_uuid ? "md:" + d.md_uuid
+    : d.serial ? "serial:" + d.serial : d.wwn ? "wwn:" + d.wwn : null;
+}
+const MEMBER_TYPES = ["linux_raid_member", "LVM2_member", "crypto_LUKS", "zfs_member", "isw_raid_member", "ddf_raid_member"];
+const KIND_NAMES = { disk: "disk", partition: "partition", lvm: "LVM volume", raid: "RAID array" };
+
+// Why a device cannot be mounted, or "" when it can. The server refuses the same devices.
+function diskProblem(d) {
+  if (d.ptable) return "has partitions: mount one of them";
+  if (d.held) return "is part of another device";
+  if (MEMBER_TYPES.includes(d.fstype)) return "is a " + d.fstype;
+  return "";
+}
+
+function diskLabel(d) {
+  const id = diskId(d), bad = diskProblem(d);
+  return (d.parent ? "\u00a0\u00a0" : "") + d.name + " (" + (KIND_NAMES[d.kind] || "disk") + ") " +
+    (d.size_bytes ? (d.size_bytes / 2 ** 30).toFixed(d.size_bytes < 2 ** 30 ? 2 : 0) + " GiB " : "") +
+    ((d.kind || "disk") === "disk" ? (d.rotational === false ? "SSD " : d.rotational === true ? "HDD " : "") : "") +
+    (d.fstype && !MEMBER_TYPES.includes(d.fstype) ? d.fstype + " " : !bad && id ? "no filesystem, it is formatted " : "") +
+    (bad ? bad : id ? id : "(no UUID, GUID, name or serial: cannot be named)");
+}
 
 function diskSelect(value) {
   const s = document.createElement("select"); s.name = "disk"; s.required = true;
   const first = document.createElement("option"); first.value = ""; first.textContent = "choose a disk"; s.append(first);
   for (const d of ((editing.hw_facts || {}).disks || [])) {
     const o = document.createElement("option"), id = diskId(d);
-    o.value = id || ""; o.disabled = !id;
-    o.textContent = d.name + " " + (d.size_bytes ? (d.size_bytes / 2 ** 30).toFixed(0) + " GiB " : "") +
-      (d.rotational === false ? "SSD " : d.rotational === true ? "HDD " : "") + (id ? id : "(no UUID, serial or WWN: cannot be named)");
+    o.value = id || ""; o.disabled = !id || !!diskProblem(d);
+    o.textContent = diskLabel(d);
     s.append(o);
   }
   s.value = value || "";
