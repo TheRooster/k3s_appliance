@@ -1,0 +1,1 @@
+archiso_http_srv={base_url}../ archisobasedir=. net.ifnames=0 cow_spacesize=50% console=ttyS0

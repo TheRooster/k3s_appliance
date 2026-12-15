@@ -1,0 +1,10 @@
+#!/bin/sh
+# Fetches the script named by k8s_script=URL on the kernel command line and runs it.
+URL="$(sed -n 's/.*k8s_script=\([^ ]*\).*/\1/p' /proc/cmdline)"
+[ -n "$URL" ] || { echo "no k8s_script on the kernel command line"; exit 0; }
+umask 077
+until curl -sf -o /run/k8s-script "$URL"; do echo "fetch of $URL failed, retrying"; sleep 5; done
+echo "fetched the bootstrap script"
+umask 022
+if head -n 1 /run/k8s-script | grep -q python; then exec python3 /run/k8s-script; fi
+exec sh /run/k8s-script

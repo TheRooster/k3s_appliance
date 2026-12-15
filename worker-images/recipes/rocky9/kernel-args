@@ -1,0 +1,1 @@
+root=live:{root_url} console=ttyS0 console=ttyAMA0
