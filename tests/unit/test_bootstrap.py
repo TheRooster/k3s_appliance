@@ -1,4 +1,5 @@
 import ast
+import pathlib
 
 import pytest
 
@@ -47,3 +48,25 @@ def test_disk_identifiers_are_accepted_and_shell_text_is_not():
         context(pre={"os": "alpine", "mounts": [{"disk": disk}]})
     with pytest.raises(bootstrap.Unavailable):
         context(pre={"os": "alpine", "mounts": [{"disk": "uuid:x;reboot"}]})
+
+
+def library_dir(tmp_path, *names):
+    for name in names:
+        (tmp_path / name).write_text("# %s\n" % name)
+    return str(tmp_path)
+
+
+def test_library_puts_common_ops_before_the_os_file(tmp_path):
+    text = bootstrap._library(library_dir(tmp_path, "common_ops.py", "alpine_ops.py"), "alpine")
+    assert text.index("# common_ops.py") < text.index("# alpine_ops.py")
+
+
+def test_shipped_library_compiles_as_one_script():
+    lib = str(pathlib.Path(__file__).parents[2] / "templates" / "bootstrap")
+    compile(bootstrap._library(lib, "alpine"), "alpine_ops", "exec")
+
+
+@pytest.mark.parametrize("present", [("alpine_ops.py",), ("common_ops.py",), ()])
+def test_a_missing_library_file_is_refused(tmp_path, present):
+    with pytest.raises(bootstrap.Unavailable, match="no operation library for alpine"):
+        bootstrap._library(library_dir(tmp_path, *present), "alpine")

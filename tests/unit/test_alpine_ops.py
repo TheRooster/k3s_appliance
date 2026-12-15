@@ -1,20 +1,20 @@
-import importlib.util
 import pathlib
 import subprocess
+import types
 import uuid
 
 import pytest
 
-PATH = pathlib.Path(__file__).parents[2] / "templates" / "bootstrap" / "alpine_ops.py"
+LIB = pathlib.Path(__file__).parents[2] / "templates" / "bootstrap"
 
 
 @pytest.fixture
 def ops(monkeypatch, tmp_path):
     monkeypatch.setenv("BOOTSTRAP_DRY_RUN", "1")
     monkeypatch.setenv("BOOTSTRAP_FSTAB", str(tmp_path / "fstab"))
-    spec = importlib.util.spec_from_file_location("alpine_ops", PATH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = types.ModuleType("alpine_ops")
+    for name in ("common_ops.py", "alpine_ops.py"):       # joined the way the backend joins them
+        exec(compile((LIB / name).read_text(), name, "exec"), module.__dict__)
     return module
 
 
