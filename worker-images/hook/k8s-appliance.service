@@ -1,0 +1,16 @@
+[Unit]
+Description=K8S Appliance worker bootstrap
+Wants=network-online.target
+After=network-online.target
+ConditionKernelCommandLine=k8s_script
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/k8s-appliance-hook
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

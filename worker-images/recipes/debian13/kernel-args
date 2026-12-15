@@ -1,0 +1,1 @@
+boot=live components fetch={root_url} console=ttyS0 console=ttyAMA0
