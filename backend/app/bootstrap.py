@@ -1,5 +1,5 @@
 """Per-node bootstrap script (design doc 5.3). The script is the operation library for the
-node's OS plus the call sequence rendered from the config_templates row
+node's OS (common_ops.py, then <os>_ops.py) plus the call sequence rendered from the config_templates row
 ('bootstrap-script', <os>) against worker_nodes.pre_config. It is built when asked and not stored."""
 import hashlib
 import hmac
@@ -71,6 +71,18 @@ def build_context(node_id, label, pre, settings, complete_url, pool="kube", pool
     }
 
 
+def _library(lib_dir, os_name):
+    """common_ops.py and <os>_ops.py joined into one text, common first."""
+    try:
+        parts = []
+        for name in ("common_ops.py", "%s_ops.py" % os_name):
+            with open(os.path.join(lib_dir, name)) as f:
+                parts.append(f.read().rstrip("\n"))
+    except OSError:
+        raise Unavailable("no operation library for %s" % os_name)
+    return "\n\n\n".join(parts) + "\n\n\n"
+
+
 def render_script(node_id, settings, lib_dir, complete_url):
     """Return the script text for node_id. Raise Unavailable instead of returning a partial script."""
     db = get_db()
@@ -88,11 +100,7 @@ def render_script(node_id, settings, lib_dir, complete_url):
         tpl = cur.fetchone()
     if tpl is None:
         raise Unavailable("no bootstrap template for %s" % pre["os"])
-    try:
-        with open(os.path.join(lib_dir, "%s_ops.py" % pre["os"])) as f:
-            library = f.read()
-    except OSError:
-        raise Unavailable("no operation library for %s" % pre["os"])
+    library = _library(lib_dir, pre["os"])
     try:
         calls = _env().from_string(tpl[0]).render(**build_context(node_id, label, pre, settings, complete_url,
                                                                   pool, pool_labels))
@@ -103,7 +111,7 @@ def render_script(node_id, settings, lib_dir, complete_url):
     # The node boots with these labels, so a later pool change knows which ones to remove.
     with db, db.cursor() as cur:
         cur.execute("UPDATE worker_nodes SET labels_applied = %s WHERE node_id = %s", (Json(pool_labels), node_id))
-    return library.rstrip("\n") + "\n\n\n" + calls
+    return library + calls
 
 
 def settings_from(cfg):

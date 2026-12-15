@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""Operation library shared by every worker OS (design doc 5.3). Standard library only.
+Every operation can run again without changing a node that already matches.
+BOOTSTRAP_DRY_RUN=1 prints the commands and writes nothing. BOOTSTRAP_FSTAB moves the fstab path.
+The backend appends <os>_ops.py to this file. That file must define install_package, _wait_for_modules and
+_settle_devices, which this file calls."""
+# ruff: noqa: F821
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+
+DRY = os.environ.get("BOOTSTRAP_DRY_RUN") == "1"
+FSTAB = os.environ.get("BOOTSTRAP_FSTAB", "/etc/fstab")
+SYS_BLOCK = os.environ.get("BOOTSTRAP_SYS_BLOCK", "/sys/block")
+SYS_CLASS_BLOCK = os.environ.get("BOOTSTRAP_SYS_CLASS_BLOCK", "/sys/class/block")
+DEV = os.environ.get("BOOTSTRAP_DEV", "/dev")
+NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+DISK = re.compile(r"^[A-Za-z0-9_.-]+$")
+# What the admin node stores for a device: uuid:, partuuid:, lv:, md:, serial: or wwn: and a token that
+# discover.sh made.
+DISK_ID = re.compile(r"^(uuid|partuuid|lv|md|serial|wwn):[A-Za-z0-9._-]{1,128}$")
+# Signatures of a device that belongs to a volume or an encrypted container. Nothing mounts or formats one.
+MEMBER_TYPES = ("linux_raid_member", "LVM2_member", "crypto_LUKS", "zfs_member", "isw_raid_member", "ddf_raid_member")
+PACKAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*$")
+FS_TOOLS = {"ext4": ("mkfs.ext4", "e2fsprogs"), "xfs": ("mkfs.xfs", "xfsprogs")}
+
+
+def _run(argv, env=None, check=True):
+    print("+ " + " ".join(argv), flush=True)
+    if DRY:
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    done = subprocess.run(argv, capture_output=True, text=True, env=env)
+    if check and done.returncode != 0:
+        sys.exit("failed: %s\n%s%s" % (" ".join(argv), done.stdout, done.stderr))
+    return done
+
+
+def _write_if_changed(path, text):
+    try:
+        with open(path) as f:
+            if f.read() == text:
+                return False
+    except FileNotFoundError:
+        pass
+    if not DRY:
+        tmp = path + ".new"
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    return True
+
+
+def set_hostname(name):
+    if not NAME.match(name):
+        sys.exit("bad hostname: %r" % name)
+    _write_if_changed("/etc/hostname", name + "\n")
+    if _run(["hostname"], check=False).stdout.strip() != name:
+        _run(["hostname", name])
+
+
+def _mounted(point):
+    try:
+        with open("/proc/mounts") as f:
+            return any(line.split()[1] == point for line in f)
+    except OSError:
+        return False
+
+
+def _token(text):
+    """The safe token discover.sh makes of a serial or WWN: other characters become _, the ends are trimmed."""
+    return re.sub(r"^_+|_+$", "", re.sub(r"[^A-Za-z0-9._-]", "_", text))
+
+
+def _read(path, offset, size):
+    with open(path, "rb") as f:
+        f.seek(offset)
+        return f.read(size)
+
+
+def _partuuid(name):
+    """The PARTUUID of the partition with this kernel name, read from the partition table of its disk. busybox
+    blkid prints no PARTUUID for a partition without a filesystem, and busybox findfs cannot look one up. A GPT
+    partition has its unique GUID, and an MBR partition has the disk signature and the partition number."""
+    base = "%s/%s" % (SYS_CLASS_BLOCK, name)
+    try:
+        with open(base + "/partition") as f:
+            number = int(f.read().strip())
+        disk = os.path.basename(os.path.dirname(os.path.realpath(base)))
+        with open("%s/%s/queue/logical_block_size" % (SYS_CLASS_BLOCK, disk)) as f:
+            sector = int(f.read().strip())
+        path = "%s/%s" % (DEV, disk)
+        header = _read(path, sector, 92)
+        if header[:8] == b"EFI PART":
+            entries = int.from_bytes(header[72:80], "little") * sector
+            size = int.from_bytes(header[84:88], "little")
+            entry = _read(path, entries + (number - 1) * size, 16 + 16)
+            return str(uuid.UUID(bytes_le=entry[16:32])) if len(entry) == 32 else ""
+        mbr = _read(path, 440, 6)
+        if len(mbr) == 6 and _read(path, 510, 2) == b"\x55\xaa":
+            return "%08x-%02x" % (int.from_bytes(mbr[:4], "little"), number)
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def _find_partuuid(value):
+    """The partition with this PARTUUID, from the partitions that /sys lists."""
+    try:
+        names = sorted(os.listdir(SYS_CLASS_BLOCK))
+    except OSError:
+        return ""
+    for name in names:
+        if os.path.exists("%s/%s/partition" % (SYS_CLASS_BLOCK, name)) and _partuuid(name).lower() == value.lower():
+            return "/dev/" + name
+    return ""
+
+
+def _find_md(value):
+    """The device of the RAID array with this UUID (32 hex digits), whatever number the kernel gave it."""
+    for block in sorted(os.listdir(SYS_BLOCK)):
+        if not block.startswith("md"):
+            continue
+        try:
+            with open("%s/%s/md/uuid" % (SYS_BLOCK, block)) as f:
+                if f.read().strip().replace("-", "") == value:
+                    return "/dev/" + block
+        except OSError:
+            continue
+    return ""
+
+
+def _find_disk(ident):
+    """The device path that an identifier names: a disk, a partition, an LVM volume or a RAID array. A bare name
+    such as sda is a mount saved before devices had identifiers."""
+    if DISK_ID.match(ident):
+        kind, _, value = ident.partition(":")
+        if kind in ("uuid", "partuuid"):
+            dev = _run(["findfs", "%s=%s" % (kind.upper(), value)], check=False).stdout.strip()
+            dev = dev or (_find_partuuid(value) if kind == "partuuid" else "")
+            if dev:
+                return dev
+        elif kind == "lv":
+            if os.path.exists("/dev/mapper/" + value):
+                return "/dev/mapper/" + value
+        elif kind == "md":
+            dev = _find_md(value)
+            if dev:
+                return dev
+        else:
+            names = ("serial", "device/serial") if kind == "serial" else ("wwid", "device/wwid")
+            for block in sorted(os.listdir("/sys/block")):
+                for name in names:
+                    try:
+                        with open("/sys/block/%s/%s" % (block, name)) as f:
+                            if _token(f.read()) == value:
+                                return "/dev/" + block
+                    except OSError:
+                        continue
+        if DRY:
+            return "/dev/disk-" + value
+        sys.exit("no disk found for %s" % ident)
+    if not DISK.match(ident):
+        sys.exit("bad disk identifier: %r" % ident)
+    return "/dev/" + ident
+
+
+def _blkid_field(info, field):
+    """The value of a field in busybox blkid output. The space in front keeps UUID apart from PARTUUID and TYPE
+    apart from PTTYPE."""
+    found = re.search(r' %s="([^"]*)"' % field, info)
+    return found.group(1) if found else ""
+
+
+def _partitioned(dev):
+    """True when the disk has partitions or a partition table. busybox blkid prints nothing for a partitioned disk,
+    so the answer comes from /sys (the partitions are listed under the disk) and from the first sectors: a GPT
+    header sits at the second sector and an MBR ends its first sector with 55 AA. A partition itself has no table."""
+    name = os.path.basename(os.path.realpath(dev))
+    base = "%s/%s" % (SYS_CLASS_BLOCK, name)
+    try:
+        if os.path.exists(base + "/partition"):
+            return False
+        if any(os.path.exists("%s/%s/partition" % (base, child)) for child in os.listdir(base)):
+            return True
+        try:
+            with open(base + "/queue/logical_block_size") as f:
+                sector = int(f.read().strip())
+        except (OSError, ValueError):
+            sector = 512
+        path = "%s/%s" % (DEV, name)
+        return _read(path, sector, 8) == b"EFI PART" or _read(path, 510, 2) == b"\x55\xaa"
+    except OSError:
+        return False
+
+
+MD_MAGIC = bytes.fromhex("fc4e2ba9")  # 0xa92b4efc, little endian
+
+
+def _member_signature(dev):
+    """The kind of volume member that dev is, read from its sectors. busybox blkid does not know LVM, RAID or LUKS
+    signatures, and the holders in /sys are empty until the volume group or the array is started, so a member
+    would look blank. Empty when no member signature is found."""
+    name = os.path.basename(os.path.realpath(dev))
+    path = "%s/%s" % (DEV, name)
+    try:
+        with open("%s/%s/size" % (SYS_CLASS_BLOCK, name)) as f:
+            size = int(f.read().strip()) * 512
+    except (OSError, ValueError):
+        size = 0
+    try:
+        if _read(path, 0, 6) == b"LUKS\xba\xbe":
+            return "crypto_LUKS"
+        if any(_read(path, sector, 8) == b"LABELONE" for sector in (0, 512, 1024, 1536)):
+            return "LVM2_member"
+        # RAID metadata 1.1 sits at the start, 1.2 at 4 KiB, 1.0 near the end and 0.90 at the last 64 KiB boundary.
+        spots = [0, 4096]
+        if size:
+            spots += [(size & ~4095) - 8192, (size & ~65535) - 65536]
+        if any(spot >= 0 and _read(path, spot, 4) == MD_MAGIC for spot in spots):
+            return "linux_raid_member"
+    except OSError:
+        pass
+    return ""
+
+
+def _holders(dev):
+    """The devices that hold dev (a PV in a volume group, a RAID member)."""
+    name = os.path.basename(os.path.realpath(dev))
+    try:
+        return sorted(os.listdir("/sys/class/block/%s/holders" % name))
+    except OSError:
+        return []
+
+
+# Kernel modules for volume groups and RAID. On a diskless node they sit in the modloop, which mounts late.
+VOLUME_MODULES = ["dm_mod", "md_mod", "raid0", "raid1", "raid10", "raid456"]
+
+
+def _volume_members():
+    """The kinds of LVM and RAID member among the block devices. Disks and partitions only: a volume or an array
+    is not a member of itself."""
+    found = set()
+    try:
+        names = sorted(os.listdir(SYS_CLASS_BLOCK))
+    except OSError:
+        return found
+    for name in names:
+        if name.startswith(("loop", "ram", "dm-", "md", "sr", "fd", "nbd")):
+            continue
+        kind = _member_signature("/dev/" + name)
+        if kind in ("LVM2_member", "linux_raid_member"):
+            found.add(kind)
+    return found
+
+
+def activate_volumes():
+    """Start the RAID arrays and the LVM volume groups on the disks, so that a mount can name a volume or an array,
+    or a filesystem that lives on one. The tools come in only when a member exists, because they use about 10 MiB of
+    the RAM that a diskless node has. RAID starts first, since an array can be a physical volume. Each step is safe
+    to run again."""
+    found = _volume_members()
+    if not found:
+        return
+    _wait_for_modules()
+    for name in VOLUME_MODULES:
+        _run(["modprobe", name], check=False)
+    if "linux_raid_member" in found:
+        install_package("mdadm")
+        # No config file exists on a diskless node, so the arrays are listed from the members themselves.
+        config = _run(["mdadm", "--examine", "--scan"], check=False).stdout
+        _write_if_changed("/tmp/mdadm.conf", config)
+        _run(["mdadm", "--assemble", "--scan", "--run", "--config=/tmp/mdadm.conf"], check=False)
+    if "LVM2_member" in found or "linux_raid_member" in found:
+        install_package("lvm2")
+        _run(["vgscan", "--mknodes"], check=False)
+        _run(["vgchange", "-ay"], check=False)
+    _settle_devices()
+
+
+def write_fstab(mounts):
+    """mounts: list of {disk, mountpoint, fstype}, disk being uuid:, partuuid:, lv:, md:, serial: or wwn: and a
+    value. An empty device gets a filesystem, a device that already holds one is left alone. A device with a
+    partition table, a holder or a volume member signature is refused. fstab entries use the filesystem UUID and
+    never a device name, because device names change between boots."""
+    if mounts:
+        activate_volumes()
+    for m in mounts:
+        disk, point, fs = m["disk"], m["mountpoint"], m["fstype"]
+        if fs not in FS_TOOLS or not point.startswith("/"):
+            sys.exit("bad mount entry: %r" % (m,))
+        dev = _find_disk(disk)
+        tool, package = FS_TOOLS[fs]
+        # busybox blkid exits 0 and prints nothing for a blank device. An empty partition prints only its PARTUUID,
+        # and a disk with a partition table prints PTTYPE, so only TYPE= tells that a filesystem is there.
+        info = _run(["blkid", dev], check=False).stdout
+        have = _blkid_field(info, "TYPE")
+        if have in MEMBER_TYPES:
+            sys.exit("%s is a %s, so it cannot be mounted" % (dev, have))
+        if not have:
+            member = _member_signature(dev)
+            if member:
+                sys.exit("%s is a %s, so it cannot be mounted" % (dev, member))
+            if _blkid_field(info, "PTTYPE") or _partitioned(dev):
+                sys.exit("%s has a partition table, so it is not formatted. Mount one of its partitions" % dev)
+            held = _holders(dev)
+            if held:
+                sys.exit("%s is used by %s, so it is not formatted" % (dev, ", ".join(held)))
+            install_package(package)
+            _run([tool, dev])
+        elif have != fs:
+            sys.exit("%s holds a %s filesystem, and the pre-config says %s" % (dev, have, fs))
+        # busybox blkid has no -o value, so the UUID comes out of its  /dev/x: UUID="..." TYPE="..."  line.
+        found = re.search(r' UUID="([^"]+)"', _run(["blkid", dev], check=False).stdout)
+        uuid = found.group(1) if found else ""
+        if not uuid and DRY:
+            uuid = "DRY-RUN"
+        if not uuid:
+            sys.exit("no filesystem UUID on %s, so it cannot go into fstab" % dev)
+        line = "UUID=%s %s %s defaults 0 2" % (uuid, point, fs)
+        try:
+            with open(FSTAB) as f:
+                lines = f.read().splitlines()
+        except FileNotFoundError:
+            lines = []
+        kept = [l for l in lines if len(l.split()) < 2 or l.split()[1] != point or l.lstrip().startswith("#")]
+        _write_if_changed(FSTAB, "\n".join(kept + [line]) + "\n")
+        if not DRY:
+            os.makedirs(point, exist_ok=True)
+        if not _mounted(point):
+            # busybox mount does not resolve a UUID= entry on every kernel, so mount the device found above.
+            _run(["mount", "-t", fs, dev, point])
+
+
+def _fs_type(path):
+    while not os.path.exists(path):
+        path = os.path.dirname(path)
+    return _run(["stat", "-f", "-c", "%T", path], check=False).stdout.strip()
+
+
+def report_active(url, node_id):
+    """Tell the admin node that this node ran every step. Retries for 2 minutes."""
+    if DRY:
+        print("+ POST %s node_id=%s" % (url, node_id))
+        return
+    import json
+    import urllib.request
+    req = urllib.request.Request(url, data=json.dumps({"node_id": node_id}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    for _ in range(24):
+        try:
+            urllib.request.urlopen(req, timeout=10).close()
+            return
+        except OSError:
+            time.sleep(5)
+    sys.exit("failed: could not report to " + url)
