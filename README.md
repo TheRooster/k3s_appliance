@@ -53,6 +53,15 @@ login. The certificate is self-signed.
 | `migrations/` | Alembic database migrations |
 | `testenv/` | QEMU test environment (macOS on Apple Silicon) and VM tests |
 
+## UI development
+
+```
+testenv/ui/devui.sh    # http://localhost:8080/ui/ (user admin, password appliance)
+```
+
+Runs the real backend with demo data on this machine: no VM, no cluster, no root. Operations are simulated.
+Edits in `backend/app/static/` show on a page reload. `--reset` makes the demo data anew.
+
 ## Checks
 
 ```
