@@ -19,6 +19,9 @@ node-taint:
 disable:
   - traefik
   - servicelb
+# The helm controller installs a HelmChart object as cluster-admin, past the manifest rules of the appliance. Every
+# server needs the same value.
+disable-helm-controller: true
 # kube-proxy opens every NodePort on all addresses by default. haproxy reaches the NodePorts of the workers, never
 # those of an admin node, so no admin address may serve one. 192.0.2.1 is a documentation address (RFC 5737)
 # that no node holds, so the CIDR matches no local address.

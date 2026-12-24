@@ -263,3 +263,18 @@ def test_the_manifests_of_a_new_app_keep_their_order():
 def test_bad_manifests_of_a_new_app_are_refused(items, message):
     with pytest.raises(Invalid, match=message):
         manifests.parse_new(items, None, "shop")
+
+
+@pytest.mark.parametrize("version,kind", [("v1", "HelmChart"), ("v1", "HelmChartConfig"), ("v2", "HelmChart")])
+@pytest.mark.parametrize("pool", [None, "rack"])
+def test_objects_of_the_k3s_helm_controller_are_refused(version, kind, pool):
+    chart = "apiVersion: helm.cattle.io/%s\nkind: %s\nmetadata: {name: x, namespace: kube-system}\n" % (version, kind)
+    with pytest.raises(Invalid, match="Helm chart outside the checks"):
+        manifests.render(NS + "---\n" + chart, pool)
+
+
+def test_a_helm_chart_in_another_namespace_gets_the_helm_message():
+    # An app always has a namespace. The Helm refusal comes before the namespace check, so the error names the cause.
+    chart = "apiVersion: helm.cattle.io/v1\nkind: HelmChart\nmetadata: {name: x, namespace: kube-system}\n"
+    with pytest.raises(Invalid, match="Helm chart outside the checks"):
+        manifests.render(chart, "rack", "site", "shop")

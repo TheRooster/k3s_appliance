@@ -26,6 +26,9 @@ CLUSTER_KINDS = {"Namespace", "PersistentVolume", "ClusterRole", "ClusterRoleBin
                  "CustomResourceDefinition", "PriorityClass", "IngressClass", "RuntimeClass", "CSIDriver",
                  "ValidatingWebhookConfiguration", "MutatingWebhookConfiguration", "ValidatingAdmissionPolicy",
                  "ValidatingAdmissionPolicyBinding", "APIService"}
+# The k3s helm controller installs a chart as cluster-admin, so the pods of the chart would skip every rule here. The
+# k3s config turns that controller off too.
+REFUSED_GROUPS = {"helm.cattle.io"}
 # Pod spec of each workload kind, as a path from the object.
 POD_PATHS = {
     "Pod": ("spec",),
@@ -112,6 +115,9 @@ def render(text, pool, app=None, namespace=None):
     docs = copy.deepcopy(parse_documents(text))
     for doc in docs:
         where = "%s %s" % (doc["kind"], doc["metadata"]["name"])
+        if doc["apiVersion"].partition("/")[0] in REFUSED_GROUPS:
+            raise ManifestError("%s would install a Helm chart outside the checks of the appliance. "
+                                "Render the chart and add its objects instead." % where)
         if namespace is not None:
             if doc["kind"] == "Namespace":
                 raise ManifestError("%s: the namespace of an app is set on the Apps page, not in a manifest" % where)
