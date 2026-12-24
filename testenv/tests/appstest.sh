@@ -28,7 +28,7 @@ spec:
 cleanup() {
   sql "delete from manifests; delete from apps; delete from node_ops where kind in ('apply_manifest', 'delete_manifest', 'deploy_app', 'delete_app');
        delete from node_pools where name = 'mtest'" >/dev/null
-  vm 1 "sudo k3s kubectl delete ns shop stack-ns --ignore-not-found --wait=false" >/dev/null
+  vm 1 "sudo k3s kubectl delete ns shop stack-ns whole-ns --ignore-not-found --wait=false" >/dev/null
   wait_until 120 "namespaces gone" "! vm 1 'sudo k3s kubectl get ns shop -o name' && ! vm 1 'sudo k3s kubectl get ns stack-ns -o name'" >/dev/null
 }
 
@@ -41,7 +41,7 @@ check "login" "$(login)" 200
 cleanup
 
 echo "=== apps"
-check "migration head" "$(sql 'select version_num from alembic_version')" 0017
+check "migration head" "$(sql 'select version_num from alembic_version')" 0022
 check "pool for the test" "$(call POST /api/pools '{"name": "mtest", "labels": {"t": "1"}}')" 201
 check "create the app" "$(call POST /api/apps '{"name": "site", "pool": "mtest"}')" 201
 check "the app is idle" "$(get GET /api/apps | field "[(a['state'], a['pool'], a['manifests']) for a in d['apps']]")" "[('idle', 'mtest', [])]"
@@ -175,6 +175,17 @@ wait_state stack 3-web applied
 check "deploy once more" "$(call POST /api/apps/stack/deploy)" 202
 wait_until 300 "stack deployed again" "[ \"\$(appstate)\" = deployed ]"
 check "the service is back" "$(vm 1 "sudo k3s kubectl -n stack-ns get svc web -o name")" service/web
+
+echo "=== an app created with its manifests"
+new_app() { python3 -c "import json,sys; a = sys.argv[1:]; print(json.dumps({'name': 'whole', 'manifests': [dict(zip(('name', 'type', 'content'), a[i:i+3])) for i in range(0, len(a), 3)]}))" "$@"; }
+W_NS=${S_NS//stack-ns/whole-ns}; W_WEB=${S_WEB//stack-ns/whole-ns}
+check "a type that the YAML does not hold" "$(call POST /api/apps "$(new_app ns Namespace "$W_NS" web Service "$W_WEB")")" 400
+check "nothing stored for a refusal" "$(sql "select count(*) from apps where name = 'whole'")" 0
+check "create with manifests" "$(call POST /api/apps "$(new_app ns Namespace "$W_NS" web Deployment "$W_WEB")")" 201
+wait_until 300 "whole deployed" "[ \"\$(sql \"select state from apps where name = 'whole'\")\" = deployed ]"
+check "its manifests in order" "$(sql "select string_agg(name || ' ' || type || ' ' || state, ',' order by position) from manifests where app = 'whole'")" "ns Namespace applied,web Deployment applied"
+check "delete it with objects" "$(call DELETE "/api/apps/whole?objects=true")" 202
+wait_until 300 "whole removed" "[ \"\$(sql \"select count(*) from apps where name = 'whole'\")\" = 0 ]"
 
 echo "=== delete of an app with its objects"
 check "delete with objects" "$(call DELETE "/api/apps/stack?objects=true")" 202

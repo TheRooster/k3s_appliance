@@ -54,8 +54,9 @@ def facts(ip, cores, gib, model, disks, **more):
 
 
 def manifest(kind, name, namespace="shop"):
-    return "apiVersion: v1\nkind: %s\nmetadata:\n  name: %s\n%s" % (
-        kind, name, "" if kind == "Namespace" else "  namespace: %s\n" % namespace)
+    return "apiVersion: %s\nkind: %s\nmetadata:\n  name: %s\n%s" % (
+        "apps/v1" if kind in ("Deployment", "DaemonSet") else "v1", kind, name,
+        "" if kind == "Namespace" else "  namespace: %s\n" % namespace)
 
 
 def seed(cur):
@@ -159,21 +160,24 @@ def seed(cur):
     apps = (
         ("shop", "kube", "deployed", None,
          [("namespace", "Namespace", "applied", None), ("database-claim", "PersistentVolumeClaim", "applied", None),
-          ("web", "Service", "applied", None)]),
+          ("web", "Deployment", "applied", None), ("web-service", "Service", "applied", None)]),
         ("inference", "gpu", "failed", "manifest server: Deployment server was not ready within 300 s: 0 of 1 updated "
          "replicas are available",
          [("namespace", "Namespace", "applied", None),
-          ("server", "Service", "invalid", "Deployment server was not ready within 300 s")]),
-        ("monitoring", None, "deployed", None, [("agent", "ConfigMap", "applied", None)]),
+          ("server", "Deployment", "invalid", "Deployment server was not ready within 300 s"),
+          ("server-service", "Service", "saved", None)]),
+        ("monitoring", None, "deployed", None, [("agent", "DaemonSet", "applied", None)]),
         ("draft", "storage", "idle", None, []))
     for app, pool, state, message, items in apps:
         cur.execute("INSERT INTO apps (name, pool, state, message, created_by) VALUES (%s, %s, %s, %s, %s)",
                     (app, pool, state, message, USER))
         for position, (name, kind, mstate, mmessage) in enumerate(items):
             text = manifest(kind, name if kind != "Namespace" else app, app)
-            cur.execute("INSERT INTO manifests (app, name, position, content, applied, state, message, created_by) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                        (app, name, position, text, text, mstate, mmessage, USER))
+            cur.execute("INSERT INTO manifests (app, name, type, position, content, applied, state, message, "
+                        "created_by) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        (app, name, kind, position, text, None if mstate == "saved" else text, mstate, mmessage,
+                         USER))
 
     services = (("shop", "web", "shop", "active", None, None, "192.168.50.20", ((80, 30080), (443, 30443))),
                 ("inference", "server", "inference", "refused", "PortInUse",

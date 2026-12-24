@@ -5,13 +5,24 @@ import os
 from datetime import timedelta
 
 import psycopg2
-from flask import Flask, jsonify, redirect, request, send_from_directory
+from flask import Flask, Request, current_app, jsonify, redirect, request, send_from_directory
 
 from . import admin_join, apps, auth, bootstrap, db, inventory, ipxe, loadbalancers, nodes, pools, sshkeys, status
 
 
+class ApiRequest(Request):
+    """Manifests are larger than any other body: 256 KiB each, and a new app brings several at once. The external
+    nginx takes at most 1 MiB."""
+    @property
+    def max_content_length(self):
+        if self.path.startswith("/api/apps"):
+            return 1024 * 1024
+        return current_app.config["MAX_CONTENT_LENGTH"]
+
+
 def create_app():
     app = Flask(__name__)
+    app.request_class = ApiRequest
     app.config.update(
         SECRET_KEY=os.environ["SECRET_KEY"],
         SESSION_COOKIE_SECURE=True,      # nginx serves the UI over HTTPS only

@@ -29,11 +29,19 @@ volume claim, a deployment and a service. Manage apps on the apps page, `/ui/app
 when the app is created, and the appliance adds `nodeSelector: appliance/pool: <pool>` to every pod template of
 the app. An app with no pool applies to the whole cluster.
 
+- **Add an app.** The form takes the name, the pool and any number of manifests. **Create and deploy** stores them
+  together and applies them in order. If one is refused, nothing is stored. The first manifest is a namespace with the
+  name of the app, because the templates put their objects there. Remove it if the app uses another namespace.
+- **Type.** Each manifest has a type, such as `Deployment`, `Service` or `PersistentVolumeClaim`. Choosing a type fills
+  in a template. The YAML must hold at least one object of that kind. `Other` takes any YAML.
+- **Expand.** Click the name of an app to see its manifests, one line each.
+
 - **Save a manifest.** The join service runs a server side dry run, then `kubectl apply`. The state is `applied` or
   `invalid` with the message of `kubectl`. An invalid save keeps the last applied text.
 - **Deploy.** The join service applies every manifest in order. After each one it waits up to 300 seconds for the
   deployments, stateful sets and daemon sets to roll out, and for claims of a storage class that binds at once.
-  The first failure stops the run, marks the app `failed` and names the manifest. Manifests after it are not applied.
+  The first failure stops the run, marks the app `failed` and names the manifest. Manifests after it are not applied: they keep
+  their state, which is `saved` for one that was never applied.
 - **Order.** The Up and Down buttons change the step of a manifest. A step change applies nothing.
 - **Delete.** Without the checkbox, the rows go and the objects stay in the cluster. With it, the join service
   runs `kubectl delete` for the manifests in reverse order, so the deployment goes before its claim and the

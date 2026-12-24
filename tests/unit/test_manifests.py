@@ -188,3 +188,41 @@ def test_wait_targets_list_workloads_and_claims():
     rollouts, claims = rules.wait_targets(text)
     assert rollouts == [("Deployment", "web", "shop"), ("StatefulSet", "db", None)]
     assert claims == [("data", "shop", "fast"), ("plain", None, None)]
+
+
+NS = "apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n"
+
+
+def test_the_type_must_be_a_kind_in_the_yaml():
+    assert manifests.manifest_type(DEPLOY, "Deployment") == "Deployment"
+    assert manifests.manifest_type(NS + "---" + DEPLOY, "Deployment") == "Deployment"
+    assert manifests.manifest_type(DEPLOY, "Other") == "Other"
+    with pytest.raises(Invalid, match="type is Service, but the YAML holds Namespace, Deployment"):
+        manifests.manifest_type(NS + "---" + DEPLOY, "Service")
+    with pytest.raises(Invalid, match="type is one of"):
+        manifests.manifest_type(DEPLOY, "Nope")
+    with pytest.raises(Invalid, match="type is a text"):
+        manifests.parse_type({"content": DEPLOY, "type": 5})
+
+
+def test_without_a_type_it_is_the_kind_that_all_objects_share():
+    assert manifests.manifest_type(DEPLOY) == "Deployment"
+    assert manifests.manifest_type(NS + "---" + DEPLOY) == "Other"
+    assert manifests.manifest_type(NS.replace("Namespace", "Gadget")) == "Other"
+
+
+def test_the_manifests_of_a_new_app_keep_their_order():
+    items = [{"name": "ns", "type": "Namespace", "content": NS}, {"name": "web", "content": DEPLOY}]
+    assert manifests.parse_new(items, "rack", "shop") == [("ns", "Namespace", NS), ("web", "Deployment", DEPLOY)]
+    assert manifests.parse_new([], None, "shop") == []
+
+
+@pytest.mark.parametrize("items,message", [
+    (None, "list"), (["x"], "list"), ([{"content": NS}], "manifest 1 needs a name"),
+    ([{"name": "a", "content": NS}, {"name": "a", "content": NS}], "two manifests"),
+    ([{"name": "a", "content": NS}, {"name": "b", "content": "a: ["}], "manifest b: YAML error"),
+    ([{"name": "a", "type": "Job", "content": NS}], "manifest a: the type is Job"),
+    ([{"name": "a", "content": NS}] * 51, "at most 50")])
+def test_bad_manifests_of_a_new_app_are_refused(items, message):
+    with pytest.raises(Invalid, match=message):
+        manifests.parse_new(items, None, "shop")
