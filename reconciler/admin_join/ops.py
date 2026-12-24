@@ -152,6 +152,7 @@ def forget_admin(conn, me, op_id, nodes, target):
     rewrites their member lists."""
     with conn, conn.cursor() as cur:
         cur.execute("DELETE FROM config_apply_status WHERE node_id = %s", (target,))
+        cur.execute("DELETE FROM admin_services WHERE node_id = %s", (target,))
         cur.execute("DELETE FROM config_rendered WHERE scope = %s", (target,))
         cur.execute("DELETE FROM config_data WHERE scope = %s", (target,))
         cur.execute("DELETE FROM admin_nodes WHERE node_id = %s", (target,))

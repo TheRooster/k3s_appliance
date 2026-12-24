@@ -105,6 +105,7 @@
       - { role: admin_join, table: config_rendered, privs: "SELECT, INSERT, UPDATE, DELETE" }
       # Admin node removal (deprovision plan D2): the removed node's per-node rows.
       - { role: admin_join, table: config_apply_status, privs: "SELECT, DELETE" }
+      - { role: admin_join, table: admin_services, privs: "SELECT, DELETE" }
 
 - name: Read the node id and the SSH host key
   ansible.builtin.slurp:

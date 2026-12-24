@@ -55,6 +55,7 @@
       - { role: appliance_admin, table: lb_listeners, privs: SELECT }
       - { role: appliance_admin, table: manifests, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: appliance_admin, table: config_apply_status, privs: SELECT }
+      - { role: appliance_admin, table: admin_services, privs: SELECT }
       - { role: appliance_admin, table: login_failures, privs: "SELECT, INSERT, DELETE" }
 
 # Session signing key. Kept across runs, so logged-in sessions stay valid.

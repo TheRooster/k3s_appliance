@@ -7,22 +7,34 @@ Each pass also deletes stale discovered nodes: no pre-config, unseen for 24 hour
 Kea lease for the MAC. A real node waiting in discovery heartbeats, so only abandoned rows go.
 An active worker that is not Ready for LOST_AFTER seconds (default 300) gets status 'lost', and a lost
 worker that is Ready again gets 'active' (design doc 5.2). This step also waits while the API is down.
+Each pass also writes whether the services of this admin node run (admin_services), for the dashboard.
 Needs NODE_SYNC_DSN, NODE_SYNC_TOKEN_FILE and NODE_SYNC_CA_FILE. Optional K3S_API (default
-https://127.0.0.1:6443).
+https://127.0.0.1:6443). Reads the node id from NODE_ID_FILE.
 """
 import json
 import logging
 import os
 import ssl
+import subprocess
 import time
 import urllib.request
 
 import psycopg2
 
+from appliance_common import node_id as own_node_id
 from appliance_common.db import connect
 
 log = logging.getLogger("node_sync")
 LABEL = "appliance/node-id"
+
+# service -> its possible systemd units. The Kea unit has another name on each distribution. The firewall is not here:
+# its unit only loads the rules at boot, and the iptables reconciler checks the live rules.
+SERVICES = {
+    "haproxy": ("haproxy",), "keepalived": ("keepalived",), "nginx": ("nginx",), "patroni": ("patroni",),
+    "etcd": ("etcd",), "k3s": ("k3s",), "kea": ("kea-dhcp4-server", "isc-kea-dhcp4-server", "kea-dhcp4"),
+    "haproxy-reconciler": ("haproxy-reconciler",), "keepalived-reconciler": ("keepalived-reconciler",),
+    "nginx-reconciler": ("nginx-reconciler",), "iptables-reconciler": ("iptables-reconciler",),
+}
 
 
 def read(path):
@@ -98,10 +110,36 @@ def prune(conn):
         return [r[0] for r in cur.fetchall()]
 
 
+def service_states():
+    """{service: state} with the words of systemctl is-active: active, activating, inactive, failed. A unit that does
+    not exist is inactive. Raises ValueError when systemd does not answer for every unit."""
+    units = [u for names in SERVICES.values() for u in names]
+    # The exit code is not 0 when any unit is down, so only the output counts.
+    done = subprocess.run(["systemctl", "is-active", *units], capture_output=True, text=True, timeout=10)
+    lines = done.stdout.split()
+    if len(lines) != len(units):
+        raise ValueError("systemctl is-active: %s" % (done.stderr.strip() or done.stdout.strip()))
+    by_unit = dict(zip(units, lines))
+    return {service: next((by_unit[u] for u in names if by_unit[u] != "inactive"), "inactive")
+            for service, names in SERVICES.items()}
+
+
+def report_services(conn, node, states, valid_for):
+    with conn, conn.cursor() as cur:
+        for service, state in states.items():
+            cur.execute(
+                """INSERT INTO admin_services (node_id, service, state, checked_at, valid_until)
+                   VALUES (%s, %s, %s, now(), now() + make_interval(secs => %s))
+                   ON CONFLICT (node_id, service) DO UPDATE SET state = EXCLUDED.state,
+                     checked_at = EXCLUDED.checked_at, valid_until = EXCLUDED.valid_until""",
+                (node, service, state, valid_for))
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(name)s %(message)s")
     interval = float(os.environ.get("NODE_SYNC_INTERVAL", "30"))
     lost_after = float(os.environ.get("LOST_AFTER", "300"))
+    node = own_node_id()
     conn = None
     while True:
         try:
@@ -110,8 +148,16 @@ def main():
             log.warning("k3s API not usable, no change: %s", exc)
             found = None
         try:
+            states = service_states()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            log.warning("service states not readable: %s", exc)
+            states = None
+        try:
             if conn is None or conn.closed:
                 conn = connect(os.environ["NODE_SYNC_DSN"])
+            if states is not None:
+                # Three missed passes, and the time a pass may take, before the dashboard calls the row old.
+                report_services(conn, node, states, 3 * interval + 15)
             if found is not None:
                 n = sync(conn, found)
                 if n:
