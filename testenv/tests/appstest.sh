@@ -101,9 +101,9 @@ sql "update node_ops set state = 'done' where controller = 'x'" >/dev/null
 check "apps page has the apps panel" "$(api $U/ui/apps/ | grep -c 'id="apps"')" 1
 check "apps page has the app form" "$(api $U/ui/apps/ | grep -c 'id="app-form"')" 1
 check "apps script uses the app routes" "$(api $U/ui/apps.js | grep -c '/api/apps' | awk '{ print ($1 >= 1) }')" 1
-check "admin page no longer has the apps panel" "$(api $U/ui/admin/ | grep -c 'id="apps"')" 0
-check "admin script no longer uses the app routes" "$(api $U/ui/admin.js | grep -c '/api/apps')" 0
-check "every page links to the apps page" "$(for p in / /admin/ /apps/; do api $U/ui$p | grep -c 'href="/ui/apps/"'; done | tr -d '\n')" 111
+check "nodes page has no apps panel" "$(api $U/ui/nodes/ | grep -c 'id="apps"')" 0
+check "nodes script does not use the app routes" "$(api $U/ui/nodes.js | grep -c '/api/apps')" 0
+check "the header links to the apps page" "$(api $U/ui/common.js | grep -c '"/ui/apps/"')" 1
 check "dashboard filters the workers by pool" "$(api $U/ui/ | grep -c 'id="pool-tabs"')" 1
 check "status counts the apps of a pool" "$(get GET /api/status | field "[p['apps'] for p in d['pools'] if p['name'] == 'mtest'][0]")" 1
 check "status counts the apps of the cluster" "$(get GET /api/status | field "d['cluster_apps']")" 1

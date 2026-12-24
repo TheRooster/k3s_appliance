@@ -33,7 +33,7 @@ cleanup
 echo "=== migration and pages"
 check "migration head" "$(sql 'select version_num from alembic_version')" 0013
 check "default pool" "$(sql "select name from node_pools")" kube
-for p in /ui/ /ui/admin/ /ui/ui.css /ui/common.js /ui/dashboard.js /ui/admin.js; do
+for p in /ui/ /ui/apps/ /ui/pools/ /ui/nodes/ /ui/ui.css /ui/common.js /ui/dashboard.js /ui/pools.js /ui/nodes.js; do
   check "GET $p" "$(curl -sk -o /dev/null -w '%{http_code}' $U$p)" 200
 done
 check "old script is gone" "$(curl -sk -o /dev/null -w '%{http_code}' $U/ui/ui.js)" 404

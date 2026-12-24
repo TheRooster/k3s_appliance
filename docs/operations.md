@@ -14,7 +14,7 @@ sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/se
 ## Node pools
 
 A pool holds match rules (architecture, CPU cores, memory, disks, MAC prefix, MAC vendor, hardware model,
-discrete GPU, GPU make or model), Kubernetes labels and a mount template. Define pools in `/ui/admin/` under
+discrete GPU, GPU make or model), Kubernetes labels and a mount template. Define pools in `/ui/pools/` under
 **Pools**. The pool `kube` always exists and cannot be deleted. A pool with nodes cannot be deleted either.
 
 Every worker carries the labels of its pool plus `appliance/node-id` and `appliance/pool`. The keys
@@ -58,7 +58,7 @@ it, the pool is the external VIP alone. The pool addresses move with the VIP whe
 - **Backends.** haproxy sends traffic to the NodePort of each ready, uncordoned worker in the pool of the app. The
   annotation `appliance.io/proxy-protocol: v2` adds the PROXY header. The admin nodes serve no NodePort themselves.
 - **Status.** The dashboard lists the apps, each with the address and ports of its Services, or the reason and message
-  of a refusal. The haproxy light of an admin node turns amber when its config is not in sync. The apps page lists the Services of each app with address and NodePort.
+  of a refusal. The haproxy light of an admin node turns amber when its config is not in sync. The NodePorts are in the tooltip of the address.
 - **Reasons.** `PortReserved`, `PortInUse` and the others appear as an Event on the Service and as the message on
   the dashboard. `ListenerMissing` means a node could not bind the port because another process holds it. The
   Service stays published on the other node, and the node applies the config again when the port is free.
@@ -73,15 +73,15 @@ applies. A Service applied by hand with `kubectl` stays pending.
 A worker that waits for pre-config accepts SSH logins as `root`, so partitions, LVM volumes and RAID arrays can be
 made by hand before the first configured boot.
 
-1. Store a public key under **Worker SSH keys** in `/ui/admin/`. Use the `.pub` file of the key. A change reaches a
+1. Store a public key under **Worker SSH keys** in `/ui/nodes/`. Use the `.pub` file of the key. A change reaches a
    waiting worker within 30 seconds. With no key stored, the worker runs no SSH server.
-2. Find the worker under **Workers**. The **SSH** column shows `ssh root@ADDRESS` and the host key fingerprint of
+2. Find the worker under **Waiting nodes**. Its card shows `ssh root@ADDRESS` and the host key fingerprint of
    this boot. Compare the fingerprint with the one `ssh` prints, because the key is new on every boot.
-   The column reads `installing tools` for about a minute after boot, then `no key stored` or the command.
+   The card reads `installing tools` for about a minute after boot, then `no key stored` or the command.
 3. Log in from an admin node, which has the internal address. The worker has `parted`, `sfdisk`, `wipefs`,
    `e2fsprogs`, `xfsprogs`, `lvm2` and `mdadm`. A diskless guest has no udev: after `sfdisk` run `mdev -s` to
    create the partition nodes.
-4. The worker reports its devices again within 30 seconds. **Pre-config** then lists disks, partitions, LVM
+4. The worker reports its devices again within 30 seconds. **Set up** then lists disks, partitions, LVM
    volumes and RAID arrays with kind, size and filesystem. A disk with partitions, a physical volume and a RAID
    member are greyed out, because another device uses them. Mount the partition, volume or array instead.
 
@@ -94,7 +94,7 @@ A configured worker runs no SSH server. Its keys and tools are gone after the fi
 
 ## Remove a worker
 
-On the admin page, press **Deprovision** in the worker row. The node is drained and powered off, and its record is deleted. Its
+On the nodes page, press **Deprovision** on the card of the worker. The node is drained and powered off, and its record is deleted. Its
 disks keep their data. A node that boots again appears as a new node.
 
 A worker that k3s reports as not `Ready` for 5 minutes gets the state `lost`.
@@ -103,7 +103,7 @@ A worker that k3s reports as not `Ready` for 5 minutes gets the state `lost`.
 
 | Situation | Action |
 |---|---|
-| The node is running | Press **Remove** on the admin page. Its services, secrets and cluster data are deleted. It can join again |
+| The node is running | Press **Remove** on the nodes page. Its services, secrets and cluster data are deleted. It can join again |
 | The node is dead | Power it off, press **Remove dead node** and type the confirmation text |
 
 The last admin node cannot be removed. A normal removal needs every etcd member healthy. A forced removal needs
@@ -111,7 +111,7 @@ a majority of healthy members. Wipe a force-removed node before it is used again
 
 ## Recover a failed join
 
-1. Read the message under **Join requests** and the log `/var/log/k8s-admin-join/join-N.log`.
+1. Read the message on the card of the node under **Admin nodes** and the log `/var/log/k8s-admin-join/join-N.log`.
 2. Press **Clean up** when the new node still answers SSH.
 3. Press **Clean up (node is gone)** when it does not. Power it off first.
 4. Fix the cause, then press **Add admin node** for a new command.
@@ -135,7 +135,7 @@ Do one admin node at a time. Check health between nodes.
 | Config changes | `journalctl -u haproxy-reconciler` (also `keepalived-`, `iptables-`, `nginx-`) |
 | Worker status | `journalctl -u k8s-node-sync` |
 | Load balancers | `journalctl -u k8s-lb-controller` |
-| Manifest apply, app deploy and delete | `journalctl -u k8s-admin-join` (the **Operations** table of the admin page shows the result) |
+| Manifest apply, app deploy and delete | `journalctl -u k8s-admin-join` (the apps page shows the result) |
 | Worker boot | The worker console, lines that start with `k8s-appliance` |
 
 ## Not covered

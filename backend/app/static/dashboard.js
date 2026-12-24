@@ -4,14 +4,6 @@ const APP_STATE = { idle: "m", deploying: "a", deployed: "g", failed: "r", delet
 
 const CONFIG_APPS = [["haproxy", "haproxy"], ["keepalived", "keepalived"], ["nginx", "nginx"], ["iptables", "Firewall"]];
 
-function ago(iso) {
-  const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
-  if (!iso || isNaN(s)) return "never";
-  if (s < 90) return "just now";
-  const [n, unit] = s < 5400 ? [s / 60, "min"] : s < 129600 ? [s / 3600, "h"] : [s / 86400, "days"];
-  return Math.round(n) + " " + unit + " ago";
-}
-
 // One component of an admin node: name, a light and a word that says the same as its colour.
 function light(name, cls, text, title) {
   const d = el("div", "light " + cls, el("i"), el("span", "", name), el("b", "", text));
@@ -70,38 +62,6 @@ function adminCard(n, status) {
   return card;
 }
 
-const size = (bytes) => { const g = bytes / 2 ** 30; return g >= 1000 ? (g / 1024).toFixed(1) + " TiB" : Math.round(g) + " GiB"; };
-
-// Whole disks only, equal ones counted together. Partitions and volumes are on the admin page.
-function storage(disks) {
-  const groups = new Map();
-  for (const d of (disks || []).filter((x) => (x.kind || "disk") === "disk")) {
-    const key = (d.size_bytes ? size(d.size_bytes) : d.name) + (d.rotational === false ? " SSD" : d.rotational === true ? " HDD" : "");
-    groups.set(key, (groups.get(key) || 0) + 1);
-  }
-  return [...groups].map(([key, n]) => (n > 1 ? n + " \u00d7 " : "") + key).join(", ");
-}
-
-function gpus(f) { return (f.gpus || []).filter((g) => g.discrete).map((g) => ((g.model || "").match(/\[(.+)\]/) || [])[1] || g.model || g.make || "unnamed").join(", "); }
-
-function workerState(n) {
-  if (n.status === "lost") return ["Lost", "r", 0];
-  if (n.k8s_ready === false) return ["Not ready", "a", 1];
-  if (n.k8s_ready === true) return ["Ready", "g", 4];
-  return n.status === "pre_config" ? ["Pre-config set", "b", 3] : ["Not joined", "a", 2];
-}
-
-// Every card has the same rows in the same order. A fact the node did not report shows a dash.
-function workerCard(n) {
-  const f = n.hw_facts || {}, [text, cls] = workerState(n), list = el("dl");
-  const facts = [["Model", f.model], ["CPU", f.cpu_cores && f.cpu_cores + " cores" + (f.cpu_mhz ? ", " + (f.cpu_mhz / 1000).toFixed(1) + " GHz" : "")],
-    ["Arch", f.arch], ["Memory", f.memory_bytes && size(f.memory_bytes)], ["GPU", gpus(f)], ["Storage", storage(f.disks)]];
-  for (const [k, v] of facts) { const dd = el("dd", "", v || "\u2013"); if (v) dd.title = v; list.append(el("dt", "", k), dd); }
-  const name = el("h3", "", nodeName(n)); name.title = nodeName(n);
-  return el("article", "worker " + cls, el("div", "top", name, pill(text, cls)),
-    el("p", "sub", n.pool + " pool", el("span", "mono", f.ip || "no address")), list, el("p", "seen", "Seen " + ago(n.last_seen_at)));
-}
-
 // The arrows move by one screen of cards. The count and the arrows follow the scroll position.
 const track = $("workers");
 function turn() {
@@ -127,41 +87,20 @@ function appRow(a, services) {
   for (const s of services) {
     const line = s.address ? el("div", "", el("span", "mono", s.address), el("small", "", "ports " + s.listeners.map((l) => l.port).join(", "))) :
       el("div", "", pill(s.state, s.state === "refused" ? "r" : "m"), el("small", "", lbReason(s)));
-    line.title = s.namespace + "/" + s.name; ips.append(line);
+    line.title = s.namespace + "/" + s.name + s.listeners.map((l) => ", " + l.port + " \u2192 NodePort " + l.node_port).join(""); ips.append(line);
   }
   if (!services.length) ips.append("\u2013");
   return el("tr", "", td(a.name), td(a.pool || "whole cluster", "when"), state, ips);
 }
 
-// The pool tabs filter the cards. pool null is every worker.
-let fleet = [], poolNames = [], pool = null;
-
-function choose(name) { pool = name; showWorkers(0); $("pool-tabs").querySelector("[aria-selected=true]").focus(); }
-
-function showTabs() {
-  const bar = $("pool-tabs"), focused = bar.contains(document.activeElement);
-  bar.replaceChildren(...[null, ...poolNames].map((name) => {
-    const t = el("button", "", name || "All workers", el("span", "count", String(name ? fleet.filter((n) => n.pool === name).length : fleet.length)));
-    t.type = "button"; t.setAttribute("role", "tab"); t.setAttribute("aria-selected", String(name === pool)); t.setAttribute("aria-controls", "workers");
-    t.tabIndex = name === pool ? 0 : -1; t.onclick = () => choose(name); return t;
-  }));
-  if (focused) bar.querySelector("[aria-selected=true]").focus();
-}
-$("pool-tabs").onkeydown = (ev) => {
-  const step = { ArrowRight: 1, ArrowLeft: -1 }[ev.key], names = [null, ...poolNames];
-  if (!step) return;
-  ev.preventDefault(); choose(names[(names.indexOf(pool) + step + names.length) % names.length]);
-};
-
-// A refresh passes the scroll position it found, so the cards stay where they are.
-function showWorkers(at) {
-  showTabs();
-  const list = pool ? fleet.filter((n) => n.pool === pool) : fleet;
+const showTabs = poolTabs($("pool-tabs"), (list, pool, moved) => {
+  // A refresh keeps the scroll position.
+  const at = moved ? 0 : track.scrollLeft;
   $("worker-count").textContent = list.length ? list.filter((n) => n.k8s_ready === true).length + " of " + list.length + " ready" : "";
   track.replaceChildren(...(list.length ? list.map(workerCard) :
-    [el("p", "note", pool ? "Pool " + pool + " has no worker." : "No configured worker yet. Set up a discovered node on the admin page.")]));
+    [el("p", "note", pool ? "Pool " + pool + " has no worker." : "No configured worker yet. Set up a waiting node on the nodes page.")]));
   track.scrollTo({ left: at, behavior: "instant" }); turn();
-}
+});
 
 async function load() {
   const [admins, workers, status, lbs, { apps }] = await Promise.all([
@@ -170,17 +109,12 @@ async function load() {
 
   $("admins").replaceChildren(...admins.nodes.map((n) => adminCard(n, status)));
 
-  // A node that waits for its pre-config is no worker yet. It is on the admin page.
-  fleet = workers.nodes.filter((n) => n.status !== "pre_config" || n.pre_config);
-  // Problems first, so a lost node is never off to the side.
-  fleet.sort((a, b) => workerState(a)[2] - workerState(b)[2] || nodeName(a).localeCompare(nodeName(b), undefined, { numeric: true }));
-  poolNames = status.pools.map((p) => p.name);
-  if (!poolNames.includes(pool)) pool = null;
-  showWorkers(track.scrollLeft);
+  // A node that waits for its pre-config is no worker yet. It is on the nodes page.
+  showTabs(workers.nodes.filter((n) => !waiting(n)).sort(byState), status.pools.map((p) => p.name));
 
   const d = workers.discovery;
   $("discovery").hidden = d.pending < d.max_pending;
-  $("discovery").textContent = "Discovery is full: " + d.pending + " nodes wait for pre-config, and new nodes are refused. Set them up or deprovision them on the admin page.";
+  $("discovery").textContent = "Discovery is full: " + d.pending + " nodes wait for pre-config, and new nodes are refused. Set them up or deprovision them on the nodes page.";
 
   $("app-count").textContent = apps.length ? apps.filter((a) => a.state === "deployed").length + " of " + apps.length + " deployed" : "";
   $("apps").replaceChildren(...apps.map((a) => appRow(a, lbs.services.filter((s) => s.app === a.name))));

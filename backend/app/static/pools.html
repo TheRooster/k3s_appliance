@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>K8S Appliance pools</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/ui/ui.css">
+</head>
+<body>
+<header id="top"></header>
+<div class="wrap">
+<p id="msg" role="status"></p>
+<form id="login" hidden></form>
+
+<div id="main" hidden>
+  <section class="panel">
+    <div class="head"><h2>Pools</h2><button id="add-pool" class="act primary">Add pool</button></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Pool</th><th>OS</th><th>Labels</th><th>Match rules</th><th>Suggested mounts</th><th>Nodes</th><th></th></tr></thead>
+      <tbody id="pools"></tbody>
+    </table></div>
+    <form id="pool-form" class="card" hidden>
+      <h3 id="pool-title"></h3>
+      <label>Name <input id="pool-name" name="name" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" required></label>
+      <label>OS <select name="os"><option value="alpine">Alpine</option></select></label>
+      <label>Kubernetes labels, one key=value per line <textarea id="pool-labels" name="labels" rows="3"></textarea></label>
+      <fieldset><legend>Match rules. All must hold. A pool with none never matches by itself.</legend>
+        <label>Architecture <select name="arch"><option value="">any</option><option>x86_64</option><option>aarch64</option></select></label>
+        <label>Minimum CPU cores <input name="min_cpu_cores" type="number" min="1"></label>
+        <label>Minimum memory in GiB <input name="min_memory_gib" type="number" min="0.1" step="any"></label>
+        <label>Minimum number of disks <input name="min_disks" type="number" min="1"></label>
+        <label>MAC address starts with <input name="mac_prefix" placeholder="00:22:72"></label>
+        <label>MAC vendor contains <input name="vendor_contains"></label>
+        <label>Hardware model contains <input name="model_contains"></label>
+        <label>Discrete GPU <select name="discrete_gpu"><option value="">any</option><option value="true">required</option><option value="false">none</option></select></label>
+        <label>GPU make or model contains <input name="gpu_contains" placeholder="nvidia, tesla t4 or 10de"></label>
+      </fieldset>
+      <fieldset><legend>Suggested mounts. The first unused disk that fits gets each one. The operator can change them.</legend>
+        <div id="pool-mounts"></div></fieldset>
+      <button class="primary">Save pool</button> <button type="button" id="pool-cancel">Cancel</button>
+    </form>
+  </section>
+</div>
+</div>
+
+<script src="/ui/common.js"></script>
+<script src="/ui/pools.js"></script>
+</body>
+</html>

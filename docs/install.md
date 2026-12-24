@@ -75,9 +75,9 @@ Use 3 admin nodes for failure tolerance. A 2-node cluster stops when either node
 2. Set the hostname. It must be unique, lowercase letters, digits and dashes.
 3. Check that `sshd` allows root login with a key (`PermitRootLogin prohibit-password`).
 4. Copy this repository to the node.
-5. In the UI, press **Add admin node** and copy the command.
+5. On the nodes page of the UI, press **Add admin node** and copy the command.
 6. Run the command as root on the new node, from the repository directory.
-7. In the UI under **Join requests**, compare the SSH fingerprint with the one the node printed.
+7. On the new card under **Admin nodes**, compare the SSH fingerprint with the one the node printed.
 8. Press **Confirm**.
 
 The existing cluster then configures the new node over SSH. The command waits and prints the progress. The
@@ -87,8 +87,8 @@ command expires at the time the UI shows. Join one node at a time.
 
 1. Connect the worker to the internal network.
 2. Set the firmware to boot from the network first. Turn Secure Boot off.
-3. Power it on. It boots Alpine and appears in the admin page (`/ui/admin/`) under **Workers**, named by its MAC address.
-4. Press **Pre-config**. Choose the pool. The form preselects the one pool whose match rules fit the hardware,
+3. Power it on. It boots Alpine and appears in the nodes page (`/ui/nodes/`) under **Waiting nodes**, named by its MAC address.
+4. Press **Set up**. Choose the pool. The form preselects the one pool whose match rules fit the hardware,
    `kube` when none fits, and nothing when several fit. Type a hostname, or leave the field empty for the next
    name of the pool (`kube-1`, `rack-1`). The pool suggests mounts from the sizes and disk types it expects.
    Change any suggestion, then **Save pre-config**. To configure several waiting nodes at once, tick them and
