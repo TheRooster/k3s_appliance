@@ -23,61 +23,28 @@
 </form>
 
 <div id="main" hidden>
-  <div class="map">
-    <div class="rack"><h2>Admin nodes</h2><div class="big" id="admin-count">0</div><div class="lamps" id="admin-lamps"></div></div>
-    <div class="rack"><h2>Workers</h2><div class="big" id="worker-count">0</div><div class="lamps" id="worker-lamps"></div></div>
-    <div class="rack"><h2>Discovery</h2><div class="big" id="disc-count">0</div><div class="meter" id="meter"><b id="meter-fill"></b></div><p id="discovery"></p></div>
-  </div>
-
-  <section class="panel">
-    <div class="head"><h2>Workers</h2></div>
-    <div class="scroll"><table class="stack">
-      <thead><tr><th>Node</th><th>Pool</th><th>IP</th><th>Hardware</th><th>State</th><th>Seen</th></tr></thead>
-      <tbody id="nodes"></tbody>
-    </table></div>
-  </section>
-
   <section class="panel">
     <div class="head"><h2>Admin nodes</h2></div>
-    <div class="scroll"><table class="stack">
-      <thead><tr><th>Node</th><th>Internal IP</th><th>Joined</th></tr></thead>
-      <tbody id="admins"></tbody>
-    </table></div>
+    <div class="admins" id="admins"></div>
   </section>
 
   <section class="panel">
-    <div class="head"><h2>Pools</h2></div>
-    <div class="scroll"><table class="stack">
-      <thead><tr><th>Pool</th><th>Nodes</th><th>Apps</th></tr></thead>
-      <tbody id="pools"></tbody>
-    </table></div>
+    <div class="head"><h2>Workers</h2><span class="count" id="worker-count"></span>
+      <div class="act turn"><span class="count" id="worker-range"></span>
+        <button type="button" id="prev" aria-label="Previous workers">&#8592;</button>
+        <button type="button" id="next" aria-label="Next workers">&#8594;</button></div></div>
+    <div class="tabs" id="pool-tabs" role="tablist" aria-label="Pool"></div>
+    <div class="cards" id="workers" tabindex="0" role="tabpanel" aria-label="Workers"></div>
+    <p id="discovery" class="note err" hidden></p>
   </section>
 
   <section class="panel">
-    <div class="head"><h2>Load balancers</h2></div>
-    <p class="note">Services of type LoadBalancer. The controller gives each an address of the pool and opens its ports on the admin nodes.
-      A refused Service shows the reason and the message. Its configuration is under its app.</p>
+    <div class="head"><h2>Apps</h2><span class="count" id="app-count"></span></div>
     <div class="scroll"><table class="stack">
-      <thead><tr><th>Service</th><th>App</th><th>State</th><th>Address</th><th>Ports</th><th>Message</th></tr></thead>
-      <tbody id="lbs"></tbody>
+      <thead><tr><th>App</th><th>Pool</th><th>State</th><th>Load balancer IP</th></tr></thead>
+      <tbody id="apps"></tbody>
     </table></div>
-    <p id="lb-haproxy" class="note"></p>
-  </section>
-
-  <section class="panel">
-    <div class="head"><h2>Config reconcilers</h2></div>
-    <div class="scroll"><table class="stack">
-      <thead><tr><th>App</th><th>Admin node</th><th>State</th><th>Applied</th><th>Error</th></tr></thead>
-      <tbody id="reconcilers"></tbody>
-    </table></div>
-  </section>
-
-  <section class="panel">
-    <div class="head"><h2>Operations, last 24 hours</h2></div>
-    <div class="scroll"><table class="stack">
-      <thead><tr><th>Operation</th><th>Node</th><th>State</th><th>Progress</th></tr></thead>
-      <tbody id="ops"></tbody>
-    </table></div>
+    <p id="other-lbs" class="note"></p>
   </section>
 </div>
 </div>

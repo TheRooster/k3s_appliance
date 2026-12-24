@@ -104,7 +104,7 @@ check "apps script uses the app routes" "$(api $U/ui/apps.js | grep -c '/api/app
 check "admin page no longer has the apps panel" "$(api $U/ui/admin/ | grep -c 'id="apps"')" 0
 check "admin script no longer uses the app routes" "$(api $U/ui/admin.js | grep -c '/api/apps')" 0
 check "every page links to the apps page" "$(for p in / /admin/ /apps/; do api $U/ui$p | grep -c 'href="/ui/apps/"'; done | tr -d '\n')" 111
-check "dashboard script shows the app counts" "$(api $U/ui/dashboard.js | grep -c 'cluster_apps')" 1
+check "dashboard filters the workers by pool" "$(api $U/ui/ | grep -c 'id="pool-tabs"')" 1
 check "status counts the apps of a pool" "$(get GET /api/status | field "[p['apps'] for p in d['pools'] if p['name'] == 'mtest'][0]")" 1
 check "status counts the apps of the cluster" "$(get GET /api/status | field "d['cluster_apps']")" 1
 

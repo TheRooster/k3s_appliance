@@ -57,8 +57,8 @@ it, the pool is the external VIP alone. The pool addresses move with the VIP whe
   UDP and SCTP are refused. A refusal covers the whole Service.
 - **Backends.** haproxy sends traffic to the NodePort of each ready, uncordoned worker in the pool of the app. The
   annotation `appliance.io/proxy-protocol: v2` adds the PROXY header. The admin nodes serve no NodePort themselves.
-- **Status.** The dashboard lists each Service with its state, reason, message and ports, and says when haproxy
-  is not in sync on an admin node. The apps page lists the Services of each app with address and NodePort.
+- **Status.** The dashboard lists the apps, each with the address and ports of its Services, or the reason and message
+  of a refusal. The haproxy light of an admin node turns amber when its config is not in sync. The apps page lists the Services of each app with address and NodePort.
 - **Reasons.** `PortReserved`, `PortInUse` and the others appear as an Event on the Service and as the message on
   the dashboard. `ListenerMissing` means a node could not bind the port because another process holds it. The
   Service stays published on the other node, and the node applies the config again when the port is free.
