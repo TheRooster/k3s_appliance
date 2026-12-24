@@ -50,7 +50,9 @@ the app. An app with no pool applies to the whole cluster.
 The appliance applies a manifest only when it is saved or deployed. A change made in the cluster by hand stays
 until the next save or deploy. An object that an edit removes from the YAML stays in the cluster. Privileged pods,
 host networking, `hostPort`, `hostPath` volumes, added capabilities other than `NET_BIND_SERVICE`, YAML anchors
-and `List` objects are refused. A manifest holds at most 50 objects and 256 KiB.
+and `List` objects are refused. So are `HelmChart` and `HelmChartConfig`, because k3s installs a chart as
+cluster-admin and past these checks. The k3s helm controller is off for the same reason. To run a chart, render it with
+`helm template` and add the objects as manifests. A manifest holds at most 50 objects and 256 KiB.
 
 ## Load balancers
 

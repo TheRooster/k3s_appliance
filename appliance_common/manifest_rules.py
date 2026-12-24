@@ -17,6 +17,9 @@ MAX_DOCS = 50
 POOL_KEY = "appliance/pool"
 # Capabilities a container may add. Anything else gives it power over the node.
 ALLOWED_CAPS = {"NET_BIND_SERVICE"}
+# The k3s helm controller installs a chart as cluster-admin, so the pods of the chart would skip every rule here. The
+# k3s config turns that controller off too.
+REFUSED_GROUPS = {"helm.cattle.io"}
 # Pod spec of each workload kind, as a path from the object.
 POD_PATHS = {
     "Pod": ("spec",),
@@ -97,6 +100,9 @@ def render(text, pool, app=None):
     docs = copy.deepcopy(parse_documents(text))
     for doc in docs:
         where = "%s %s" % (doc["kind"], doc["metadata"]["name"])
+        if doc["apiVersion"].partition("/")[0] in REFUSED_GROUPS:
+            raise ManifestError("%s would install a Helm chart outside the checks of the appliance. "
+                                "Render the chart and add its objects instead." % where)
         if app is not None and doc["kind"] == "Service":
             labels = doc["metadata"].setdefault("labels", {})
             if not isinstance(labels, dict) or labels.get(APP_KEY, app) != app:

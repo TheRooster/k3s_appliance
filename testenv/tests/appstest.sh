@@ -71,6 +71,8 @@ check "another pool selector" "$(call PUT /api/apps/site/manifests/x "$(body "${
       containers/spec:
       nodeSelector: {appliance/pool: other}
       containers}")")" 400
+check "a HelmChart" "$(call PUT /api/apps/site/manifests/x "$(body $'apiVersion: helm.cattle.io/v1\nkind: HelmChart\nmetadata: {name: x, namespace: kube-system}\nspec: {chart: x}\n')")" 400
+check "the k3s helm controller is off" "$(for n in 1 2; do vm $n 'sudo grep -c "^disable-helm-controller: true" /etc/rancher/k3s/config.yaml'; done | tr -d '\n')" 11
 check "bad manifest name" "$(call PUT /api/apps/site/manifests/Bad_Name "$(body "$NS")")" 400
 check "nothing stored for refusals" "$(sql "select count(*) from manifests")" 3
 BAD="${DEPLOY/spec:/spec:

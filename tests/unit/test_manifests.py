@@ -226,3 +226,11 @@ def test_the_manifests_of_a_new_app_keep_their_order():
 def test_bad_manifests_of_a_new_app_are_refused(items, message):
     with pytest.raises(Invalid, match=message):
         manifests.parse_new(items, None, "shop")
+
+
+@pytest.mark.parametrize("version,kind", [("v1", "HelmChart"), ("v1", "HelmChartConfig"), ("v2", "HelmChart")])
+@pytest.mark.parametrize("pool", [None, "rack"])
+def test_objects_of_the_k3s_helm_controller_are_refused(version, kind, pool):
+    chart = "apiVersion: helm.cattle.io/%s\nkind: %s\nmetadata: {name: x, namespace: kube-system}\n" % (version, kind)
+    with pytest.raises(Invalid, match="Helm chart outside the checks"):
+        manifests.render(NS + "---\n" + chart, pool)
