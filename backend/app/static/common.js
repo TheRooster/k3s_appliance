@@ -26,11 +26,7 @@ function btn(text, cls, fn, disabled) {
   const b = document.createElement("button"); b.type = "button"; b.textContent = text; if (cls) b.className = cls;
   b.disabled = !!disabled; b.onclick = fn; return b;
 }
-function lamp(name, note, colour) {
-  const d = document.createElement("div"); d.className = "lamp"; d.style.setProperty("--c", "var(--" + colour + ")");
-  const i = document.createElement("i"), s = document.createElement("small");
-  s.textContent = note; d.append(i, name, s); return d;
-}
+function el(tag, cls, ...children) { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...children); return e; }
 // Local time, with the full stamp on hover.
 function when(iso) {
   const c = td("", "when"); if (!iso) return c;
@@ -72,14 +68,6 @@ function nodeStatus(n) {
   if (n.status === "lost") return ["Lost", "r"];
   if (n.status === "pre_config") return n.pre_config ? ["Pre-config set", "b"] : ["Waiting for pre-config", "a"];
   return [n.status || "unknown", "m"];
-}
-
-// Lamp colour for the map: lost and not ready first, then joined, then waiting.
-function lampColour(n) {
-  if (n.status === "lost") return "red";
-  if (n.k8s_ready === false) return "amber";
-  if (n.k8s_ready === true) return "green";
-  return n.pre_config ? "blue" : "amber";
 }
 
 // The name an operator knows a worker by. A node that is not configured yet has no hostname, only a MAC.
