@@ -15,26 +15,21 @@
 <div id="main" hidden>
   <section class="panel">
     <div class="head"><h2>Apps</h2><button id="add-app" class="act primary">Add app</button></div>
-    <p class="note">An app holds the Kubernetes YAML of one deployment (namespace, volume, claim, deployment, service) as manifests in a set order.
-      Saving a manifest applies that manifest with <code>kubectl apply</code> after a dry run. Deploy applies every manifest in order and waits
-      after each for its workloads, and stops at the first failure. The pool of an app is set when it is created, and the pods of the app get it
-      as a nodeSelector. Privileged pods, host networking and hostPath volumes are refused. Objects that an edit removes from the YAML stay in the cluster.</p>
-    <div class="scroll"><table class="stack">
-      <thead><tr><th>Name</th><th>Pool</th><th>State</th><th>Step</th><th></th></tr></thead>
-      <tbody id="apps"></tbody>
-    </table></div>
     <form id="app-form" class="card" hidden>
       <h3>New app</h3>
-      <label>Name <input id="app-name" name="name" maxlength="50" pattern="[a-z0-9]([a-z0-9\-]{0,48}[a-z0-9])?" required></label>
-      <label>Pool <select id="app-pool" name="pool"></select></label>
-      <button class="primary">Create app</button> <button type="button" id="app-cancel">Cancel</button>
+      <div class="fields">
+        <label>Name <input id="app-name" name="name" maxlength="50" pattern="[a-z0-9]([a-z0-9\-]{0,48}[a-z0-9])?" title="lowercase letters, digits and dashes" autocomplete="off" required></label>
+        <label>Pool <select id="app-pool" name="pool"></select></label>
+      </div>
+      <p class="note">The pool cannot change later. The manifests apply in this order, and each waits for its workloads before the next one starts.</p>
+      <div id="new-manifests"></div>
+      <button type="button" id="new-manifest">Add another manifest</button>
+      <div class="actions"><button class="primary" id="app-save">Create and deploy</button><button type="button" id="app-cancel">Cancel</button></div>
     </form>
     <form id="manifest-form" class="card" hidden>
       <h3 id="manifest-title"></h3>
-      <label>Name <input id="manifest-name" name="name" maxlength="50" pattern="[a-z0-9]([a-z0-9\-]{0,48}[a-z0-9])?" required></label>
-      <label>YAML, one or more objects separated by <code>---</code>
-        <textarea id="manifest-content" name="content" rows="16" spellcheck="false" required></textarea></label>
-      <button class="primary">Save and apply</button> <button type="button" id="manifest-cancel">Cancel</button>
+      <div id="manifest-edit"></div>
+      <div class="actions"><button class="primary">Save and apply</button><button type="button" id="manifest-cancel">Cancel</button></div>
     </form>
     <form id="delete-form" class="card" hidden>
       <h3 id="delete-title"></h3>
@@ -42,6 +37,12 @@
       <label><input type="checkbox" id="delete-objects"> Also delete its objects from the cluster</label>
       <button class="danger">Delete</button> <button type="button" id="delete-cancel">Cancel</button>
     </form>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>App</th><th>Pool</th><th>State</th><th>Manifests</th><th></th></tr></thead>
+      <tbody id="apps"></tbody>
+    </table></div>
+    <p class="note">Saving a manifest applies it at once. Deploy applies all manifests of the app in order and stops at the first failure.
+      Privileged pods, host networking and hostPath volumes in pods are refused. An object that you remove from the YAML stays in the cluster.</p>
   </section>
 </div>
 </div>

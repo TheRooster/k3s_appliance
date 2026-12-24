@@ -69,6 +69,9 @@ Data: table `apps` (`name`, `pool`, `state`, `message`, `created_by`, timestamps
 (FK to `apps`) and `position`, and its key becomes `(app, name)`. Operations: `apply_manifest` (one manifest),
 `deploy_app`, `delete_app`, `delete_manifest`. Targets are `manifest:<app>/<name>` and `app:<name>`.
 
+Since migration 0022 a manifest has a `type`, and `POST /api/apps` takes `manifests` (name, type, content) and deploys
+them in one operation. Without a type, the API takes the kind that all objects of the YAML share, or `Other`.
+
 API: `GET /api/apps`, `POST /api/apps`, `DELETE /api/apps/<app>?objects=true`, `POST /api/apps/<app>/deploy`,
 `POST /api/apps/<app>/order`, and under `/api/apps/<app>/manifests/<name>` the `GET`, `PUT` and
 `DELETE ?objects=true` of the old manifest routes. The old `/api/manifests` routes go.
