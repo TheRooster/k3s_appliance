@@ -14,7 +14,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-app
 header{background:var(--bar);color:#fff}
 header .wrap{display:flex;align-items:center;gap:16px;min-height:56px;flex-wrap:wrap}
 header h1{font-size:18px;margin:0;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
-header .who{margin-left:auto;display:flex;align-items:center;gap:12px;color:#c9d1db}
+header .who{margin-left:auto;font-weight:600;display:flex;align-items:center;gap:12px;color:#c9d1db}
 header button{background:transparent;color:#fff;border-color:#4a5563}
 h2{font-size:22px;margin:0;letter-spacing:-.01em}
 h3{font-size:15px;margin:22px 0 8px}
@@ -65,7 +65,11 @@ fieldset{border:1px solid var(--line);border-radius:6px;margin:10px 0;padding:10
 [hidden]{display:none!important}
 @media(max-width:600px){section.panel{padding:14px}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:block;border:0;padding:4px 0;max-width:none;text-align:left}.stack td::before{content:attr(data-l);display:block;color:var(--mute);font:12px/1.4 system-ui,sans-serif}.stack td:empty{display:none}.stack td.acts{text-align:left;padding-top:8px}.stack td.acts::before,.stack td.none::before{content:none}.stack td.none{text-align:center}}
 header nav{display:flex;gap:18px}
-header nav a{color:#c9d1db;text-decoration:none}
+header nav{margin-left:12px}
+header a{color:#c9d1db;text-decoration:none}
+header a:hover{color:#fff}
+header a:focus-visible,header button:focus-visible{outline:2px solid #6fa8e0;outline-offset:3px}
+@media(max-width:600px){header .wrap{padding-block:10px;gap:8px 16px}header nav{order:3;width:100%;margin:0}}
 header nav a[aria-current]{color:#fff;text-decoration:underline;text-underline-offset:6px}
 .bulk{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:12px 0}
 .bulk label{margin:0}
@@ -97,6 +101,7 @@ textarea{width:100%;font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospa
 .cards:focus-visible{outline:2px solid var(--blue);outline-offset:4px;border-radius:8px}
 .worker{flex:0 0 calc((100% - (var(--n) - 1)*12px)/var(--n));scroll-snap-align:start;display:flex;flex-direction:column}
 .worker .sub{display:flex;justify-content:space-between;gap:8px;margin:4px 0 0;color:var(--mute);font-size:13px}
+.worker dd.mono{font-size:12px}
 .worker dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 14px;margin:12px 0;padding-top:12px;border-top:1px solid var(--line);font-size:13px}
 .worker dt{color:var(--mute)}
 .worker dd{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -106,3 +111,15 @@ textarea{width:100%;font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospa
 @media(max-width:1150px){.cards{--n:3}}
 @media(max-width:900px){.cards{--n:2}}
 @media(max-width:600px){.cards{--n:1}}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,255px),1fr));gap:12px}
+.grid>.note{grid-column:1/-1}
+input[type=checkbox]{width:16px;height:16px;flex:none;margin:0;vertical-align:-2px}
+.actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.actions button{font-size:13px;padding:5px 10px}
+.worker .seen+.actions,.worker .seen~.actions{padding-top:12px;border-top:1px solid var(--line)}
+.op,.ssh{margin:10px 0 0;font-size:13px;overflow-wrap:anywhere}
+.ssh small{display:block;color:var(--mute);font-size:11px}
+.admin dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 14px;margin:12px 0 0;font-size:13px}
+.admin dt{color:var(--mute)}
+.admin dd{margin:0;overflow-wrap:anywhere}
+.top .pick+h3{margin-right:auto}

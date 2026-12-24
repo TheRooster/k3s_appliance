@@ -5,7 +5,7 @@ import os
 from datetime import timedelta
 
 import psycopg2
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, redirect, request, send_from_directory
 
 from . import admin_join, apps, auth, bootstrap, db, inventory, ipxe, loadbalancers, nodes, pools, sshkeys, status
 
@@ -59,9 +59,10 @@ def create_app():
     def database_down(_exc):
         return jsonify(error="database unavailable"), 503
 
-    # Three pages and their shared files. Every page needs a login, which the page script asks for.
-    pages = {"/ui/": "dashboard.html", "/ui/apps/": "apps.html", "/ui/admin/": "admin.html"}
-    files = ("ui.css", "common.js", "dashboard.js", "apps.js", "admin.js")
+    # The pages and their shared files hold no data. The API needs a login, which the page script asks for.
+    pages = {"/ui/": "dashboard.html", "/ui/apps/": "apps.html", "/ui/pools/": "pools.html",
+             "/ui/nodes/": "nodes.html"}
+    files = ("ui.css", "common.js", "dashboard.js", "apps.js", "pools.js", "nodes.js")
 
     def static_file(name):
         return send_from_directory(os.path.join(app.root_path, "static"), name)
@@ -76,6 +77,10 @@ def create_app():
         app.add_url_rule(url, "ui_" + name, lambda name=name: page(name))
     for name in files:
         app.add_url_rule("/ui/" + name, "ui_file_" + name, lambda name=name: static_file(name))
+
+    @app.get("/ui/admin/")
+    def old_admin_page():
+        return redirect("/ui/nodes/")
 
     @app.get("/")
     def index():

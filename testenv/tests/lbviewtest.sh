@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Load balancers step L7 (specs/workloads-lb-plan.md): the read-only views. GET /api/load-balancers lists the Services
 # with their state, reason, message and listeners, and the haproxy apply status of each admin node. The dashboard
-# shows the address or the refusal in the row of the app, and the apps page shows the configuration. SKIP_DEPLOY=1 skips the copy and the install run.
+# shows the address or the refusal in the row of the app. SKIP_DEPLOY=1 skips the copy and the install run.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 sql() { su_sql 1 "$1"; }
@@ -48,8 +48,8 @@ check "haproxy is ok" "$(field "print(sorted({h['status'] for h in d['haproxy']}
 echo "=== the pages"
 check "the dashboard lists the apps" "$(api $U/ui/ | grep -c 'id="apps"')" 1
 check "the dashboard script reads the API" "$(api $U/ui/dashboard.js | grep -c 'api/load-balancers')" 1
-check "the apps page script reads the API" "$(api $U/ui/apps.js | grep -c 'api/load-balancers')" 1
-check "the admin page does not" "$(api $U/ui/admin.js | grep -c 'api/load-balancers')" 0
+check "the apps page does not" "$(api $U/ui/apps.js | grep -c 'api/load-balancers')" 0
+check "the nodes page does not" "$(api $U/ui/nodes.js | grep -c 'api/load-balancers')" 0
 
 echo "=== delete"
 cleanup

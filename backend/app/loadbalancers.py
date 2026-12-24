@@ -1,6 +1,6 @@
 """Read-only view of the load balancers (feature roadmap 5, specs/workloads-lb-plan.md step L7). The controller
-k8s-lb-controller writes lb_services and lb_listeners. The dashboard shows their state and the apps page shows
-their configuration, both from this one call. Every route needs a session."""
+k8s-lb-controller writes lb_services and lb_listeners. The dashboard shows them in the rows of
+the apps. Every route needs a session."""
 from flask import Blueprint, jsonify
 
 from .db import get_db
