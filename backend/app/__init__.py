@@ -7,7 +7,21 @@ from datetime import timedelta
 import psycopg2
 from flask import Flask, jsonify, request, send_from_directory
 
-from . import admin_join, apps, auth, bootstrap, db, inventory, ipxe, loadbalancers, nodes, pools, sshkeys, status
+from . import (
+    admin_join,
+    apps,
+    auth,
+    bootstrap,
+    db,
+    images,
+    inventory,
+    ipxe,
+    loadbalancers,
+    nodes,
+    pools,
+    sshkeys,
+    status,
+)
 
 
 def create_app():
@@ -18,7 +32,7 @@ def create_app():
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Strict",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
-        MAX_CONTENT_LENGTH=64 * 1024,
+        MAX_CONTENT_LENGTH=64 * 1024,  # images.upload_chunk raises it for its route only
         INTERNAL_CIDR=os.environ["INTERNAL_CIDR"],
         REBOOT_PORT=int(os.environ.get("REBOOT_PORT", "7777")),
         INTERNAL_IP=os.environ.get("INTERNAL_IP", ""),
@@ -46,6 +60,7 @@ def create_app():
     app.register_blueprint(inventory.bp)
     app.register_blueprint(nodes.bp)
     app.register_blueprint(pools.bp)
+    app.register_blueprint(images.bp)
     app.register_blueprint(apps.bp)
     app.register_blueprint(loadbalancers.bp)
     app.register_blueprint(sshkeys.bp)

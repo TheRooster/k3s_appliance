@@ -24,6 +24,20 @@
     create_home: false
     shell: "{{ backend_probe.stdout_lines[0] }}"
 
+# The backend writes uploaded worker images. nginx_internal made both directories, nginx reads images, and
+# .staging (files not checked yet) is closed to it. The rest of ipxe_root stays root-owned.
+- name: Give the backend the worker image directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ backend_user }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ ipxe_root }}/images", mode: "0755" }
+    - { path: "{{ ipxe_root }}/images/.staging", mode: "0700" }
+  loop_control:
+    label: "{{ item.path }}"
+
 - name: Copy the backend code when it changed
   ansible.builtin.include_role:
     name: common
@@ -50,7 +64,8 @@
       - { role: appliance_admin, table: node_pools, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: appliance_admin, table: apps, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: appliance_admin, table: worker_ssh_keys, privs: "SELECT, INSERT, DELETE" }
-      - { role: appliance_admin, table: worker_images, privs: SELECT }
+      - { role: appliance_admin, table: worker_images, privs: "SELECT, INSERT, UPDATE, DELETE" }
+      - { role: appliance_admin, table: audit_log, privs: "SELECT, INSERT" }
       # Load balancers: the page of an app shows what the controller published.
       - { role: appliance_admin, table: lb_services, privs: SELECT }
       - { role: appliance_admin, table: lb_listeners, privs: SELECT }

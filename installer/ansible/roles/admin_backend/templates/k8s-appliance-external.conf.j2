@@ -9,6 +9,9 @@ server {
     ssl_certificate {{ backend_tls_dir }}/admin-ui.crt;
     ssl_certificate_key {{ backend_tls_dir }}/admin-ui.key;
     ssl_protocols TLSv1.2 TLSv1.3;
+    # The backend's MAX_CONTENT_LENGTH does not limit JSON bodies on Werkzeug before 2.3 (Debian 12), so nginx
+    # holds every route to 64 KB. The image chunk location below allows 8 MB.
+    client_max_body_size 64k;
 
     # Worker inventory is an internal-side API.
     location /inventory/ { return 404; }
@@ -19,6 +22,17 @@ server {
     location = /api/login {
         limit_req zone=appliance_login burst=5 nodelay;
         limit_req_status 429;
+        proxy_pass http://{{ backend_addr }};
+        proxy_set_header X-Appliance-Listener external;
+        proxy_set_header X-Appliance-Proxy {{ secret_backend_proxy_secret }};
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    # Worker image chunks. The backend reads up to 8 MB on this route only.
+    location ~ "^/api/images/[0-9]+/files/[a-z0-9_]+/[a-z]+$" {
+        client_max_body_size 8m;
         proxy_pass http://{{ backend_addr }};
         proxy_set_header X-Appliance-Listener external;
         proxy_set_header X-Appliance-Proxy {{ secret_backend_proxy_secret }};

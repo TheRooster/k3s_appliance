@@ -59,6 +59,14 @@ All three recipes built in Docker Desktop (3 GB) on an arm64 Mac and passed `che
 
 Boot test of steps 3 and 4 (2026-12-26), one admin node and one arm64 worker: a pool assigned the Debian image, iPXE loaded its kernel and initrd, live-boot fetched the root over HTTP, and the hook fetched the bootstrap script. The Alpine bootstrap then failed at `configure_network`, because `/etc/network/interfaces` does not exist on Debian. Step 7 replaces that code.
 
+## Step 5 results (2026-12-27)
+`testenv/tests/uploadtest.sh` passed 41 checks on one Debian 12 admin node. It uploaded the 254 MB Debian image in 8 MB chunks, and the internal nginx served all 3 files with matching sums.
+- A declared sum that does not match fails finish with 422, the version stays uploading, and assign gives 409.
+- Unfinished versions cannot be assigned, and nginx returns 404 for `images/.staging/`.
+- Delete gives 409 while a pool uses the version. Every action writes an `audit_log` row with the user.
+- Debian 12 ships Flask 2.2.2 and Werkzeug 2.2.2. There `MAX_CONTENT_LENGTH` does not limit JSON bodies, and `request.max_content_length` cannot be set. The external nginx now caps every route at 64 KB, and the chunk route reads the WSGI input directly.
+- Open: deleting the newest version lets the next upload reuse its number. Finish hashes every file while it holds the single gunicorn worker, which has a 30 s timeout.
+
 ## Risks
 - Trust: an uploaded image runs as root on workers and receives the k3s join token. Upload needs an admin login, an audit record, and validated kernel arguments, because a newline could add iPXE commands.
 - Support: a bad image fails before our hook runs, so the admin page sees only silence. Show "image sent, no report" after a timeout.

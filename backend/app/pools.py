@@ -9,7 +9,7 @@ import psycopg2.errors
 from flask import Blueprint, jsonify, request, session
 from psycopg2.extras import Json
 
-from . import queue
+from . import audit, queue
 from .db import get_db
 from .validate import FS_CHOICES, HOSTNAME, OS_CHOICES, Invalid, check_mountpoint
 
@@ -294,3 +294,35 @@ def delete_pool(name):
         if cur.fetchone() is None:
             return jsonify(error="unknown pool"), 404
     return "", 204
+
+
+@bp.put("/<name>/image")
+def assign_image(name):
+    """Sets the worker image of a pool: a ready version, or null for the built-in Alpine boot. Members get it at
+    their next boot, and nothing reboots now."""
+    body = request.get_json(silent=True)
+    image_id = body.get("image_id", False) if isinstance(body, dict) else False
+    if image_id is not None and (isinstance(image_id, bool) or not isinstance(image_id, int)):
+        return jsonify(error="image_id must be the id of a ready image, or null for Alpine"), 400
+    db = get_db()
+    with db, db.cursor() as cur:
+        cur.execute("SELECT image_id FROM node_pools WHERE name = %s FOR UPDATE", (name,))
+        old = cur.fetchone()
+        if old is None:
+            return jsonify(error="unknown pool"), 404
+        detail = {"image_id": image_id, "previous_image_id": old[0]}
+        if image_id is None:
+            cur.execute("UPDATE node_pools SET image_id = NULL WHERE name = %s", (name,))
+            audit.record(cur, "image_unassign", "pool " + name, detail)
+            return jsonify(pool=name, image_id=None)
+        # FOR SHARE holds off a delete of the version until this commits.
+        cur.execute("SELECT name, version, state FROM worker_images WHERE image_id = %s FOR SHARE", (image_id,))
+        image = cur.fetchone()
+        if image is None:
+            return jsonify(error="unknown image"), 404
+        # Step 6 adds: every live admin node has the files of the version.
+        if image[2] != "ready":
+            return jsonify(error="image %s version %d is still uploading" % (image[0], image[1])), 409
+        cur.execute("UPDATE node_pools SET image_id = %s WHERE name = %s", (image_id, name))
+        audit.record(cur, "image_assign", "pool " + name, dict(detail, name=image[0], version=image[1]))
+        return jsonify(pool=name, image_id=image_id)

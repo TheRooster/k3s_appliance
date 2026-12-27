@@ -13,6 +13,9 @@ server {
         autoindex off;
     }
 
+    # Image uploads that the backend has not checked yet.
+    location /ipxe/images/.staging/ { return 404; }
+
     location ~ "^/bootstrap/(?<bootstrap_token>[A-Za-z0-9_-]{32,128})$" {
         if ($bootstrap_node = "") { return 404; }
         proxy_pass http://{{ nginx_backend_addr }};
