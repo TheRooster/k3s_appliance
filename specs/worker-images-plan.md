@@ -48,6 +48,17 @@ What the steps must include:
 - Step 7: set the hostname without the `hostname` command, which Arch lacks.
 - The DHCP address stayed the same from iPXE to the booted OS on all three, so the token lease check holds.
 
+## Step 4 results (2026-12-27)
+All three recipes built in Docker Desktop (3 GB) on an arm64 Mac and passed `check-image.sh` with nothing missing.
+- Debian 13 arm64: root 167 MB, initrd 41 MB, kernel 36 MB, 14 checks.
+- Rocky 9 arm64: root 129 MB, initrd 52 MB, kernel 13 MB, 15 checks with `k3s-selinux`.
+- Arch x86_64 (emulated, 17 minutes): root 320 MB, initrd 56 MB, kernel 17 MB, 14 checks. The first try failed when a download from archive.archlinux.org stalled for 10 s. A retry passed.
+- A Debian root with `/usr/bin/python3*` deleted printed `MISSING python3` and exited 1.
+- `mksquashfs` skips POSIX ACL xattrs on Debian and Arch with a warning. The Debian image booted without trouble.
+- The Arch recipe installs no `linux-firmware`, so mkinitcpio warns for modules such as `bnx2`. Physical NICs that need firmware will probably fail.
+
+Boot test of steps 3 and 4 (2026-12-26), one admin node and one arm64 worker: a pool assigned the Debian image, iPXE loaded its kernel and initrd, live-boot fetched the root over HTTP, and the hook fetched the bootstrap script. The Alpine bootstrap then failed at `configure_network`, because `/etc/network/interfaces` does not exist on Debian. Step 7 replaces that code.
+
 ## Risks
 - Trust: an uploaded image runs as root on workers and receives the k3s join token. Upload needs an admin login, an audit record, and validated kernel arguments, because a newline could add iPXE commands.
 - Support: a bad image fails before our hook runs, so the admin page sees only silence. Show "image sent, no report" after a timeout.
@@ -56,3 +67,7 @@ What the steps must include:
 - Unplanned reboots: a power loss after assignment also moves a node to the new version.
 - Disk: versions multiply by architecture and by admin node. The images panel shows disk use, and operators delete unassigned versions.
 - Lease check, boot load on the internal nginx, and the missing test VMs with 17 GB free remain from the first plan.
+
+## Build host (decided 2026-12-26)
+- Recipes build locally in Docker Desktop, capped at 3 GB (`MemoryMiB` 3072), one build at a time, with the test VMs stopped.
+- Possible later: GitHub Actions. The repo is public, so standard runners cost nothing. `ubuntu-latest` builds x86_64 natively, including Arch, and `ubuntu-24.04-arm` builds arm64.
