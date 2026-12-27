@@ -1,0 +1,65 @@
+# Generic worker operations: refactor plan
+
+**Effort (estimate):** 9 to 13 working days.
+**What you gain:** every configured node boots the image of its pool, and the default pool starts on built-in Alpine. One operation library serves every image. The node picks its init system adapter at boot, so a new init system needs one adapter file and no backend change.
+**What you pay:** a migration that drops the OS field, a larger built-in Alpine boot (tools installed by Alpine's init), and a rework of discovery and the iPXE route.
+
+## Why
+Step 7 of `worker-images-plan.md` added a branch: a pool with an image gets `systemd_ops.py`, and a pool without one gets `alpine_ops.py`. "No image" means Alpine in 6 places. Alpine, as a distribution, is mixed into code that should depend only on the init system, the tools in the image, or the image's own settings.
+
+## Findings
+Each item is a place where the code branches on "Alpine or not", or hard codes one distribution.
+
+| # | Where | Special case |
+|---|---|---|
+| 1 | `backend/app/bootstrap.py:53` `script_os` | An image pool gets `systemd`. Every other node gets its pre-config `os`. |
+| 2 | `backend/app/bootstrap.py:24` `PACKAGES` | Alpine nodes install curl and iptables at boot. Image nodes install nothing. |
+| 3 | `backend/app/ipxe.py:34-49` and `:86-127` | Two boot builders: `boot_script` reads `alpine/manifest.json`, `image_script` reads `worker_images`. A NULL pool image selects Alpine. |
+| 4 | `backend/app/ipxe.py:26` `ALPINE_ARCH` | The architecture map carries Alpine's name, and the console errors name Alpine. |
+| 5 | `backend/app/pools.py:300-328`, `migrations/versions/0021` | `image_id` NULL means "built-in Alpine", and assign accepts null. |
+| 6 | `backend/app/validate.py:13`, `pools.py:122`, `nodes.py:88`, `admin.html:42,62`, `admin.js:154,360,378` | An OS field on pools and pre-configs with one choice, `alpine`. Since step 3 it decides nothing for image pools. |
+| 7 | `templates/bootstrap/alpine_ops.py` | One file mixes 4 concerns: OpenRC (`rc-service`), apk (`install_package`), mdev (`_settle_devices`) and ifupdown (`configure_network`). |
+| 8 | `templates/bootstrap/systemd_ops.py:33` | `set_hostname` overrides the common one, because Arch has no `hostname` command. |
+| 9 | `alpine_ops.py:49`, `systemd_ops.py:72` | Two `join_k3s` copies of about 60 lines. Only the service commands and the log source differ. tmpfs, SELinux labels and the installer settings sit in the systemd copy only. |
+| 10 | `templates/bootstrap/alpine.j2`, `systemd.j2`, `roles/bootstrap_scripts` | 2 templates that differ by one package loop, stored as 2 `config_templates` rows. |
+| 11 | `templates/worker/k8s-appliance.start`, `worker-images/hook/k8s-appliance-hook` | 2 hooks do the same job. The Alpine hook uses wget and `apk add python3`. The image hook uses curl. |
+| 12 | `backend/app/nodes.py:323` | Reboot works only for nodes in `pre_config` status, because only discovery runs the listener. An active node has no reboot action. |
+| 13 | `backend/app/ipxe.py:113-119` | Discovery boots the Alpine files from `alpine/manifest.json`. After R3 that manifest is gone, so discovery must name its image another way. |
+| 14 | `roles/worker_boot` `alpine_kernel_args` | One kernel argument line for every architecture. The test install needed `console=ttyS0 console=ttyAMA0` to see an x86_64 boot. |
+
+Kept as it is: discovery runs on built-in Alpine (decision 3). It is a separate flow with its own script, which needs `apk add` and busybox `nc -e` (`templates/worker/discover.sh:147,150,194`), so it is not a branch of the configured boot.
+
+Out of scope: the admin installer branches on `os_family` in 10 places for Debian and Rocky admin hosts. Those branches choose package names for the admin host, which is the normal Ansible pattern. The same-release check in `admin_join.py:274` is a rule for admin nodes.
+
+## Target design
+- All configured nodes have a pool. A node without a pre-config is in discovery, a separate flow on built-in Alpine.
+- Every pool has an image (`node_pools.image_id NOT NULL`). The installer registers built-in Alpine as an ordinary `worker_images` row and assigns it to the default pool on a new install. An operator can assign any ready image to any pool, the default pool included.
+- One iPXE builder: an image, then its files and kernel arguments for the node's architecture. A configured node gets its pool's image and a bootstrap URL. A node in discovery gets the newest built-in Alpine version and the `discover.sh` URL.
+- An image version lists its files by role per architecture. `kernel` and `initrd` are required. Other roles (`root`, `modloop`, `apkovl`) are free names. Kernel arguments use `{url:<role>}` and `{base_url}` and can be set per architecture.
+- One operation library. `common_ops.py` holds every operation, `join_k3s` included. Each init file (`systemd_ops.py`, and `openrc_ops.py`, renamed from `alpine_ops.py`) holds only a service adapter: `detect`, `start`, `restart`, `state` and `logs`. The backend sends common plus every adapter. The node picks the adapter whose `detect` matches PID 1. With no match, the script stops with a message that names PID 1.
+- Tool differences are detected at run time: `udevadm settle` when udevadm exists, else `mdev -s`. The hostname is written to `/proc/sys/kernel/hostname`. Modules are waited for whatever the image. SELinux labels are applied when `/sys/fs/selinux/enforce` exists. The tmpfs data directory applies to every diskless root.
+- No node installs packages at boot. Built-in Alpine meets the image contract: its apkovl lists the contract's packages in `/etc/apk/world`, so Alpine's own init installs them from `alpine_repo` before the hook runs. `install_package` becomes a check that names a missing tool.
+- One hook script (POSIX sh, curl or wget) with one small service wrapper per init: a systemd unit and an OpenRC `local.d` file.
+- One template, `bootstrap.j2`, stored as `('bootstrap-script', 'default')`.
+
+## Decisions
+1. **Tools on built-in Alpine (decided 2026-12-27).** Alpine installs the contract's packages at boot through `/etc/apk/world`. The cost is about 40 to 60 MB more RAM and a slower boot, to be measured in R1. Today's rule that mdadm and lvm2 come only when a member exists (about 10 MiB) goes.
+2. **Alpine upgrades by the installer (decided 2026-12-27).** A new Alpine release becomes a new version. The installer moves the default pool to it only when that pool is on the previous installer version. A pool that an operator set stays where it is.
+3. **Discovery image (decided 2026-12-27).** Discovery stays on built-in Alpine. It is a separate flow, and `discover.sh` keeps its Alpine tools.
+4. **Reboot of an active node (decided 2026-12-27).** A drain and an `nsenter reboot` job, like the poweroff job of deprovision, because that path works on every init. The listener stays for nodes in discovery.
+
+## Steps
+1. **R1: built-in Alpine meets the contract, 1 to 2 days.** `apkovl.py` writes `/etc/apk/world` with the contract's packages, a DHCP `/etc/network/interfaces` and the hostname file. The hook stops calling `apk add`. Verify: an Alpine worker discovers and joins, with RAM and boot time recorded against today.
+2. **R2: one operation library with init adapters, 2 to 3 days.** Move `join_k3s`, hostname, device settle, module wait, SELinux and tmpfs into `common_ops.py`. Rename `alpine_ops.py` to `openrc_ops.py`. Each init file then holds only the service adapter. Remove `configure_network`, `PACKAGES`, `script_os`, `systemd.j2` and `alpine.j2`, and add `bootstrap.j2`. Verify: unit tests for adapter detection and the unknown-init error. Then `imagejointest.sh` passes on Debian, Rocky and Arch, and an Alpine worker joins.
+3. **R3: built-in Alpine as an image row, 3 to 4 days.** Free file roles and per-architecture kernel arguments in `worker_images`, the upload API and `check-image.sh`. The installer writes the Alpine files under `images/alpine/<version>/<arch>/`, registers the row, and assigns the default pool on a new install. A migration registers Alpine on existing installs, sets every pool to it, and makes `image_id NOT NULL`. `ipxe.py` keeps one builder. Discovery boots the newest built-in Alpine version. `manifest.json`, `boot_script` and `/ipxe/alpine` go. Verify: the Alpine kernel line holds the same arguments as before (order may change), and `ipxetest.sh`, `discotest.sh`, `arm64test.sh` and `imagejointest.sh` pass.
+4. **R4: drop the OS field, 1 day.** A migration drops `node_pools.os` and removes `os` from `pre_config`. Remove `OS_CHOICES` and the OS selects. The pool form shows the pool's image, which plan step 8 then extends. Verify: `poolstest.sh`, `preconfigtest.sh` and the unit tests.
+5. **R5: reboot for every configured node, 1 to 2 days (decision 4).** Add the drain and reboot job for active nodes. Verify: an active Debian node and an active Alpine node reboot from the API and rejoin.
+6. **R6: one hook, 1 day.** One hook script (POSIX sh, curl or wget), the systemd unit and the OpenRC `local.d` wrapper. The apkovl and the image hook bundle ship the same file, so discovery uses it too. Verify: discovery and a join on Alpine and Debian.
+
+## Order with the worker images plan
+Do R1 to R4 before plan step 6 (replication) and step 8 (UI). Replication then copies built-in Alpine like any other image. The UI is then built once, with no OS select. R5 and R6 can follow step 6.
+
+## Risks
+- R3 changes the boot of every existing node in one release. The migration and the installer must ship together, and `ipxetest.sh` must pass on an upgraded install as well as on a new one.
+- Alpine installs packages from `alpine_repo` at every boot (R1). A node that cannot reach the mirror boots without its tools. That dependency exists today for `apk add python3`, so it does not grow.
+- Detecting the init at run time trusts PID 1. A container-style image with a shell as PID 1 matches no adapter and stops with the message, which is the intended result.
