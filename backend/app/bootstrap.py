@@ -1,6 +1,7 @@
 """Per-node bootstrap script (design doc 5.3). The script is the operation library for the
 node's OS (common_ops.py, then <os>_ops.py) plus the call sequence rendered from the config_templates row
-('bootstrap-script', <os>) against worker_nodes.pre_config. It is built when asked and not stored."""
+('bootstrap-script', <os>) against worker_nodes.pre_config. A node whose pool has an operator image runs the
+systemd library, whatever pre_config says. It is built when asked and not stored."""
 import hashlib
 import hmac
 import os
@@ -49,6 +50,11 @@ def new_token():
     return secrets.token_urlsafe(32)
 
 
+def script_os(pre, image_id):
+    """The operation library for a node: systemd when its pool has an operator image, else the pre_config OS."""
+    return "systemd" if image_id is not None else pre["os"]
+
+
 def build_context(node_id, label, pre, settings, complete_url, pool="kube", pool_labels=None):
     os_name = pre.get("os")
     for m in pre.get("mounts", []):
@@ -87,14 +93,15 @@ def render_script(node_id, settings, lib_dir, complete_url):
     """Return the script text for node_id. Raise Unavailable instead of returning a partial script."""
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT w.label, w.pre_config, w.pool, p.labels FROM worker_nodes w JOIN node_pools p "
-                    "ON p.name = w.pool WHERE w.node_id = %s", (node_id,))
+        cur.execute("SELECT w.label, w.pre_config, w.pool, p.labels, p.image_id FROM worker_nodes w "
+                    "JOIN node_pools p ON p.name = w.pool WHERE w.node_id = %s", (node_id,))
         row = cur.fetchone()
         if row is None:
             raise Unavailable("unknown node")
-        label, pre, pool, pool_labels = row
+        label, pre, pool, pool_labels, image_id = row
         if not pre:
             raise Unavailable("the node has no pre_config")
+        pre = dict(pre, os=script_os(pre, image_id))
         cur.execute("SELECT template FROM config_templates WHERE app_name = %s AND app_version = %s",
                     (APP, pre["os"]))
         tpl = cur.fetchone()

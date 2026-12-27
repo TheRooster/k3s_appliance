@@ -67,6 +67,18 @@ Boot test of steps 3 and 4 (2026-12-26), one admin node and one arm64 worker: a 
 - Debian 12 ships Flask 2.2.2 and Werkzeug 2.2.2. There `MAX_CONTENT_LENGTH` does not limit JSON bodies, and `request.max_content_length` cannot be set. The external nginx now caps every route at 64 KB, and the chunk route reads the WSGI input directly.
 - Open: deleting the newest version lets the next upload reuse its number. Finish hashes every file while it holds the single gunicorn worker, which has a 30 s timeout.
 
+## Step 7 results (2026-12-27)
+`testenv/tests/imagejointest.sh` passed on one admin node with each image. It uploads the image, assigns it to a pool, and boots a 4 GB worker with one blank disk. Then it checks the join, an ext4 mount at `/data`, a reboot and the deprovision.
+- Debian 13 arm64: Ready 154 s after the pre-config reboot, back 124 s after a reset.
+- Rocky 9 arm64: Ready in 123 s, back in 93 s, SELinux enforcing with 0 denials in the kernel log.
+- Arch x86_64 (emulated): Ready in 164 s, back in 92 s.
+- On all three, `/var/lib/rancher` was its own tmpfs with the `native` snapshotter, and the disk was formatted once and kept across the reboot.
+- A node in a pool with an image gets `systemd_ops.py` and the `systemd` template, whatever its pre-config OS says.
+- `systemctl is-active` reports a starting agent as activating. The first version restarted it then, so the restart now waits for failed or inactive.
+- `testenv.sh` gave the arm64 worker no `WORKER_DISK` disks. It does now.
+- The x86_64 Alpine discovery boot printed nothing with `ALPINE_KERNEL_ARGS=console=ttyAMA0`, and it did not report within 15 minutes. With `console=ttyS0 console=ttyAMA0` it reported in 61 s. The cause is not known.
+- Not run: an Alpine worker join after the move of the k3s module list to `common_ops.py`. The unit tests pass.
+
 ## Risks
 - Trust: an uploaded image runs as root on workers and receives the k3s join token. Upload needs an admin login, an audit record, and validated kernel arguments, because a newline could add iPXE commands.
 - Support: a bad image fails before our hook runs, so the admin page sees only silence. Show "image sent, no report" after a timeout.

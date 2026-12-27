@@ -31,13 +31,6 @@ def configure_network(mode="dhcp", iface=None):
         _run(["rc-service", "networking", "restart"])
 
 
-# Kernel modules that k3s, kube-proxy and the CNI need. A missing one is skipped, because kernels
-# differ: some build these in, and a module a kernel lacks is not an error.
-K3S_MODULES = ["br_netfilter", "nf_conntrack", "nf_tables", "nft_compat", "nft_chain_nat", "nft_ct",
-               "nft_masq", "nft_counter", "ip_tables", "iptable_nat", "xt_conntrack", "xt_comment",
-               "xt_mark", "xt_MASQUERADE", "xt_nat", "vxlan"]
-
-
 def _wait_for_modules():
     """On a diskless node the modules sit in the modloop, which mounts late. Wait for it."""
     if DRY:
@@ -47,15 +40,6 @@ def _wait_for_modules():
         if os.path.isdir(moddir):
             break
         time.sleep(1)
-
-
-def _load_kernel_modules():
-    _wait_for_modules()
-    print("+ modprobe " + " ".join(K3S_MODULES), flush=True)
-    for name in K3S_MODULES:
-        done = subprocess.run(["modprobe", name], capture_output=True, text=True)
-        if done.returncode != 0:
-            print("modprobe %s failed: %s" % (name, (done.stdout + done.stderr).strip()), flush=True)
 
 
 def _agent_running():

@@ -11,7 +11,7 @@
 #   external address 192.168.105.12. WORKER_MAC sets the worker MAC, WORKER=2 runs a second worker beside the first.
 #   WORKER_FW=efi boots the x86_64 worker with UEFI firmware in place of SeaBIOS. Homebrew's x86 edk2
 #   has no PXE, so it uses Debian's OVMF (package ovmf) from OVMF_DIR (default .state/ovmf).
-#   WORKER_DISK=N gives the x86_64 worker N blank 1 GiB data disks with the serials TESTDISK1 to TESTDISKN.
+#   WORKER_DISK=N gives the worker N blank 1 GiB data disks with the serials TESTDISK1 to TESTDISKN.
 #   WORKER_ARCH=aarch64 runs an arm64 worker (HVF). The prebuilt arm64 edk2 has no network stack,
 #   so WORKER_EFI_APP names an arm64 iPXE EFI binary that the firmware starts from a FAT disk.
 set -euo pipefail
@@ -199,6 +199,7 @@ cmd_worker() {
       -drive if=pflash,format=raw,readonly=on,file="$FW_DIR/edk2-aarch64-code.fd" \
       -drive if=pflash,format=raw,file="$STATE/$WORKER_NAME-vars.fd" \
       -drive if=none,id=efi,format=raw,readonly=on,file="fat:$efi" -device virtio-blk-pci,drive=efi \
+      ${disk[@]+"${disk[@]}"} \
       -device virtio-net-pci,netdev=int,mac="$mac",romfile=
     echo "$WORKER_NAME started (arm64, iPXE from a FAT disk, serial log: $STATE/$WORKER_NAME.log)"
   elif [ "${WORKER_FW:-bios}" = efi ]; then
