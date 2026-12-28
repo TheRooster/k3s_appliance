@@ -22,6 +22,8 @@ Every worker carries the labels of its pool plus `appliance/node-id` and `applia
 worker to another pool, queues a **Relabel** operation. The join service runs `kubectl label` on the running node,
 and the **Operations** table shows the result. A node that is not running gets its labels at the next boot.
 
+Each pool boots one image version. [Worker images](worker-images.md) covers upload, assign, roll back and delete.
+
 ## Apps and manifests
 
 An app holds the Kubernetes YAML of one deployment as manifests in a set order, for example a namespace, a
@@ -81,9 +83,9 @@ applies. A Service applied by hand with `kubectl` stays pending.
 A worker that waits for pre-config accepts SSH logins as `root`, so partitions, LVM volumes and RAID arrays can be
 made by hand before the first configured boot.
 
-1. Store a public key under **Worker SSH keys** in `/ui/nodes/`. Use the `.pub` file of the key. A change reaches a
+1. Store a public key under **Worker SSH keys** in `/ui/admin/`. Use the `.pub` file of the key. A change reaches a
    waiting worker within 30 seconds. With no key stored, the worker runs no SSH server.
-2. Find the worker under **Waiting nodes**. Its card shows `ssh root@ADDRESS` and the host key fingerprint of
+2. Find the worker in the **Waiting** tab of `/ui/nodes/`. Its card shows `ssh root@ADDRESS` and the host key fingerprint of
    this boot. Compare the fingerprint with the one `ssh` prints, because the key is new on every boot.
    The card reads `installing tools` for about a minute after boot, then `no key stored` or the command.
 3. Log in from an admin node, which has the internal address. The worker has `parted`, `sfdisk`, `wipefs`,
@@ -141,7 +143,8 @@ Do one admin node at a time. Check health between nodes.
 | Backend and UI | `journalctl -u k8s-admin-backend` |
 | Join service | `journalctl -u k8s-admin-join` |
 | Config changes | `journalctl -u haproxy-reconciler` (also `keepalived-`, `iptables-`, `nginx-`) |
-| Worker status | `journalctl -u k8s-node-sync` |
+| Worker status, admin node hardware | `journalctl -u k8s-node-sync` |
+| Image copies between admin nodes | `journalctl -u k8s-image-sync` |
 | Load balancers | `journalctl -u k8s-lb-controller` |
 | Manifest apply, app deploy and delete | `journalctl -u k8s-admin-join` (the apps page shows the result) |
 | Worker boot | The worker console, lines that start with `k8s-appliance` |

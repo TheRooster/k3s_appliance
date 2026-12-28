@@ -1,0 +1,128 @@
+# VM test suite: refactor plan
+
+**Effort (estimate):** 10 to 15 working days.
+**When:** on `main`, after `feature/worker-images` is merged. Drafted 2026-12-28.
+**What you gain:** one command runs every VM test in a fixed order, from clean disks, on an arm64 Mac or an x86_64
+Linux host. Each stage deploys once and boots at most one worker, so a full run probably takes hours where the
+scripts one by one take days. A test that needs a foreign architecture runs under emulation only when asked, and every skip shows in
+the summary.
+**What you pay:** a host layer in `testenv.sh` for Linux (KVM, a bridge for the external network), shared helpers in
+`lib.sh`, and edits to most of the 48 scripts.
+
+## Findings (2026-12-28)
+
+| # | Finding |
+|---|---|
+| 1 | No runner covers the suite. `fulltest.sh` chains 4 of 48 scripts. |
+| 2 | 45 scripts copy the repo and re-run `install.sh` on their own, about 5 min each, mostly on an unchanged cluster. |
+| 3 | 17 scripts boot a worker. An x86_64 worker runs under TCG on the Mac and takes 3 to 25 min per boot. An arm64 worker runs on HVF and takes about 1 min. |
+| 4 | Worker join is tested in about 12 scripts, deprovision in 6, the API reboot in 3, failover in 6. |
+| 5 | The admin cluster is built 5 ways: `bootstrap.sh`, `fulltest.sh`, `rebuild-j3.sh`, `d1btest.sh`, `a7test.sh`. |
+| 6 | `upload()` is copied into 4 scripts, and the worker boot and probe pod into several more. |
+| 7 | `a7test.sh` uses the VIP 10.0.2.100, dead since J0. `j0test.sh` is covered by `jointest.sh`. `arm64test.sh` is covered by `imagejointest.sh IMG=builtin ARCH=aarch64`. |
+| 8 | 14 scripts still send `"os": "alpine"`, a field that R4 of `generic-worker-ops-plan.md` removed. |
+| 9 | 39 scripts were last changed by 2026-12-13, before pools, images and R1 to R6. They have not run since. |
+| 10 | `testenv.sh` runs only on an arm64 Mac: `qemu-system-aarch64`, HVF, socket_vmnet, Homebrew firmware paths, arm64 cloud images. |
+| 11 | macOS bash 3.2 brace-expands a JSON body with a comma inside `"$(...)"`. `check` then compares the wrong words and can pass. `imagetest.sh` hit this on its first run. |
+
+## Decisions made
+
+- The suite detects the host's OS and architecture at run time. Workers default to the host architecture.
+- `EMULATE=1` runs the tests that need the other architecture under TCG. Without it they print `SKIP` with the reason.
+- The suite must build images and run every stage on an x86_64 Linux host as well as on the arm64 Mac.
+- Tests stop at the first failure, and every wait has a limit (as today).
+
+## Decided 2026-12-28
+
+1. **The Linux host** is a machine of the user's own. Its distribution and package names get recorded at step 1, and
+   `doctor` checks the tools there.
+2. **The external network on Linux** is a bridge `k8sapp0` with 192.168.105.1/24 and NAT, made once by
+   `sudo testenv/host-setup.sh`. The VMs attach through QEMU's bridge helper (an `allow k8sapp0` line in
+   `/etc/qemu/bridge.conf`). A rootless network (passt or slirp) cannot give the host a route to the external VIP.
+3. **Old scripts are deleted** in step 3: `a7test.sh`, `j0test.sh`, `arm64test.sh`, `fulltest.sh`, `rebuild-j3.sh`
+   and `bootstrap.sh`. `suite.sh --only` and `--from` replace them.
+
+## Design
+
+### Host layer in `testenv.sh`
+
+| Setting | arm64 Mac | x86_64 Linux | Emulated (`EMULATE=1`) |
+|---|---|---|---|
+| QEMU | `qemu-system-aarch64` | `qemu-system-x86_64` | the other binary |
+| Accelerator | `hvf` | `kvm` | `tcg` |
+| Firmware | Homebrew `share/qemu` | `/usr/share/OVMF`, `/usr/share/AAVMF`, SeaBIOS | found by path search |
+| Cloud images | arm64 | amd64 | not used: admin VMs always match the host |
+| External network | socket_vmnet | bridge `k8sapp0` | as the host |
+| Internal network | `vde_switch` | `vde_switch` | as the host |
+
+`testenv.sh doctor` lists what the host lacks: QEMU binaries, firmware files, `vde_switch`, the external network,
+KVM access (`/dev/kvm`), Docker or Podman, free memory. Admin VMs always run the host architecture.
+
+### Architecture per test
+
+Each script declares what it needs with `needs ARCH...` from `lib.sh`. `needs` exits with code 77 and a `SKIP` line
+when the host lacks the architecture and `EMULATE` is unset. The suite counts 77 as a skip.
+
+| Needs | Tests |
+|---|---|
+| host architecture | most tests, the worker images that match the host |
+| x86_64 | `efitest.sh` (x86_64 UEFI), `distrotest.sh` (BIOS), the Arch image |
+| both | one mixed check: a cluster serves an x86_64 and an arm64 worker at once |
+
+The iPXE arm64 binary comes from `/srv/tftp` on admin1, so no test keeps its own copy.
+
+### Shared helpers in `lib.sh`
+
+- `set +B` at the top, so bash never brace-expands a JSON body (finding 11).
+- `upload`, `new_version`, `boot_worker ARCH MAC`, `wait_ready`, `probe`, `deprovision`, `sha` (portable sha256).
+- `deploy` copies the repo and re-runs the installer once. `SKIP_DEPLOY=1`, which the suite sets inside a stage,
+  makes it a no-op. Every script calls `deploy` in place of its own copy.
+
+### Image builds
+
+`testenv/build-images.sh` builds the recipes that match the host architecture, one at a time, with Docker or
+Podman. With `EMULATE=1` it builds the others through `--platform` and qemu-user. On the Mac it quits Docker after
+the last build, so the VM stages start with the memory free.
+
+### `suite.sh`
+
+One command, `testenv/suite.sh`, with `--from STAGE` and `--only TEST`. Each test writes its log to
+`.state/suite/NN-name.log`. The summary lists PASS, FAIL and SKIP per test with its time.
+
+| Stage | Cluster | Tests |
+|---|---|---|
+| 1 | no VMs | `make lint`, `make test` |
+| 2 | images | `build-images.sh` (skipped when the outputs are newer than the recipes) |
+| 3 | admin1, clean install; admin2 running without an install | j1 and j1b (they need admin2 unjoined), tui, d0, sshkeys, upload, lbtemplate |
+| 4 | admin2 joins | join, lbdb, lbpool, disco, queue, fw, switch, imagesync |
+| 5 | one worker of the host architecture | ipxe, lease, status, auth, pools, host, apps, lbctl, lblistener, lbview, ssh, disk, imagejoin per image, d1 last |
+| 6 | foreign or firmware workers | efi, distro, lts, the mixed check |
+| 7 | admin3 joins | image (upload, rollout, rollback, failover; failtest merges into it) |
+| 8 | admin4 joins, then destructive | j3fail, mvpcheck (4 nodes), d2, d3, d4, d1b |
+
+Most scripts written before 2026-12-14 use admin2, so stage 4 joins it early. Step 3 confirms the cluster each
+script needs, and the table moves scripts where their needs differ.
+
+Before stage 7 the suite checks free memory. 3 admin nodes and a worker need about 12.3 GB.
+
+## Steps
+
+1. **Host layer, 3 to 4 days.** Detection, the table above, `doctor`, `host-setup.sh` for the Linux bridge.
+   Verify: `up`, `ssh`, `worker` and `down` on the Mac and on the Linux host.
+2. **Shared helpers, 2 days.** `lib.sh` as above, `set +B`, `needs`. Verify: `make lint` passes, and 3 converted
+   scripts pass on the Mac.
+3. **Script updates, 2 to 3 days.** Remove `"os"` bodies, use the helpers, move tests to host-architecture workers,
+   delete the 6 old scripts. Verify: each script passes on its own in its stage.
+4. **`build-images.sh` and `suite.sh`, 2 days.** Verify: a full run on the Mac from clean disks, then
+   `--from 6` after a forced failure resumes there.
+5. **Linux run, 1 to 3 days.** A full run on the Linux host, images included. Verify: every stage passes, the
+   summary lists the skips, and `EMULATE=1` runs the arm64 tests there.
+6. **Docs, 1 day.** `testenv/README.md` for both hosts, `docs/install.md` test section.
+
+## Risks
+
+- TCG workers are slow. An `EMULATE=1` run on either host may take a full day.
+- A GitHub job ends after 6 hours, so the suite may need a split at a stage boundary there.
+- Stage 8 needs 4 admin nodes, about 13.3 GB with admin1 at 4 GB. A 16 GB host may need admin1 at 3 GB.
+- Hardware differences: KVM gives x86_64 workers SeaBIOS PXE, which the Mac never runs natively. New failures there
+  are likely real.

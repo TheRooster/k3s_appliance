@@ -161,3 +161,30 @@ Done 2026-12-13 (specs/preconfig-ssh-plan.md). Decided: pre-config accepts parti
 - A device that holds a filesystem is not formatted. This is the current rule for whole disks.
 - An empty partition or volume gets the filesystem chosen in pre-config.
 - `fstab` entries keep using the filesystem UUID.
+
+## Possible later features
+
+These are not planned. Each needs a plan of its own before work starts.
+
+### VLAN trunks on admin nodes (M)
+
+Noted 2026-12-28. An admin node with one physical NIC and a VLAN interface per network (for example `eth0.10`
+external and `eth0.20` internal) does not install today.
+
+- `internal_iface_for` in `installer/lib.sh` skips interfaces without `/sys/class/net/X/device`. A VLAN interface
+  has none, so the install stops unless `--internal-iface` is given. The join command from the UI needs it too.
+- The network role writes the internal interface as plain Ethernet. netplan needs a `vlans:` entry with `id` and
+  `link`, and NetworkManager needs a `type=vlan` connection with its parent. Both fail today. ifupdown and
+  systemd-networkd match by name and probably work, unless the OS already configures that VLAN.
+- The change: read the VLAN id and parent from `ip -d link show`, accept a VLAN interface as a candidate, and write
+  the VLAN form for each of the 4 network managers. Keep the OS's own VLAN definition when one exists.
+- Test: `vde_switch` can tag ports, so 2 admin VMs on one trunk port each and a worker on an untagged port cover
+  it. Run it on Debian (ifupdown) and Rocky 9 (NetworkManager).
+
+Workers stay on untagged ports: an access port in the internal VLAN, or the native VLAN of a trunk. Tagged worker
+ports are out of this feature, because PXE firmware, the appliance's iPXE binaries and the `ip=dhcp` kernel line
+all use the untagged NIC.
+
+Switch needs that hold with or without this feature: Kea is the only DHCP server on the internal VLAN, worker ports
+start fast (STP edge or portfast), VRRP multicast to 224.0.0.18 passes between admin node ports, and no other VRRP
+router on the external VLAN uses the same `virtual_router_id`.

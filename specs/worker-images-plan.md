@@ -115,6 +115,19 @@ Boot test of steps 3 and 4 (2026-12-26), one admin node and one arm64 worker: a 
 - `devui.py` seeds 6 image versions, copies, pools on images and booted versions, and sets `IPXE_ROOT` to its state folder so uploads work.
 - The pool form saves labels, rules and mounts first. When the image assign is then refused, those 3 are saved already.
 
+## Step 9 results (2026-12-28)
+
+- `testenv/tests/imagetest.sh` passed on 3 admin nodes after a clean install of admin1 and joins of admin2 and admin3. The image was a new Debian 13 arm64 build of the current recipe.
+- 2 versions of one image, tagged `imagetest=1` and `imagetest=2` in the kernel arguments. Both reached every admin node within 10 s of the finish.
+- Version 1 assigned, worker discovered in 41 s and Ready 72 s after the pre-config reboot. `boot_image_id` and `/proc/cmdline` both named version 1.
+- Version 2 assigned: the node and the pool reported 1 node to reboot, and deleting version 2 was refused (409). The API reboot (drain, job, uncordon) took 62 s, then the node ran version 2.
+- Rollback to version 1 and a second API reboot: version 1 again, in 62 s.
+- Failover: admin1 held the internal VIP and was powered off. The VIP moved, the database and backend answered, and a power cycled worker booted version 1 from admin2 (`http://10.10.0.3`) in 63 s. admin1 came back as a member of etcd, Patroni and k3s.
+- Clean up: deprovision, delete both versions and the pool.
+- The admin hardware reader of `k8s-node-sync` reported arch, cores, memory, OS, 4 devices with mountpoints and the MAC on all 3 VM admin nodes, with no warnings.
+- The first run failed silently: a JSON body with a comma inside `"$(...)"` was brace-expanded by macOS bash 3.2, so the pre-config got 400 while `check` passed. The body now sits in a variable. `specs/test-suite-plan.md` adds `set +B` to `lib.sh` for every script.
+- The operator guide is `docs/worker-images.md`. `docs/operations.md`, `docs/install.md` and `worker-images/README.md` link to it and use the new page and tab names.
+
 ## Risks
 - Trust: an uploaded image runs as root on workers and receives the k3s join token. Upload needs an admin login, an audit record, and validated kernel arguments, because a newline could add iPXE commands.
 - Support: a bad image fails before our hook runs, so the admin page sees only silence. Show "image sent, no report" after a timeout.

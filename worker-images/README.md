@@ -58,4 +58,4 @@ The Arch recipe installs packages from a dated Arch Linux Archive snapshot, set 
 The Arch initramfs hook fetches `${archiso_http_srv}${archisobasedir}/x86_64/airootfs.sfs`. With `archiso_http_srv={base_url}../` and `archisobasedir=.`, curl resolves the `..` and `.` parts to the flat arch directory. That is why `kernel-args` for Arch stays on one line with those values.
 
 ## Upload
-Upload comes through the admin page or API.
+Upload comes through the images page or the API. See [the operator guide](../docs/worker-images.md).

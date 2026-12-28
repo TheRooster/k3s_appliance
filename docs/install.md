@@ -87,7 +87,7 @@ command expires at the time the UI shows. Join one node at a time.
 
 1. Connect the worker to the internal network.
 2. Set the firmware to boot from the network first. Turn Secure Boot off.
-3. Power it on. It boots Alpine and appears in the nodes page (`/ui/nodes/`) under **Waiting nodes**, named by its MAC address.
+3. Power it on. It boots Alpine and appears in the **Waiting** tab of the nodes page (`/ui/nodes/`), named by its MAC address.
 4. Press **Set up**. Choose the pool. The form preselects the one pool whose match rules fit the hardware,
    `kube` when none fits, and nothing when several fit. Type a hostname, or leave the field empty for the next
    name of the pool (`kube-1`, `rack-1`). The pool suggests mounts from the sizes and disk types it expects.
