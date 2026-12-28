@@ -90,7 +90,7 @@ def node():
                     "LEFT JOIN node_pools p ON p.name = w.pool LEFT JOIN worker_images i ON i.image_id = p.image_id "
                     "WHERE w.current_mac = %s", (mac,))
         row = cur.fetchone()
-        configured = bool(row and row[1])
+        configured = row is not None and row[1] is not None
         image = _image(row[3:]) if configured and row[3] is not None else None
         if not configured:
             image = discovery_image(cur)
@@ -108,6 +108,9 @@ def node():
             return _text("this address has no current DHCP lease for %s\n" % mac, 403)
         token = bootstrap.new_token()
         tokens.issue(db, str(row[0]), token)
+        # The version this boot runs, so the UI can show nodes that need a reboot for their pool's version.
+        with db, db.cursor() as cur:
+            cur.execute("UPDATE worker_nodes SET boot_image_id = %s WHERE node_id = %s", (image["image_id"], row[0]))
         script_url = "%s/bootstrap/%s" % (base, token)
     else:
         script_url = base + "/ipxe/discover.sh"

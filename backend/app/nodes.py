@@ -24,7 +24,14 @@ bp = Blueprint("nodes", __name__, url_prefix="/api/nodes")
 
 DEFAULT_POOL = pools.DEFAULT_POOL
 COLUMNS = ("node_id, current_mac, label, status, hw_facts, pre_config, last_seen_at, created_at, updated_at, "
-           "k8s_ready, k8s_ready_changed_at, pool")
+           "k8s_ready, k8s_ready_changed_at, pool, boot_image_id, "
+           "(SELECT p.image_id FROM node_pools p WHERE p.name = worker_nodes.pool) AS pool_image_id, "
+           "(SELECT i.name || ' version ' || i.version FROM worker_images i "
+           "WHERE i.image_id = worker_nodes.boot_image_id) AS boot_image, "
+           "(SELECT i.name || ' version ' || i.version FROM node_pools p "
+           "JOIN worker_images i ON i.image_id = p.image_id WHERE p.name = worker_nodes.pool) AS pool_image")
+# The subqueries hold no comma, so a split on ", " gives one entry per column. An entry's key is its alias.
+KEYS = [c.split(" AS ")[-1].strip() for c in COLUMNS.split(", ")]
 
 
 # IEEE MAC prefix registry: oui.csv from ieee-data (Debian family) or oui.txt from hwdata (EL9).
@@ -54,8 +61,10 @@ def vendor(mac):
 
 
 def _row(r):
-    keys = [c.strip() for c in COLUMNS.split(",")]
-    out = dict(zip(keys, r))
+    out = dict(zip(KEYS, r))
+    # An active node runs the version it booted. Its pool may have another one since (worker images plan, step 8).
+    out["needs_reboot"] = (out["status"] == "active" and out["boot_image_id"] is not None
+                           and out["boot_image_id"] != out["pool_image_id"])
     for k in ("node_id", "current_mac"):
         out[k] = str(out[k])
     out["vendor"] = vendor(out["current_mac"])
@@ -145,6 +154,29 @@ def list_nodes():
         pending, last_hour = cur.fetchone()
     discovery = {"pending": pending, "max_pending": inventory.MAX_PENDING, "new_last_hour": last_hour}
     return jsonify(nodes=nodes, ops=ops, discovery=discovery)
+
+
+@bp.get("/<node>")
+def get_node(node):
+    """One worker for its detail page: the list row, its pool, and its last 20 operations."""
+    node_id = _node_id(node)
+    db = get_db()
+    with db, db.cursor() as cur:
+        cur.execute("SELECT %s FROM worker_nodes WHERE node_id = %%s" % COLUMNS, (node_id,))
+        row = cur.fetchone() if node_id else None
+        if row is None:
+            return jsonify(error="unknown node"), 404
+        out = _row(row)
+        cur.execute("SELECT name, rules FROM node_pools ORDER BY name")
+        out["pool_matches"] = pools.matching_pools(cur.fetchall(), out["current_mac"], out["vendor"],
+                                                   out["hw_facts"] or {})
+        cur.execute("SELECT labels FROM node_pools WHERE name = %s", (out["pool"],))
+        labels = cur.fetchone()
+        cur.execute("SELECT op_id, kind, state, progress, message, created_by, created_at FROM node_ops "
+                    "WHERE target = %s ORDER BY op_id DESC LIMIT 20", (out["node_id"],))
+        ops = [dict(zip(("op_id", "kind", "state", "progress", "message", "created_by"), r[:6]),
+                    created_at=r[6].isoformat()) for r in cur.fetchall()]
+    return jsonify(node=out, pool_labels=labels[0] if labels else {}, ops=ops)
 
 
 def name_is_taken(cur, name):

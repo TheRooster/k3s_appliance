@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>K8S Appliance node</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/ui/ui.css">
+</head>
+<body>
+<header id="top"></header>
+<div class="wrap">
+<p id="msg" role="status"></p>
+<form id="login" hidden></form>
+
+<div id="main" hidden>
+  <p class="back"><a href="/ui/nodes/">&larr; Nodes</a></p>
+  <section class="panel">
+    <div class="head"><h2 id="node-name"></h2><span id="node-state"></span><span class="count" id="node-sub"></span><span class="act" id="node-acts"></span></div>
+    <p class="note" id="node-note" hidden></p>
+    <div class="facts-grid" id="columns"></div>
+    <form id="pre" class="card" hidden>
+      <h3>Pre-config for <code id="pre-name"></code></h3>
+      <label>Hostname <input id="pre-host" name="hostname" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="empty: the next kube-N"></label>
+      <label>Pool <select id="pre-pool" name="pool" required></select></label>
+      <p id="pre-note"></p>
+      <fieldset><legend>Disk to mountpoint</legend><div id="mounts"></div></fieldset>
+      <button class="primary">Save pre-config</button> <button type="button" id="cancel">Cancel</button>
+    </form>
+  </section>
+
+  <section class="panel" id="disk-panel">
+    <div class="head"><h2>Storage</h2></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Device</th><th>Kind</th><th>Size</th><th>Media</th><th>Filesystem</th><th>Identifiers</th><th>Mounted at</th></tr></thead>
+      <tbody id="disks"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel" id="gpu-panel" hidden>
+    <div class="head"><h2>GPUs and accelerators</h2></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Slot</th><th>Make</th><th>Model</th><th>PCI ID</th><th>Discrete</th></tr></thead>
+      <tbody id="gpus"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <div class="head"><h2>Operations</h2></div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Operation</th><th>State</th><th>Message</th><th>By</th><th>Started</th></tr></thead>
+      <tbody id="ops"></tbody>
+    </table></div>
+  </section>
+</div>
+</div>
+
+<script src="/ui/common.js"></script>
+<script src="/ui/preconfig.js"></script>
+<script src="/ui/node.js"></script>
+</body>
+</html>

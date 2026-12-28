@@ -166,8 +166,11 @@ class Db:
                 self.result = [(found[-1][1], i["name"], i["version"], i["arches"], i["kernel_args"], i["state"])]
         elif sql.startswith("SELECT i.image_id"):
             self.result = [(k, i["name"], i["version"], i["state"], i["arches"], i["kernel_args"], i["created_by"],
-                            i["created_at"], [p for p, used in sorted(self.pools.items()) if used == k])
+                            i["created_at"], [p for p, used in sorted(self.pools.items()) if used == k],
+                            sorted(n for c, n in self.copies if c == k), 0)
                            for k, i in sorted(self.images.items())]
+        elif sql.startswith("SELECT node_id FROM image_hosts"):
+            self.result = [(n,) for n, live in sorted(self.hosts.items()) if live]
         elif sql.startswith("INSERT INTO image_copies"):
             if args[1] in self.nodes:
                 self.copies.add((args[0], args[1]))
@@ -442,7 +445,8 @@ def test_the_list_shows_state_progress_and_pools(api):
     api.db.pools["gpu"] = image_id
     status, body = call(api, "GET", "/api/images")
     image = body["images"][0]
-    assert (status, image["state"], image["pools"]) == (200, "uploading", ["gpu"])
+    assert (status, image["state"], image["pools"], image["copies"]) == (200, "uploading", ["gpu"], [])
+    assert (body["hosts"], body["discovery_id"]) == ([], None)
     assert image["bytes"] == len(KERNEL + INITRD + ROOT)
     assert image["arches"]["aarch64"]["files"]["kernel"]["uploaded"] == len(KERNEL)
     assert image["arches"]["aarch64"]["files"]["root"] == {"name": "root.squashfs", "size": len(ROOT), "uploaded": 0,

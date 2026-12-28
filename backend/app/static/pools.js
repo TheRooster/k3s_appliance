@@ -1,5 +1,5 @@
 "use strict";
-let poolList = [];
+let poolList = [], imageList = [];
 
 function describePool(rules, mounts) {
   const r = [];
@@ -18,11 +18,14 @@ function describePool(rules, mounts) {
 }
 
 async function load() {
-  poolList = (await api("GET", "/api/pools")).pools;
+  [poolList, imageList] = await Promise.all([api("GET", "/api/pools").then((r) => r.pools),
+                                             api("GET", "/api/images").then((r) => r.images.filter((i) => i.state === "ready"))]);
   const body = $("pools"); body.replaceChildren();
   for (const p of poolList) {
     const tr = document.createElement("tr"), [rules, mounts] = describePool(p.rules, p.mounts);
-    tr.append(td(p.name), td(imageName(p)), td(Object.entries(p.labels).map(([k, v]) => k + "=" + v).join(", "), "mono"),
+    const image = td(imageName(p));
+    if (p.needs_reboot) image.append(el("small", "", p.needs_reboot + (p.needs_reboot === 1 ? " node runs" : " nodes run") + " an older version until a reboot"));
+    tr.append(td(p.name), image, td(Object.entries(p.labels).map(([k, v]) => k + "=" + v).join(", "), "mono"),
               td(rules), td(mounts), td(p.nodes));
     const act = td("", "acts");
     act.append(btn("Edit", "", () => openPool(p)), btn("Delete", "danger", () => deletePool(p), p.name === "kube" || p.nodes > 0));
@@ -53,7 +56,11 @@ function openPool(p) {
   editingPool = p; const f = $("pool-form"); f.hidden = false;
   $("pool-title").textContent = p ? "Pool " + p.name : "New pool";
   f.name.value = p ? p.name : ""; f.name.disabled = !!p;
-  $("pool-image").textContent = p ? imageName(p) : "the image of pool kube";
+  const sel = $("pool-image"); sel.replaceChildren();
+  for (const i of imageList) { const o = el("option", "", i.name + " version " + i.version); o.value = i.id; sel.append(o); }
+  // A new pool starts on the image of pool kube, as the API gives it.
+  const kube = poolList.find((x) => x.name === "kube"), current = p ? p.image : kube && kube.image;
+  if (current) sel.value = String(current.id);
   $("pool-labels").value = p ? Object.entries(p.labels).map(([k, v]) => k + "=" + v).join("\n") : "";
   const rules = p ? p.rules : {};
   for (const k of ["arch", "min_cpu_cores", "min_memory_gib", "min_disks", "mac_prefix", "vendor_contains", "model_contains", "gpu_contains"]) f[k].value = rules[k] == null ? "" : rules[k];
@@ -84,9 +91,12 @@ $("pool-form").onsubmit = async (ev) => {
     const ssd = r.querySelector("[name=ssd]").value; if (ssd) m.ssd = ssd === "true";
     return m;
   });
-  const body = { labels, rules, mounts };
+  const body = { labels, rules, mounts }, imageId = Number(f.image_id.value);
   try {
     const r = editingPool ? await api("PUT", "/api/pools/" + editingPool.name, body) : await api("POST", "/api/pools", Object.assign({ name: f.name.value.trim() }, body));
+    // The image has its own route: it checks that every admin node holds the version.
+    if (imageId && (!r.pool.image || r.pool.image.id !== imageId))
+      await api("PUT", "/api/pools/" + encodeURIComponent(r.pool.name) + "/image", { image_id: imageId });
     f.hidden = true;
     say("Pool saved" + (r.relabel_queued ? ". " + r.relabel_queued + " running workers will get the new labels." : ""), "ok"); await load();
   } catch (e) { say(e.message, "err"); }

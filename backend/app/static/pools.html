@@ -22,7 +22,8 @@
     <form id="pool-form" class="card" hidden>
       <h3 id="pool-title"></h3>
       <label>Name <input id="pool-name" name="name" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" required></label>
-      <p>Image: <span id="pool-image"></span></p>
+      <label>Image <select id="pool-image" name="image_id"></select></label>
+      <p class="note">Members boot the new version at their next boot. Upload versions on the <a href="/ui/images/">Images</a> page.</p>
       <label>Kubernetes labels, one key=value per line <textarea id="pool-labels" name="labels" rows="3"></textarea></label>
       <fieldset><legend>Match rules. All must hold. A pool with none never matches by itself.</legend>
         <label>Architecture <select name="arch"><option value="">any</option><option>x86_64</option><option>aarch64</option></select></label>

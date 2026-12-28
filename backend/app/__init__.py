@@ -5,7 +5,7 @@ import os
 from datetime import timedelta
 
 import psycopg2
-from flask import Flask, Request, current_app, jsonify, redirect, request, send_from_directory
+from flask import Flask, Request, current_app, jsonify, request, send_from_directory
 
 from . import (
     admin_join,
@@ -87,8 +87,10 @@ def create_app():
 
     # The pages and their shared files hold no data. The API needs a login, which the page script asks for.
     pages = {"/ui/": "dashboard.html", "/ui/apps/": "apps.html", "/ui/pools/": "pools.html",
-             "/ui/nodes/": "nodes.html"}
-    files = ("ui.css", "common.js", "dashboard.js", "apps.js", "pools.js", "nodes.js")
+             "/ui/nodes/": "nodes.html", "/ui/images/": "images.html", "/ui/node/": "node.html",
+             "/ui/admin/": "admin.html"}
+    files = ("ui.css", "common.js", "dashboard.js", "apps.js", "pools.js", "nodes.js", "images.js", "node.js",
+             "preconfig.js", "admin.js")
 
     def static_file(name):
         return send_from_directory(os.path.join(app.root_path, "static"), name)
@@ -103,10 +105,6 @@ def create_app():
         app.add_url_rule(url, "ui_" + name, lambda name=name: page(name))
     for name in files:
         app.add_url_rule("/ui/" + name, "ui_file_" + name, lambda name=name: static_file(name))
-
-    @app.get("/ui/admin/")
-    def old_admin_page():
-        return redirect("/ui/nodes/")
 
     @app.get("/")
     def index():

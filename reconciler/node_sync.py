@@ -7,13 +7,16 @@ Each pass also deletes stale discovered nodes: no pre-config, unseen for 24 hour
 Kea lease for the MAC. A real node waiting in discovery heartbeats, so only abandoned rows go.
 An active worker that is not Ready for LOST_AFTER seconds (default 300) gets status 'lost', and a lost
 worker that is Ready again gets 'active' (design doc 5.2). This step also waits while the API is down.
-Each pass also writes whether the services of this admin node run (admin_services), for the dashboard.
+Each pass also writes whether the services of this admin node run (admin_services), for the dashboard, and the
+hardware of this admin node (admin_nodes.hw_facts), in the format of a worker's discovery post
+(templates/worker/discover.sh).
 Needs NODE_SYNC_DSN, NODE_SYNC_TOKEN_FILE and NODE_SYNC_CA_FILE. Optional K3S_API (default
 https://127.0.0.1:6443). Reads the node id from NODE_ID_FILE.
 """
 import json
 import logging
 import os
+import re
 import ssl
 import subprocess
 import time
@@ -135,6 +138,145 @@ def report_services(conn, node, states, valid_for):
                 (node, service, state, valid_for))
 
 
+# Devices that hold no data of their own, as in discover.sh.
+SKIP_DEVICES = ("loop", "ram", "zram", "nbd", "sr", "fd")
+TOKEN = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def _text(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _token(*paths):
+    """The first readable file as one safe token, as token() in discover.sh."""
+    for path in paths:
+        value = TOKEN.sub("_", _text(path)).strip("_")
+        if value:
+            return value
+    return None
+
+
+def _lsblk():
+    """{kernel name: lsblk fields}. lsblk reads the udev database, so this user needs no access to the devices."""
+    done = subprocess.run(["lsblk", "-J", "-o", "KNAME,UUID,FSTYPE,PARTUUID,PTTYPE,MOUNTPOINT"],
+                          capture_output=True, text=True, timeout=10, check=True)
+    found = {}
+
+    def walk(items):
+        for d in items:
+            found[d["kname"]] = d
+            walk(d.get("children") or [])
+    walk(json.loads(done.stdout)["blockdevices"])
+    return found
+
+
+def _entry(kind, name, sysdir, blk, extra):
+    """One entry of the disk list, with the fields of entry() in discover.sh and the mountpoint."""
+    e = {"name": name, "kind": kind, "size_bytes": int(_text(os.path.join(sysdir, "size")) or 0) * 512}
+    b = blk.get(name, {})
+    for field, key in (("uuid", "uuid"), ("fstype", "fstype"), ("partuuid", "partuuid")):
+        value = TOKEN.sub("_", b.get(key) or "")
+        if value:
+            e[field] = value
+    if b.get("pttype"):
+        e["ptable"] = True
+    holders = os.path.join(sysdir, "holders")
+    if os.path.isdir(holders) and os.listdir(holders):
+        e["held"] = True
+    if b.get("mountpoint"):
+        e["mountpoint"] = b["mountpoint"]
+    e.update(extra)
+    return e
+
+
+def disks(root="/", blk=None):
+    """The disks, partitions, LVM volumes and RAID arrays under root/sys/block, as collect_disks() in discover.sh."""
+    blk = _lsblk() if blk is None else blk
+    base, out = os.path.join(root, "sys/block"), []
+    for name in sorted(os.listdir(base)):
+        d = os.path.join(base, name)
+        if name.startswith(SKIP_DEVICES) or not os.path.exists(os.path.join(d, "size")):
+            continue
+        if name.startswith("dm-"):
+            # Only LVM volumes. Other device mapper devices (multipath, crypt) are left out.
+            if _text(os.path.join(d, "dm/uuid")).startswith("LVM-") and _text(os.path.join(d, "size")) != "0":
+                out.append(_entry("lvm", name, d, blk, {"lv": TOKEN.sub("_", _text(os.path.join(d, "dm/name")))}))
+            continue
+        if name.startswith("md"):
+            uuid = re.sub(r"[^A-Za-z0-9]", "_", _text(os.path.join(d, "md/uuid")).replace("-", ""))
+            if _text(os.path.join(d, "size")) != "0":
+                out.append(_entry("raid", name, d, blk, {"md_uuid": uuid} if uuid else {}))
+            continue
+        extra = {}
+        rotational = _text(os.path.join(d, "queue/rotational"))
+        if rotational in ("0", "1"):
+            extra["rotational"] = rotational == "1"
+        for field, files in (("serial", ("serial", "device/serial")), ("wwn", ("wwid", "device/wwid"))):
+            value = _token(*(os.path.join(d, f) for f in files))
+            if value:
+                extra[field] = value
+        out.append(_entry("disk", name, d, blk, extra))
+        for part in sorted(os.listdir(d)):
+            p = os.path.join(d, part)
+            if part.startswith(name) and os.path.exists(os.path.join(p, "partition")):
+                out.append(_entry("partition", part, p, blk, {"parent": name}))
+    return out
+
+
+def hardware(iface, root="/", blk=None):
+    """The facts a worker's discovery post holds, for this admin node, plus os. iface is its internal interface."""
+    net = os.path.join(root, "sys/class/net")
+    cpuinfo = _text(os.path.join(root, "proc/cpuinfo")).splitlines()
+    facts = {"mac": _text(os.path.join(net, iface, "address")), "arch": os.uname().machine,
+             "cpu_cores": sum(1 for line in cpuinfo if line.startswith("processor"))}
+    mhz = next((line.split(":")[1] for line in cpuinfo if line.startswith("cpu MHz")), None)
+    if mhz:
+        facts["cpu_mhz"] = int(float(mhz))
+    mem = next((line.split()[1] for line in _text(os.path.join(root, "proc/meminfo")).splitlines()
+                if line.startswith("MemTotal:")), None)
+    if mem:
+        facts["memory_bytes"] = int(mem) * 1024
+    dmi = os.path.join(root, "sys/class/dmi/id")
+    model = " ".join(filter(None, (_text(os.path.join(dmi, "sys_vendor")), _text(os.path.join(dmi, "product_name")))))
+    model = re.sub(r'[^ -~]|["\\]', "", model).strip()
+    if model:
+        facts["model"] = model[:128]
+    facts["disks"] = disks(root, blk)
+    pci, gpus = os.path.join(root, "sys/bus/pci/devices"), []
+    for slot in sorted(os.listdir(pci)) if os.path.isdir(pci) else []:
+        if _text(os.path.join(pci, slot, "class")).startswith("0x03"):
+            gpus.append({"slot": slot, "vendor_id": _text(os.path.join(pci, slot, "vendor"))[2:],
+                         "device_id": _text(os.path.join(pci, slot, "device"))[2:]})
+    facts["gpus"] = gpus
+    # Physical NICs other than the internal one. Bridges, bonds and tunnels are virtual.
+    physical = [n for n in os.listdir(net)
+                if n not in ("lo", iface) and "/virtual/" not in os.path.realpath(os.path.join(net, n))]
+    # An interface without an Ethernet address (a tunnel) is left out, as the worker parser refuses it.
+    macs = (_text(os.path.join(net, n, "address")) for n in physical)
+    facts["other_macs"] = sorted(m for m in macs if re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", m))
+    pretty = re.search(r'^PRETTY_NAME="?([^"\n]*)"?$', _text(os.path.join(root, "etc/os-release")), re.M)
+    if pretty:
+        facts["os"] = pretty.group(1)[:128]
+    return facts
+
+
+def report_hardware(conn, node):
+    """Write the hardware of this admin node, read through its internal interface. Every pass sets hw_checked_at."""
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT internal_iface FROM admin_nodes WHERE node_id = %s", (node,))
+        row = cur.fetchone()
+    if row is None:
+        return
+    facts = hardware(row[0])
+    with conn, conn.cursor() as cur:
+        cur.execute("UPDATE admin_nodes SET hw_facts = %s, hw_checked_at = now() WHERE node_id = %s",
+                    (json.dumps(facts), node))
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(name)s %(message)s")
     interval = float(os.environ.get("NODE_SYNC_INTERVAL", "30"))
@@ -158,6 +300,10 @@ def main():
             if states is not None:
                 # Three missed passes, and the time a pass may take, before the dashboard calls the row old.
                 report_services(conn, node, states, 3 * interval + 15)
+            try:
+                report_hardware(conn, node)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                log.warning("hardware not readable: %s", exc)
             if found is not None:
                 n = sync(conn, found)
                 if n:

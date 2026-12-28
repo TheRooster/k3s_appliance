@@ -109,7 +109,7 @@ class Db:
     """Answers the node query with node_row and the discovery query with discovery."""
 
     def __init__(self, node_row, discovery):
-        self.node_row, self.discovery, self.row = node_row, discovery, None
+        self.node_row, self.discovery, self.row, self.booted = node_row, discovery, None, []
 
     def cursor(self):
         return self
@@ -125,6 +125,8 @@ class Db:
             self.row = self.node_row
         elif "created_by = %s" in sql:
             self.row = self.discovery
+        elif sql.startswith("UPDATE worker_nodes SET boot_image_id"):
+            self.booted.append(args)
         else:
             raise AssertionError("unexpected SQL: " + sql)
 
@@ -159,10 +161,13 @@ def served(monkeypatch, tmp_path):
     client = create_app().test_client()
 
     def call(row, discovery=ALPINE_ROW, **query):
-        monkeypatch.setattr(ipxe, "get_db", lambda: Db(row, discovery))
+        db = Db(row, discovery)
+        call.db = db
+        monkeypatch.setattr(ipxe, "get_db", lambda: db)
         response = client.get("/ipxe/node", query_string=dict({"mac": "aa:bb:cc:dd:ee:ff", "arch": "arm64"}, **query),
                               headers={"X-Appliance-Proxy": "s3cret", "X-Appliance-Listener": "internal"})
         return response.get_data(as_text=True), issued
+    call.db = None
     return call
 
 
@@ -172,6 +177,12 @@ def test_a_configured_node_boots_the_image_of_its_pool(served):
     assert ("k8s_script=http://10.0.0.1/bootstrap/tok "
             "root=http://10.0.0.1/ipxe/images/debian13/2/aarch64/root.squashfs\n") in body
     assert issued == [("7", "tok")]
+    assert served.db.booted == [(4, 7)]
+
+
+def test_discovery_records_no_boot_version(served):
+    served(None)
+    assert served.db.booted == []
 
 
 def test_a_configured_node_on_builtin_alpine_boots_it_like_any_image(served):

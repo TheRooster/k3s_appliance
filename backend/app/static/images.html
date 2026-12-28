@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>K8S Appliance images</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/ui/ui.css">
+</head>
+<body>
+<header id="top"></header>
+<div class="wrap">
+<p id="msg" role="status"></p>
+<form id="login" hidden></form>
+
+<div id="main" hidden>
+  <section class="panel">
+    <div class="head"><h2>Worker images</h2><button id="add-image" class="act primary">Upload image</button></div>
+    <p class="note">A pool boots its nodes from one version. Every admin node copies each version, and a pool can get it once all of them have it. Built-in Alpine comes with the installer, and new machines boot its newest version for discovery.</p>
+    <div class="tabs" id="image-tabs" role="tablist" aria-label="Image"></div>
+    <div class="scroll" id="versions" role="tabpanel"><table class="stack">
+      <thead><tr><th>Version</th><th>State</th><th>Files</th><th>Kernel arguments</th><th>Admin nodes</th><th>Pools</th><th>Workers</th><th>Created</th><th></th></tr></thead>
+      <tbody id="images"></tbody>
+    </table></div>
+    <form id="image-form" class="card" hidden>
+      <h3>Upload a worker image</h3>
+      <p class="note">The files follow the image contract in worker-images/README.md. An upload to an existing image gets its next version number.</p>
+      <label>Image <select id="image-name"></select></label>
+      <label id="new-name">New image name <input name="name" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="debian13" required></label>
+      <label>Kernel arguments <input name="kernel_args" size="60" placeholder="boot=live fetch={url:root}"></label>
+      <p class="note">{url:ROLE} becomes the URL of the file with that role, {base_url} the URL of the architecture folder.</p>
+      <div id="arches"></div>
+      <button type="button" id="add-arch">Add architecture</button>
+      <p id="upload-progress" class="note" role="status"></p>
+      <button class="primary" id="upload-start">Upload</button> <button type="button" id="image-cancel">Cancel</button>
+    </form>
+  </section>
+</div>
+</div>
+
+<script src="/ui/common.js"></script>
+<script src="/ui/images.js"></script>
+</body>
+</html>

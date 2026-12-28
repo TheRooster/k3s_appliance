@@ -1,3 +1,4 @@
+import datetime
 import ipaddress
 
 import pytest
@@ -107,3 +108,91 @@ def test_used_ids_are_the_devices_with_a_partition_table_a_holder_or_a_member_si
                     {"name": "sdd", "uuid": "u-4", "fstype": "ext4"}]}
     assert nodes._used_ids(hw) == {"serial:S1", "partuuid:p-1", "serial:S2"}
     assert nodes._used_ids(None) == set()
+
+
+def row(status, booted, pool_image):
+    return (ID, "52:54:00:00:05:01", "kube-1", status, {}, {"mounts": []}, None, None, None, True, None, "kube",
+            booted, pool_image, "debian13 version %s" % booted, "debian13 version %s" % pool_image)
+
+
+@pytest.mark.parametrize("status,booted,pool_image,want", [
+    ("active", 1, 2, True), ("active", 2, 2, False), ("active", None, 2, False), ("pre_config", 1, 2, False),
+    ("lost", 1, 2, False)])
+def test_an_active_node_that_booted_another_version_than_its_pool_needs_a_reboot(status, booted, pool_image, want):
+    out = nodes._row(row(status, booted, pool_image))
+    assert (out["needs_reboot"], out["boot_image_id"], out["pool_image_id"]) == (want, booted, pool_image)
+    assert out["boot_image"] == "debian13 version %s" % booted
+    assert out["pool_image"] == "debian13 version %s" % pool_image
+
+
+def test_every_column_has_a_key():
+    assert nodes.KEYS[-4:] == ["boot_image_id", "pool_image_id", "boot_image", "pool_image"]
+    assert len(nodes.KEYS) == 16
+
+
+class OneNodeDb:
+    """Answers the 4 statements of GET /api/nodes/<node> for one active node."""
+
+    def __init__(self):
+        self.sql = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def cursor(self):
+        return self
+
+    def execute(self, sql, args=None):
+        self.sql.append(sql)
+        if "FROM worker_nodes WHERE node_id" in sql:
+            self.result = [row("active", 1, 2)] if args == (ID,) else []
+        elif sql.startswith("SELECT name, rules FROM node_pools"):
+            self.result = [("kube", {})]
+        elif sql.startswith("SELECT labels FROM node_pools"):
+            self.result = [({"tier": "web"},)]
+        else:
+            started = datetime.datetime(2026, 12, 28)
+            self.result = [(7, "reboot_worker", "done", "finished", "rebooted", "admin", started)]
+
+    def fetchone(self):
+        return self.result[0] if self.result else None
+
+    def fetchall(self):
+        return self.result
+
+
+@pytest.fixture
+def node_api(monkeypatch):
+    from app import auth, create_app
+    monkeypatch.setenv("SECRET_KEY", "k")
+    monkeypatch.setenv("PROXY_SECRET", "s3cret")
+    for name in ("INTERNAL_CIDR", "K3S_SERVER_URL", "K3S_AGENT_TOKEN"):
+        monkeypatch.setenv(name, "x")
+    db = OneNodeDb()
+    monkeypatch.setattr(nodes, "get_db", lambda: db)
+    monkeypatch.setattr(auth, "_session_now", lambda: 1.0)
+    client = create_app().test_client()
+    with client.session_transaction() as s:
+        s["user"] = "admin"
+    return client
+
+
+def get(client, path):
+    response = client.get(path, headers={"X-Appliance-Proxy": "s3cret", "Sec-Fetch-Site": "same-origin"})
+    return response.status_code, response.get_json()
+
+
+def test_the_node_page_gets_the_row_its_pool_labels_and_its_operations(node_api):
+    status, body = get(node_api, "/api/nodes/" + ID)
+    assert status == 200
+    assert (body["node"]["hostname"], body["node"]["needs_reboot"]) == ("kube-1", True)
+    assert body["pool_labels"] == {"tier": "web"}
+    assert [(o["op_id"], o["kind"], o["created_by"]) for o in body["ops"]] == [(7, "reboot_worker", "admin")]
+
+
+@pytest.mark.parametrize("node", ["0b7a1c52-6f0e-4d36-9c0a-5f0f3a0f6a12", "not-a-uuid"])
+def test_an_unknown_node_is_404(node_api, node):
+    assert get(node_api, "/api/nodes/" + node) == (404, {"error": "unknown node"})

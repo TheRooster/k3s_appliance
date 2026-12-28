@@ -2,63 +2,11 @@
 
 const APP_STATE = { idle: "m", deploying: "a", deployed: "g", failed: "r", deleting: "a" };
 
-const CONFIG_APPS = [["haproxy", "haproxy"], ["keepalived", "keepalived"], ["nginx", "nginx"], ["iptables", "Firewall"]];
-
-// One component of an admin node: name, a light and a word that says the same as its colour.
-function light(name, cls, text, title) {
-  const d = el("div", "light " + cls, el("i"), el("span", "", name), el("b", "", text));
-  if (title) d.title = title;
-  return d;
-}
-
-const STOPPED = { failed: ["r", "failed"], inactive: ["r", "stopped"], activating: ["a", "starting"], reloading: ["g", "running"], deactivating: ["a", "stopping"] };
-
-// k8s-node-sync of each admin node reports every 30 seconds whether its services run. A report that is too old counts
-// as none. A service that runs with a config that failed is amber: it still uses the config before. The firewall has no
-// process: its reconciler compares the live rules, so the light needs that reconciler and its last result. Postgres is
-// the live answer of Patroni. Grey means no data, or a standby.
-function components(n, status) {
-  const all = status.services[n.node_id] || {}, out = [], errors = [];
-  const any = Object.values(all), fresh = any.filter((s) => s.fresh);
-  if (!any.length) errors.push("No service report from this node yet");
-  else if (!fresh.length) errors.push("No service report since " + ago(any[0].checked_at) + ". The node or its k8s-node-sync is down");
-  const state = (key) => (all[key] && all[key].fresh ? all[key].state : null);
-  const running = (label, key, app) => {
-    const s = state(key), r = app && status.reconcilers.find((x) => x.node === n.node_id && x.app === app);
-    const bad = r && r.status !== "ok";
-    if (bad) errors.push(label + " config: " + (r.error || r.status));
-    if (!s) return light(label, "m", "no report");
-    if (s !== "active") { const [cls, text] = STOPPED[s] || ["r", s]; if (cls === "r") errors.push(label + " is not running"); return light(label, cls, text); }
-    return bad ? light(label, "a", "old config", "Runs with the config before the one that failed") : light(label, "g", "running");
-  };
-
-  const recs = CONFIG_APPS.map(([app]) => [app, state(app + "-reconciler")]), down = recs.filter(([, s]) => s && s !== "active").map(([app]) => app);
-  if (down.length) errors.push("Reconciler not running: " + down.join(", "));
-  out.push(recs.some(([, s]) => !s) ? light("Reconcilers", "m", "no report") : down.length ? light("Reconcilers", "r", down.length + " of " + recs.length + " down") : light("Reconcilers", "g", "running"));
-  out.push(running("haproxy", "haproxy", "haproxy"), running("keepalived", "keepalived", "keepalived"), running("nginx", "nginx", "nginx"));
-
-  const rules = status.reconcilers.find((x) => x.node === n.node_id && x.app === "iptables"), checked = state("iptables-reconciler");
-  if (rules && rules.status !== "ok") { out.push(light("Firewall", "r", "failed")); errors.push("Firewall config: " + (rules.error || rules.status)); }
-  else if (!rules || !checked) out.push(light("Firewall", "m", "no report"));
-  else out.push(checked === "active" ? light("Firewall", "g", "active") : light("Firewall", "a", "not checked", "Its reconciler does not run"));
-
-  out.push(running("DHCP", "kea"), running("etcd", "etcd"), running("k3s", "k3s"));
-  const db = status.database, m = db && db[n.node_id];
-  if (!db) out.push(light("Postgres", "m", "unknown", "Patroni does not answer"));
-  else if (!m) { out.push(light("Postgres", "r", "not a member")); errors.push("Postgres: Patroni does not list this node"); }
-  else if (["running", "streaming"].includes(m.state)) out.push(light("Postgres", "g", status.vips.internal === n.node_id ? "leader" : "replica"));
-  else { out.push(light("Postgres", "r", m.state || "unknown")); errors.push("Postgres: " + (m.state || "unknown state")); }
-  for (const [key, label] of [["external", "External VIP"], ["internal", "Internal VIP"]]) {
-    const holder = status.vips[key];
-    out.push(holder === n.node_id ? light(label, "g", "held here") : light(label, "m", holder ? "standby" : "unknown", holder ? "Held by " + holder : ""));
-  }
-  return [out, errors];
-}
-
-function adminCard(n, status) {
-  const [lights, errors] = components(n, status);
-  const card = el("article", "admin", el("div", "top", el("h3", "", n.hostname), el("span", "mono", n.internal_ip)), el("div", "lights", ...lights));
-  for (const e of errors) card.append(el("p", "err", e));
+// The common node card, with the service lights and their problems in place of the hardware rows. The node page and the
+// nodes page show the hardware.
+function adminStatusCard(n, status) {
+  const [lights, errors] = components(n, status), card = adminCard(n, status);
+  card.querySelector("dl").replaceWith(el("div", "lights", ...lights), ...errors.map((e) => el("p", "err", e)));
   return card;
 }
 
@@ -107,7 +55,7 @@ async function load() {
     api("GET", "/api/admin-nodes"), api("GET", "/api/nodes"), api("GET", "/api/status"), api("GET", "/api/load-balancers"),
     api("GET", "/api/apps")]);
 
-  $("admins").replaceChildren(...admins.nodes.map((n) => adminCard(n, status)));
+  $("admins").replaceChildren(...admins.nodes.map((n) => adminStatusCard(n, status)));
 
   // A node that waits for its pre-config is no worker yet. It is on the nodes page.
   showTabs(workers.nodes.filter((n) => !waiting(n)).sort(byState), status.pools.map((p) => p.name));

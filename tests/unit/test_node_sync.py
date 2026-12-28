@@ -35,3 +35,74 @@ def test_no_answer_of_systemd_is_an_error_and_not_a_state(monkeypatch):
                         lambda args, **_k: subprocess.CompletedProcess(args, 1, "", "Failed to connect to bus"))
     with pytest.raises(ValueError, match="Failed to connect to bus"):
         node_sync.service_states()
+
+
+def write(root, path, text):
+    f = root / path
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text)
+
+
+def fake_host(root):
+    """An admin node with 1 SSD with 2 partitions, an LVM volume, a GPU, a bridge and a second NIC."""
+    write(root, "proc/cpuinfo", "processor\t: 0\ncpu MHz\t\t: 2900.123\nprocessor\t: 1\n")
+    write(root, "proc/meminfo", "MemTotal:       16384 kB\n")
+    write(root, "sys/class/dmi/id/sys_vendor", "QEMU\n")
+    write(root, "sys/class/dmi/id/product_name", 'Standard PC "Q35"\n')
+    write(root, "etc/os-release", 'NAME="Debian GNU/Linux"\nPRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\n')
+    for nic, mac in (("eth1", "52:54:00:00:00:01"), ("eth0", "52:54:00:00:00:02")):
+        write(root, "sys/class/net/%s/address" % nic, mac + "\n")
+    write(root, "devices/virtual/net/br0/address", "52:54:00:00:00:03\n")
+    write(root, "sys/class/net/tun0/address", "\n")
+    (root / "sys/class/net/br0").symlink_to(root / "devices/virtual/net/br0")
+    write(root, "sys/block/vda/size", "2097152\n")
+    write(root, "sys/block/vda/queue/rotational", "0\n")
+    write(root, "sys/block/vda/serial", "SER 123\n")
+    (root / "sys/block/vda/holders").mkdir()
+    write(root, "sys/block/vda/vda1/size", "2048\n")
+    write(root, "sys/block/vda/vda1/partition", "1\n")
+    write(root, "sys/block/vda/vda2/size", "4096\n")
+    write(root, "sys/block/vda/vda2/partition", "2\n")
+    (root / "sys/block/vda/vda2/holders/dm-0").mkdir(parents=True)
+    write(root, "sys/block/dm-0/size", "4096\n")
+    write(root, "sys/block/dm-0/dm/uuid", "LVM-abc\n")
+    write(root, "sys/block/dm-0/dm/name", "vg0-root\n")
+    write(root, "sys/block/loop0/size", "8\n")
+    write(root, "sys/bus/pci/devices/0000:00:02.0/class", "0x030000\n")
+    write(root, "sys/bus/pci/devices/0000:00:02.0/vendor", "0x1234\n")
+    write(root, "sys/bus/pci/devices/0000:00:02.0/device", "0x1111\n")
+    write(root, "sys/bus/pci/devices/0000:00:03.0/class", "0x020000\n")
+
+
+BLK = {"vda": {"pttype": "gpt"},
+       "vda1": {"uuid": "7A1C-90EE", "fstype": "vfat", "partuuid": "p-1", "mountpoint": "/boot/efi"},
+       "vda2": {"fstype": "LVM2_member", "partuuid": "p-2"},
+       "dm-0": {"uuid": "u-root", "fstype": "ext4", "mountpoint": "/"}}
+
+
+def test_admin_hardware_has_the_fields_of_a_discovery_post(tmp_path):
+    fake_host(tmp_path)
+    facts = node_sync.hardware("eth1", root=str(tmp_path), blk=BLK)
+    assert (facts["mac"], facts["cpu_cores"], facts["cpu_mhz"], facts["memory_bytes"]) == ("52:54:00:00:00:01", 2, 2900,
+                                                                                            16 * 2 ** 20)
+    assert (facts["model"], facts["os"]) == ("QEMU Standard PC Q35", "Debian GNU/Linux 12 (bookworm)")
+    assert facts["other_macs"] == ["52:54:00:00:00:02"]
+    assert facts["gpus"] == [{"slot": "0000:00:02.0", "vendor_id": "1234", "device_id": "1111"}]
+    assert facts["disks"] == [
+        {"name": "dm-0", "kind": "lvm", "size_bytes": 4096 * 512, "uuid": "u-root", "fstype": "ext4", "mountpoint": "/",
+         "lv": "vg0-root"},
+        {"name": "vda", "kind": "disk", "size_bytes": 2097152 * 512, "ptable": True, "rotational": False,
+         "serial": "SER_123"},
+        {"name": "vda1", "kind": "partition", "size_bytes": 2048 * 512, "uuid": "7A1C-90EE", "fstype": "vfat",
+         "partuuid": "p-1", "mountpoint": "/boot/efi", "parent": "vda"},
+        {"name": "vda2", "kind": "partition", "size_bytes": 4096 * 512, "fstype": "LVM2_member", "partuuid": "p-2",
+         "held": True, "parent": "vda"}]
+
+
+def test_admin_hardware_passes_the_worker_discovery_parser(tmp_path):
+    from app import inventory
+    fake_host(tmp_path)
+    mac, facts = inventory.parse_discovery(node_sync.hardware("eth1", root=str(tmp_path), blk=BLK))
+    assert mac == "52:54:00:00:00:01"
+    assert [d["name"] for d in facts["disks"]] == ["dm-0", "vda", "vda1", "vda2"]
+    assert facts["disks"][0]["mountpoint"] == "/"

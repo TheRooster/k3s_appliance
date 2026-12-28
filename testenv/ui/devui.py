@@ -69,6 +69,16 @@ def seed(cur):
         cur.execute("INSERT INTO admin_nodes (node_id, hostname, internal_ip, internal_iface, vrrp_priority, "
                     "ssh_host_key, joined_at) VALUES (%s, %s, %s, 'eth1', %s, %s, " + ago + ")",
                     (host, host, "10.20.0.%d" % (3 + n), prio, ssh_key(host), mins))
+        # What k8s-node-sync reports: the facts of a discovery post, mountpoints and the operating system.
+        root = [dict(disk("nvme0n1", 476, True), ptable=True),
+                {"name": "nvme0n1p1", "kind": "partition", "parent": "nvme0n1", "size_bytes": GIB // 2,
+                 "fstype": "vfat", "uuid": "7A1C-90E%d" % n, "mountpoint": "/boot/efi"},
+                {"name": "nvme0n1p2", "kind": "partition", "parent": "nvme0n1", "size_bytes": 475 * GIB,
+                 "fstype": "ext4", "uuid": "0f3b7a52-0%d" % n, "mountpoint": "/"}]
+        hw = dict(facts("10.20.0.%d" % (3 + n), 8, 32, "PowerEdge R250", root), mac="3c:ec:ef:10:00:0%d" % (1 + n),
+                  os="Debian GNU/Linux 12 (bookworm)")
+        cur.execute("UPDATE admin_nodes SET hw_facts = %s, hw_checked_at = now() - make_interval(secs => %s) "
+                    "WHERE node_id = %s", (Json(hw), 20 * n, host))
 
     cur.execute("UPDATE node_pools SET next_number = 5 WHERE name = 'kube'")
     pools = (
@@ -81,6 +91,8 @@ def seed(cur):
     for name, number, labels, rules, mounts in pools:
         cur.execute("INSERT INTO node_pools (name, next_number, labels, rules, mounts) VALUES (%s, %s, %s, %s, %s)",
                     (name, number, Json(labels), Json(rules), Json(mounts)))
+
+    images = seed_images(cur)
 
     small = [disk("nvme0n1", 476, True)]
     big = [disk("sda", 447, True), disk("sdb", 3726, False), disk("sdc", 3726, False)]
@@ -128,6 +140,11 @@ def seed(cur):
                      Json({"mounts": root_mount if hw["disks"] is small else []})
                      if configured else None,
                      Json(hw), seen, 20000 - 1500 * n if host else 20 - n))
+        # kube-1 booted the older Alpine before its pool moved on, so it needs a reboot.
+        booted = {"kube": "alpine 1" if host == "kube-1" else "alpine 2", "storage": "debian13 1", "gpu": "rocky9 1",
+                  "edge": None}[pool] if status in ("active", "lost") else None
+        if booted:
+            cur.execute("UPDATE worker_nodes SET boot_image_id = %s WHERE node_id = %s", (images[booted], node_id))
 
     for label, mins in (("alice-laptop", 14400), ("ops@bastion", 700)):
         cur.execute("INSERT INTO worker_ssh_keys (label, public_key, fingerprint, created_by, created_at) "
@@ -289,16 +306,62 @@ def members(_ip):
              "state": "running" if n == leader else "streaming"} for n in names]
 
 
+def image_files(roles):
+    """An arches entry of worker_images for roles {role: (file name, MiB)}. The sums are made up."""
+    return {"files": {r: n for r, (n, _) in roles.items()},
+            "size": {r: mib * 2 ** 20 for r, (_, mib) in roles.items()},
+            "sha256": {r: hashlib.sha256(n.encode()).hexdigest() for r, (n, _) in roles.items()}, "kernel_args": ""}
+
+
+def seed_images(cur):
+    """Worker image versions (worker images plan, step 8). Returns {"name version": image_id}."""
+    alpine = {"kernel": ("vmlinuz-lts", 12), "initrd": ("initramfs-lts", 18), "modloop": ("modloop-lts", 110),
+              "apkovl": ("apkovl.tar.gz", 1)}
+    debian = {"kernel": ("vmlinuz", 36), "initrd": ("initrd", 41), "root": ("root.squashfs", 167)}
+    rocky = {"kernel": ("vmlinuz", 13), "initrd": ("initrd", 52), "root": ("root.squashfs", 129)}
+    arch = {"kernel": ("vmlinuz", 17), "initrd": ("initrd", 56), "root": ("airootfs.sfs", 320)}
+    alpine_args = ("alpine_repo=http://dl-cdn.alpinelinux.org/alpine/v3.21/main modloop={url:modloop} "
+                   "apkovl={url:apkovl}")
+    both = {"x86_64": image_files(alpine), "aarch64": image_files(alpine)}
+    versions = (
+        # name, version, arches, kernel arguments, state, created by, days ago, admin nodes with a copy
+        ("alpine", 1, both, alpine_args, "ready", "installer", 40, ("admin1", "admin2", "admin3")),
+        ("alpine", 2, both, alpine_args, "ready", "installer", 9, ("admin1", "admin2", "admin3")),
+        ("debian13", 1, {"aarch64": image_files(debian)}, "boot=live components fetch={url:root}", "ready", USER, 20,
+         ("admin1", "admin2", "admin3")),
+        ("debian13", 2, {"aarch64": image_files(debian)}, "boot=live components fetch={url:root}", "ready", USER, 0,
+         ("admin1", "admin2")),
+        ("rocky9", 1, {"aarch64": image_files(rocky)}, "root=live:{url:root}", "ready", USER, 15,
+         ("admin1", "admin2", "admin3")),
+        ("arch", 1, {"x86_64": image_files(arch)}, "archiso_http_srv={base_url}../ archisobasedir=.", "uploading", USER,
+         0, ()))
+    ids = {}
+    for name, version, arches, args, state, by, days, copies in versions:
+        cur.execute("INSERT INTO worker_images (name, version, arches, kernel_args, state, created_by, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, now() - make_interval(days => %s)) RETURNING image_id",
+                    (name, version, Json(arches), args, state, by, days))
+        ids["%s %d" % (name, version)] = image_id = cur.fetchone()[0]
+        for node in copies:
+            cur.execute("INSERT INTO image_copies (image_id, node_id) VALUES (%s, %s)", (image_id, node))
+    for node in ("admin1", "admin2", "admin3"):
+        cur.execute("INSERT INTO image_hosts (node_id, seen_at) VALUES (%s, now() + interval '1 year')", (node,))
+    for pool, image in (("kube", "alpine 2"), ("storage", "debian13 1"), ("gpu", "rocky9 1"), ("edge", "alpine 2")):
+        cur.execute("UPDATE node_pools SET image_id = %s WHERE name = %s", (ids[image], pool))
+    return ids
+
+
 def make_app(state):
     files = {"node-id": "admin1\n", "appliance_ssh_key.pub": ssh_key("appliance") + "\n"}
     for name, text in files.items():
         with open(os.path.join(state, name), "w") as f:
             f.write(text)
+    # Uploaded worker images land here, as under /srv/ipxe on an admin node.
+    os.makedirs(os.path.join(state, "ipxe", "images", ".staging"), exist_ok=True)
     secret = secrets.token_hex(16)
     # The key is fixed, so a restart keeps the browser signed in.
     os.environ.update(SECRET_KEY="devui", PROXY_SECRET=secret, INTERNAL_CIDR="10.20.0.0/24", INTERNAL_IP="10.20.0.2",
                       K3S_SERVER_URL="https://10.20.0.2:6443", K3S_AGENT_TOKEN="unused",
-                      NODE_ID_FILE=os.path.join(state, "node-id"),
+                      NODE_ID_FILE=os.path.join(state, "node-id"), IPXE_ROOT=os.path.join(state, "ipxe"),
                       APPLIANCE_SSH_PUBKEY=os.path.join(state, "appliance_ssh_key.pub"))
     from app import create_app, nodes, status
     status.fetch_members = members

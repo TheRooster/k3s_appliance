@@ -15,7 +15,7 @@ async function api(method, path, body) {
 }
 
 // The header and the sign-in form are the same on every page. Signed out, the header has Dashboard and Login only.
-const PAGES = [["/ui/", "Dashboard"], ["/ui/apps/", "Apps"], ["/ui/pools/", "Pools"], ["/ui/nodes/", "Nodes"]];
+const PAGES = [["/ui/", "Dashboard"], ["/ui/apps/", "Apps"], ["/ui/pools/", "Pools"], ["/ui/nodes/", "Nodes"], ["/ui/images/", "Images"], ["/ui/admin/", "Admin"]];
 const LOGO = '<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><g fill="none" stroke="#fff" stroke-width="1.5"><rect x="1" y="2" width="20" height="5" rx="1.5"/><rect x="1" y="9" width="20" height="5" rx="1.5"/><rect x="1" y="16" width="20" height="5" rx="1.5"/></g><circle cx="17" cy="4.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="11.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="18.5" r="1.3" fill="#e6a23c"/></svg>';
 $("top").innerHTML = '<div class="wrap"><h1>' + LOGO + 'K8S Appliance</h1><nav>' + PAGES.map(([url, name], i) =>
   '<a href="' + url + '"' + (i ? ' class="auth" hidden' : "") + (url === location.pathname ? ' aria-current="page"' : "") + ">" + name + "</a>").join("") +
@@ -95,15 +95,163 @@ function byState(a, b) { return workerState(a)[2] - workerState(b)[2] || nodeNam
 // The name an operator knows a worker by. A node that is not configured yet has no hostname, only a MAC.
 function nodeName(n) { return n.hostname || n.current_mac; }
 
-// Every card has the same rows in the same order. A fact the node did not report shows a dash.
+const isOpen = (op) => !!op && ["requested", "running"].includes(op.state);
+
+// The nodes page and the node page. reload reads the page data again once the removal is queued.
+async function deprovision(n, reload) {
+  say("");
+  if (!confirm("Deprovision " + nodeName(n) + "?\nThe node is drained and powered off, and its record is deleted. " +
+               "Its disks keep their data. If it boots again, it appears as a new node.")) return;
+  try { await api("POST", "/api/nodes/" + n.node_id + "/deprovision"); say("Removal of " + nodeName(n) + " queued", "ok"); await reload(); }
+  catch (e) { say(e.message, "err"); }
+}
+
+// The image a worker runs: the version it booted, else the pool's version it boots next. Discovery runs built-in Alpine.
+function imageOf(n) { return waiting(n) ? "built-in Alpine (discovery)" : n.boot_image || n.pool_image; }
+
+// The node page shows a worker by its node_id and an admin node by its name.
+const nodeUrl = (n) => "/ui/node/?id=" + encodeURIComponent(n.node_id);
+const adminUrl = (n) => "/ui/node/?admin=" + encodeURIComponent(n.node_id);
+
+// A card's name links to the node page. The link covers the whole card, and buttons and inputs sit above it.
+function cardTitle(text, url) {
+  const link = el("a", "card-link", text); link.href = url;
+  const h = el("h3", "", link); h.title = text; return h;
+}
+
+// The buttons of a worker, on its card and on the node page. op is the node's open operation, if any.
+// A configured node in discovery reboots through its listener. A joined node is drained, rebooted by a job and
+// uncordoned (generic worker ops plan, R5).
+function workerButtons(n, op, edit, reload) {
+  const out = [];
+  if (n.status === "pre_config" && n.pre_config) out.push(btn("Reboot", "primary", () => reboot(n, reload)));
+  if (n.status === "active") out.push(btn("Reboot", "", () => reboot(n, reload), isOpen(op)));
+  out.push(btn(waiting(n) ? "Set up" : "Edit", waiting(n) ? "primary" : "", () => edit(n)),
+           btn("Deprovision", "danger", () => deprovision(n, reload), isOpen(op)));
+  return out;
+}
+
+// The buttons of an admin node. The last admin node cannot be removed.
+function adminButtons(n, op, last, reload) {
+  const stop = last || isOpen(op);
+  return [btn("Remove", "", () => removeAdmin(n, reload), stop), btn("Remove dead node", "danger", () => forceRemoveAdmin(n, reload), stop)];
+}
+
+async function reboot(n, reload) {
+  say("");
+  try {
+    const r = await api("POST", "/api/nodes/" + n.node_id + "/reboot");
+    say(r.op_id ? "Reboot of " + nodeName(n) + " queued: drain, reboot, uncordon" : "Reboot sent to " + nodeName(n) + " (" + r.ip + ":" + r.port + ")", "ok");
+    if (r.op_id) await reload();
+  }
+  catch (e) { say(e.message, "err"); }
+}
+
+async function removeAdmin(n, reload) {
+  say("");
+  if (!confirm("Remove admin node " + n.hostname + " (" + n.internal_ip + ")?\nThe VIPs and the database leader move away, " +
+               "the node leaves etcd, Patroni and k3s, and its services, secrets and cluster data are deleted. " +
+               "It can join again later with a new join command.")) return;
+  try { await api("POST", "/api/admin-nodes/" + encodeURIComponent(n.node_id) + "/remove", { force: false }); say("Removal of " + n.hostname + " queued", "ok"); await reload(); }
+  catch (e) { say(e.message, "err"); }
+}
+
+async function forceRemoveAdmin(n, reload) {
+  say("");
+  const want = n.hostname + " is powered off";
+  const typed = prompt("Forced removal of " + n.hostname + ". Nothing runs on the node itself: it leaves etcd and k3s, " +
+                       "and its records are deleted. A node that is still running could keep a VIP.\n" +
+                       "Power it off first, then type: " + want);
+  if (typed === null) return;
+  if (typed !== want) { say("Not removed: the text must be exactly \"" + want + "\"", "err"); return; }
+  try { await api("POST", "/api/admin-nodes/" + encodeURIComponent(n.node_id) + "/remove", { force: true, confirm: typed }); say("Forced removal of " + n.hostname + " queued", "ok"); await reload(); }
+  catch (e) { say(e.message, "err"); }
+}
+
+const CONFIG_APPS = [["haproxy", "haproxy"], ["keepalived", "keepalived"], ["nginx", "nginx"], ["iptables", "Firewall"]];
+
+// One component of an admin node: name, a light and a word that says the same as its colour.
+function light(name, cls, text, title) {
+  const d = el("div", "light " + cls, el("i"), el("span", "", name), el("b", "", text));
+  if (title) d.title = title;
+  return d;
+}
+
+const STOPPED = { failed: ["r", "failed"], inactive: ["r", "stopped"], activating: ["a", "starting"], reloading: ["g", "running"], deactivating: ["a", "stopping"] };
+
+// k8s-node-sync of each admin node reports every 30 seconds whether its services run. A report that is too old counts
+// as none. A service that runs with a config that failed is amber: it still uses the config before. The firewall has no
+// process: its reconciler compares the live rules, so the light needs that reconciler and its last result. Postgres is
+// the live answer of Patroni. Grey means no data, or a standby.
+function components(n, status) {
+  const all = status.services[n.node_id] || {}, out = [], errors = [];
+  const any = Object.values(all), fresh = any.filter((s) => s.fresh);
+  if (!any.length) errors.push("No service report from this node yet");
+  else if (!fresh.length) errors.push("No service report since " + ago(any[0].checked_at) + ". The node or its k8s-node-sync is down");
+  const state = (key) => (all[key] && all[key].fresh ? all[key].state : null);
+  const running = (label, key, app) => {
+    const s = state(key), r = app && status.reconcilers.find((x) => x.node === n.node_id && x.app === app);
+    const bad = r && r.status !== "ok";
+    if (bad) errors.push(label + " config: " + (r.error || r.status));
+    if (!s) return light(label, "m", "no report");
+    if (s !== "active") { const [cls, text] = STOPPED[s] || ["r", s]; if (cls === "r") errors.push(label + " is not running"); return light(label, cls, text); }
+    return bad ? light(label, "a", "old config", "Runs with the config before the one that failed") : light(label, "g", "running");
+  };
+
+  const recs = CONFIG_APPS.map(([app]) => [app, state(app + "-reconciler")]), down = recs.filter(([, s]) => s && s !== "active").map(([app]) => app);
+  if (down.length) errors.push("Reconciler not running: " + down.join(", "));
+  out.push(recs.some(([, s]) => !s) ? light("Reconcilers", "m", "no report") : down.length ? light("Reconcilers", "r", down.length + " of " + recs.length + " down") : light("Reconcilers", "g", "running"));
+  out.push(running("haproxy", "haproxy", "haproxy"), running("keepalived", "keepalived", "keepalived"), running("nginx", "nginx", "nginx"));
+
+  const rules = status.reconcilers.find((x) => x.node === n.node_id && x.app === "iptables"), checked = state("iptables-reconciler");
+  if (rules && rules.status !== "ok") { out.push(light("Firewall", "r", "failed")); errors.push("Firewall config: " + (rules.error || rules.status)); }
+  else if (!rules || !checked) out.push(light("Firewall", "m", "no report"));
+  else out.push(checked === "active" ? light("Firewall", "g", "active") : light("Firewall", "a", "not checked", "Its reconciler does not run"));
+
+  out.push(running("DHCP", "kea"), running("etcd", "etcd"), running("k3s", "k3s"));
+  const db = status.database, m = db && db[n.node_id];
+  if (!db) out.push(light("Postgres", "m", "unknown", "Patroni does not answer"));
+  else if (!m) { out.push(light("Postgres", "r", "not a member")); errors.push("Postgres: Patroni does not list this node"); }
+  else if (["running", "streaming"].includes(m.state)) out.push(light("Postgres", "g", status.vips.internal === n.node_id ? "leader" : "replica"));
+  else { out.push(light("Postgres", "r", m.state || "unknown")); errors.push("Postgres: " + (m.state || "unknown state")); }
+  for (const [key, label] of [["external", "External VIP"], ["internal", "Internal VIP"]]) {
+    const holder = status.vips[key];
+    out.push(holder === n.node_id ? light(label, "g", "held here") : light(label, "m", holder ? "standby" : "unknown", holder ? "Held by " + holder : ""));
+  }
+  return [out, errors];
+}
+
+
+// One card for every node, worker or admin. Every card has the same rows in the same order: the hardware the node
+// reported and, in the 7th row, what it runs (software is [label, text]). A fact the node did not report shows a dash.
+// kind is "worker" or "admin", state is [text, colour], sub is [left text, address].
+function nodeCardOf(kind, name, url, state, sub, f, mac, vendor, software, seenAt) {
+  const list = el("dl");
+  const facts = [["MAC", mac], ["Model", f.model], ["CPU", f.cpu_cores && f.cpu_cores + " cores" + (f.cpu_mhz ? ", " + (f.cpu_mhz / 1000).toFixed(1) + " GHz" : "")],
+    ["Arch", f.arch], ["Memory", f.memory_bytes && size(f.memory_bytes)], ["GPU", gpus(f)], software, ["Storage", storage(f.disks)]];
+  for (const [k, v] of facts) { const dd = el("dd", "", v || "\u2013"); if (v) dd.title = v; if (k === "MAC") { dd.className = "mono"; dd.title = [vendor, ...(f.other_macs || [])].filter(Boolean).join(", "); } list.append(el("dt", "", k), dd); }
+  return el("article", "node " + kind + " " + state[1], el("div", "top", cardTitle(name, url), pill(state[0], state[1])),
+    el("p", "sub", el("span", "", sub[0]), el("span", "mono", sub[1] || "no address")), list, el("p", "seen", "Seen " + ago(seenAt)));
+}
+
 function workerCard(n) {
-  const f = n.hw_facts || {}, hits = n.pool_matches || [], [text, cls] = workerState(n), list = el("dl");
-  const facts = [["MAC", n.current_mac], ["Model", f.model], ["CPU", f.cpu_cores && f.cpu_cores + " cores" + (f.cpu_mhz ? ", " + (f.cpu_mhz / 1000).toFixed(1) + " GHz" : "")],
-    ["Arch", f.arch], ["Memory", f.memory_bytes && size(f.memory_bytes)], ["GPU", gpus(f)], ["Storage", storage(f.disks)]];
-  for (const [k, v] of facts) { const dd = el("dd", "", v || "\u2013"); if (v) dd.title = v; if (k === "MAC") { dd.className = "mono"; dd.title = [n.vendor, ...(f.other_macs || [])].filter(Boolean).join(", "); } list.append(el("dt", "", k), dd); }
-  const name = el("h3", "", nodeName(n)); name.title = nodeName(n);
-  return el("article", "worker " + cls, el("div", "top", name, pill(text, cls)),
-    el("p", "sub", el("span", "", waiting(n) ? (hits.length ? "fits " + hits.join(", ") : "fits no pool") : n.pool + " pool"), el("span", "mono", f.ip || "no address")), list, el("p", "seen", "Seen " + ago(n.last_seen_at)));
+  const f = n.hw_facts || {}, hits = n.pool_matches || [];
+  return nodeCardOf("worker", nodeName(n), nodeUrl(n), workerState(n),
+    [waiting(n) ? (hits.length ? "fits " + hits.join(", ") : "fits no pool") : n.pool + " pool", f.ip], f, n.current_mac, n.vendor,
+    ["Image", imageOf(n)], n.last_seen_at);
+}
+
+// [text, colour] of an admin node from its service reports (components). No report: grey. A problem: red.
+function adminState(n, status) {
+  const [, errors] = components(n, status);
+  if (!Object.keys(status.services[n.node_id] || {}).length) return ["No report", "m"];
+  return errors.length ? [errors.length + (errors.length === 1 ? " problem" : " problems"), "r"] : ["Healthy", "g"];
+}
+
+// An admin node reports its hardware through its k8s-node-sync. Its 7th row is the operating system.
+function adminCard(n, status) {
+  return nodeCardOf("admin", n.hostname, adminUrl(n), adminState(n, status), ["admin node", n.internal_ip], n.hw_facts || {},
+    n.mac, n.vendor, ["OS", (n.hw_facts || {}).os], n.seen_at);
 }
 
 // Tabs that filter workers by pool. render(list, pool, moved) draws the cards. moved is false on a refresh.
@@ -112,7 +260,7 @@ function poolTabs(bar, render) {
   const draw = (moved) => {
     const focused = bar.contains(document.activeElement);
     bar.replaceChildren(...[null, ...names].map((name) => {
-      const t = el("button", "", name || "All workers", el("span", "count", String(name ? nodes.filter((n) => n.pool === name).length : nodes.length)));
+      const t = el("button", "", name || "All worker nodes", el("span", "count", String(name ? nodes.filter((n) => n.pool === name).length : nodes.length)));
       t.type = "button"; t.setAttribute("role", "tab"); t.setAttribute("aria-selected", String(name === pool)); t.setAttribute("aria-controls", "workers");
       t.tabIndex = name === pool ? 0 : -1; t.onclick = () => choose(name); return t;
     }));

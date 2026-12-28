@@ -222,12 +222,16 @@ def suggest_mounts(template, disks):
 # The image of the pool decides the operating system of its nodes.
 COLUMNS = ("name, labels, rules, mounts, (SELECT count(*) FROM worker_nodes w WHERE w.pool = p.name), "
            "p.image_id, (SELECT i.name FROM worker_images i WHERE i.image_id = p.image_id) AS image_name, "
-           "(SELECT i.version FROM worker_images i WHERE i.image_id = p.image_id) AS image_version")
+           "(SELECT i.version FROM worker_images i WHERE i.image_id = p.image_id) AS image_version, "
+           "(SELECT count(*) FROM worker_nodes w WHERE w.pool = p.name AND w.status = 'active' "
+           "AND w.boot_image_id IS DISTINCT FROM p.image_id AND w.boot_image_id IS NOT NULL) AS needs_reboot")
 
 
 def _row(r):
     image = {"id": r[5], "name": r[6], "version": r[7]} if r[5] is not None else None
-    return {"name": r[0], "labels": r[1], "rules": r[2], "mounts": r[3], "nodes": r[4], "image": image}
+    # needs_reboot: active members that booted another version than the pool's.
+    return {"name": r[0], "labels": r[1], "rules": r[2], "mounts": r[3], "nodes": r[4], "image": image,
+            "needs_reboot": r[8]}
 
 
 @bp.get("")

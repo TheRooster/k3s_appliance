@@ -61,6 +61,8 @@ DISK_KINDS = ("disk", "partition", "lvm", "raid")
 # A server with 24 disks of 4 partitions each, and the LVM volumes and RAID arrays on top.
 MAX_DISK_ENTRIES = 256
 MODEL = re.compile(r"^[ -~]{1,128}$")
+# Where an admin node has the device mounted. Workers in discovery mount nothing and leave it out.
+MOUNTPOINT = re.compile(r"^/[ -~]{0,255}$")
 
 
 def parse_disk(d):
@@ -89,6 +91,10 @@ def parse_disk(d):
             if not isinstance(d[field], str) or not DISK_ID.match(d[field]):
                 raise Invalid("disk %s must be 1 to 128 characters of letters, digits, . _ -" % field)
             out[field] = d[field]
+    if "mountpoint" in d:
+        if not isinstance(d["mountpoint"], str) or not MOUNTPOINT.match(d["mountpoint"]):
+            raise Invalid("disk mountpoint must be an absolute path of printable characters")
+        out["mountpoint"] = d["mountpoint"]
     return out
 
 

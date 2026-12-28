@@ -18,8 +18,9 @@ from flask import Blueprint, current_app, jsonify, request, session
 
 from appliance_common import JOIN_CHANNEL, node_id
 
-from . import auth, leases, queue
+from . import auth, inventory, leases, queue
 from .db import get_db
+from .nodes import vendor
 from .validate import HOSTNAME, Invalid
 
 TOKEN_MINUTES = 15
@@ -62,14 +63,36 @@ JOIN_COLUMNS = ("join_id, host(address), state, hostname, ssh_host_key, created_
                 "confirmed_by, progress, message, expires_at <= now()")
 
 
+def hardware(raw):
+    """(mac, facts, vendor) of an admin node from what its k8s-node-sync wrote. The worker discovery parser checks
+    the facts and names the GPUs, so both kinds of node show the same fields. Facts that fail the check show as none."""
+    try:
+        mac, facts = inventory.parse_discovery(raw)
+    except inventory.Invalid:
+        return None, {}, None
+    if isinstance(raw.get("os"), str) and inventory.MODEL.match(raw["os"]):
+        facts["os"] = raw["os"]
+    return mac, facts, vendor(mac)
+
+
+# The columns of an admin node row, for the list and the node page.
+ADMIN_COLUMNS = ("node_id, hostname, host(internal_ip), internal_iface, vrrp_priority, ssh_host_key, joined_at, "
+                 "hw_facts, hw_checked_at")
+
+
+def _admin_row(r):
+    mac, facts, made_by = hardware(r[7] or {})
+    return {"node_id": r[0], "hostname": r[1], "internal_ip": r[2], "internal_iface": r[3], "vrrp_priority": r[4],
+            "fingerprint": fingerprint(r[5]), "joined_at": r[6].isoformat(), "mac": mac, "vendor": made_by,
+            "hw_facts": facts, "seen_at": r[8].isoformat() if r[8] else None}
+
+
 @ui.get("")
 def list_admin_nodes():
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT node_id, hostname, host(internal_ip), vrrp_priority, ssh_host_key, joined_at "
-                    "FROM admin_nodes ORDER BY internal_ip")
-        nodes = [{"node_id": r[0], "hostname": r[1], "internal_ip": r[2], "vrrp_priority": r[3],
-                  "fingerprint": fingerprint(r[4]), "joined_at": r[5].isoformat()} for r in cur.fetchall()]
+        cur.execute("SELECT %s FROM admin_nodes ORDER BY internal_ip" % ADMIN_COLUMNS)
+        nodes = [_admin_row(r) for r in cur.fetchall()]
         # Joins of the last day, so a finished or failed join stays visible for a while.
         cur.execute("SELECT %s FROM admin_join_tokens WHERE created_at > now() - interval '1 day' "
                     "ORDER BY join_id DESC" % JOIN_COLUMNS)
@@ -83,6 +106,23 @@ def list_admin_nodes():
         ops = [dict(zip(("op_id", "node_id", "force", "controller", "state", "progress", "message"), r))
                for r in cur.fetchall()]
     return jsonify(nodes=nodes, joins=joins, ops=ops)
+
+
+@ui.get("/<node>")
+def get_admin_node(node):
+    """One admin node for the node page: its row, whether it is the last one, and its last 20 operations."""
+    db = get_db()
+    with db, db.cursor() as cur:
+        cur.execute("SELECT %s, (SELECT count(*) FROM admin_nodes) FROM admin_nodes WHERE node_id = %%s"
+                    % ADMIN_COLUMNS, (node,))
+        r = cur.fetchone()
+        if r is None:
+            return jsonify(error="unknown admin node"), 404
+        cur.execute("SELECT op_id, kind, state, progress, message, created_by, created_at FROM node_ops "
+                    "WHERE kind = 'remove_admin' AND target = %s ORDER BY op_id DESC LIMIT 20", (node,))
+        ops = [dict(zip(("op_id", "kind", "state", "progress", "message", "created_by"), o[:6]),
+                    created_at=o[6].isoformat()) for o in cur.fetchall()]
+    return jsonify(node=_admin_row(r), last=r[9] == 1, ops=ops)
 
 
 @ui.post("/join/<int:join_id>/cleanup")

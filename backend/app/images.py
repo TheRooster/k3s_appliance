@@ -28,7 +28,7 @@ from appliance_common import IMAGE_CHANNEL, kernel_args, node_id
 from . import audit
 from .db import get_db
 from .ipxe import IMAGE_FILE, discovery_image
-from .pools import ARCHES
+from .pools import ARCHES, LIVE_SECONDS
 from .validate import Invalid
 
 bp = Blueprint("images", __name__, url_prefix="/api/images")
@@ -162,7 +162,7 @@ def _size(path):
 
 
 def _row(r):
-    image_id, name, version, state, arches, kernel_args, created_by, created_at, pools = r
+    image_id, name, version, state, arches, kernel_args, created_by, created_at, pools, copies, nodes = r
     files = {}
     for arch, entry in arches.items():
         files[arch] = {"files": {}, "kernel_args": entry["kernel_args"]}
@@ -175,19 +175,28 @@ def _row(r):
                                           "sha256": entry["sha256"][role], "uploaded": uploaded}
     return {"id": image_id, "name": name, "version": version, "state": state, "kernel_args": kernel_args,
             "arches": files, "bytes": declared_bytes(arches), "created_by": created_by,
-            "created_at": created_at.isoformat(), "pools": pools}
+            "created_at": created_at.isoformat(), "pools": pools, "copies": copies, "nodes": nodes}
 
 
 @bp.get("")
 def list_images():
     db = get_db()
     with db, db.cursor() as cur:
+        # copies: the admin nodes with every file. nodes: the workers that booted the version last.
         cur.execute("SELECT i.image_id, i.name, i.version, i.state, i.arches, i.kernel_args, i.created_by, "
                     "i.created_at, "
-                    "coalesce(array_agg(p.name ORDER BY p.name) FILTER (WHERE p.name IS NOT NULL), '{}') "
+                    "coalesce(array_agg(p.name ORDER BY p.name) FILTER (WHERE p.name IS NOT NULL), '{}'), "
+                    "array(SELECT c.node_id FROM image_copies c WHERE c.image_id = i.image_id ORDER BY c.node_id), "
+                    "(SELECT count(*) FROM worker_nodes w WHERE w.boot_image_id = i.image_id) "
                     "FROM worker_images i LEFT JOIN node_pools p ON p.image_id = i.image_id "
                     "GROUP BY i.image_id ORDER BY i.name, i.version")
-        return jsonify(images=[_row(r) for r in cur.fetchall()])
+        rows = [_row(r) for r in cur.fetchall()]
+        # The admin nodes that must hold a version before a pool gets it (pools.assign_image).
+        cur.execute("SELECT node_id FROM image_hosts WHERE seen_at > now() - make_interval(secs => %s) "
+                    "ORDER BY node_id", (LIVE_SECONDS,))
+        hosts = [r[0] for r in cur.fetchall()]
+        found = discovery_image(cur)
+        return jsonify(images=rows, hosts=hosts, discovery_id=found["image_id"] if found else None)
 
 
 @bp.post("")
