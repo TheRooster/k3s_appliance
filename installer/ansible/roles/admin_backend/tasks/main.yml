@@ -65,6 +65,9 @@
       - { role: appliance_admin, table: apps, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: appliance_admin, table: worker_ssh_keys, privs: "SELECT, INSERT, DELETE" }
       - { role: appliance_admin, table: worker_images, privs: "SELECT, INSERT, UPDATE, DELETE" }
+      # The image sync service writes both tables with the backend's account.
+      - { role: appliance_admin, table: image_copies, privs: "SELECT, INSERT, DELETE" }
+      - { role: appliance_admin, table: image_hosts, privs: "SELECT, INSERT, UPDATE" }
       - { role: appliance_admin, table: audit_log, privs: "SELECT, INSERT" }
       # Load balancers: the page of an app shows what the controller published.
       - { role: appliance_admin, table: lb_services, privs: SELECT }
@@ -148,6 +151,21 @@
 - name: Enable the backend
   ansible.builtin.systemd:
     name: "{{ backend_unit }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+
+# Each admin node copies the worker image versions it lacks from another one (worker images plan, step 6).
+- name: Install the image sync unit
+  ansible.builtin.template:
+    src: k8s-image-sync.service.j2
+    dest: /etc/systemd/system/k8s-image-sync.service
+    mode: "0644"
+  notify: Restart image sync
+
+- name: Enable the image sync
+  ansible.builtin.systemd:
+    name: k8s-image-sync
     enabled: true
     state: started
     daemon_reload: true

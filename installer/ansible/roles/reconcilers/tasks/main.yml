@@ -41,7 +41,7 @@
   vars:
     sync_src: "{{ repo_dir }}/appliance_common"
     sync_dest: "{{ appliance_lib_dir }}/appliance_common"
-    sync_notify: [Restart reconcilers, Restart backend]
+    sync_notify: [Restart reconcilers, Restart backend, Restart image sync]
 
 - name: Copy the reconciler package when it changed
   ansible.builtin.include_role:
@@ -50,7 +50,7 @@
   vars:
     sync_src: "{{ repo_dir }}/reconciler"
     sync_dest: "{{ appliance_lib_dir }}/reconciler"
-    sync_notify: Restart reconcilers
+    sync_notify: [Restart reconcilers, Restart image sync]
 
 - name: Create the reconciler and admin database roles
   ansible.builtin.include_role:

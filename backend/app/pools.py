@@ -16,6 +16,8 @@ from .validate import FS_CHOICES, HOSTNAME, Invalid, check_mountpoint
 bp = Blueprint("pools", __name__, url_prefix="/api/pools")
 
 DEFAULT_POOL = "kube"
+# An admin node whose image sync wrote image_hosts this recently must hold a version before a pool gets it.
+LIVE_SECONDS = 180
 MAX_LABELS = 20
 MAX_MOUNTS = 16
 LABEL_NAME = re.compile(r"^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$")
@@ -319,9 +321,18 @@ def assign_image(name):
         image = cur.fetchone()
         if image is None:
             return jsonify(error="unknown image"), 404
-        # Step 6 adds: every live admin node has the files of the version.
         if image[2] != "ready":
             return jsonify(error="image %s version %d is still uploading" % (image[0], image[1])), 409
+        # A worker boots from any admin node, so every node whose image sync ran in the last LIVE_SECONDS needs
+        # the files. A node that is down does not hold the assignment back: its sync pulls them when it is back.
+        cur.execute("SELECT h.node_id FROM image_hosts h WHERE h.seen_at > now() - make_interval(secs => %s) "
+                    "AND NOT EXISTS (SELECT 1 FROM image_copies c WHERE c.image_id = %s AND c.node_id = h.node_id) "
+                    "ORDER BY h.node_id", (LIVE_SECONDS, image_id))
+        lacking = [r[0] for r in cur.fetchall()]
+        cur.execute("SELECT count(*) FROM image_copies WHERE image_id = %s", (image_id,))
+        if lacking or cur.fetchone()[0] == 0:
+            return jsonify(error="image %s version %d is not on every admin node yet: %s"
+                           % (image[0], image[1], ", ".join(lacking) or "no copy is recorded"), lacking=lacking), 409
         cur.execute("UPDATE node_pools SET image_id = %s WHERE name = %s", (image_id, name))
         audit.record(cur, "image_assign", "pool " + name, dict(detail, name=image[0], version=image[1]))
         return jsonify(pool=name, image_id=image_id)

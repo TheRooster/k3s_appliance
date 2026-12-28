@@ -4,3 +4,9 @@
     name: "{{ backend_unit }}"
     state: restarted
     daemon_reload: true
+
+- name: Restart image sync
+  ansible.builtin.systemd:
+    name: k8s-image-sync
+    state: restarted
+    daemon_reload: true

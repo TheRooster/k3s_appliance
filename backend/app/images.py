@@ -23,7 +23,7 @@ import shutil
 from flask import Blueprint, current_app, jsonify, request, session
 from psycopg2.extras import Json
 
-from appliance_common import kernel_args
+from appliance_common import IMAGE_CHANNEL, kernel_args, node_id
 
 from . import audit
 from .db import get_db
@@ -294,8 +294,11 @@ def finish_image(image_id):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             os.chmod(path, 0o644)  # nginx reads it
             os.replace(path, dest)
-        # Step 6 adds the replication to every live admin node. Until then the files are on this node only.
         cur.execute("UPDATE worker_images SET state = 'ready' WHERE image_id = %s", (image_id,))
+        # The files are on this node. The image sync service of every other admin node pulls them from here.
+        cur.execute("INSERT INTO image_copies (image_id, node_id) SELECT %s, node_id FROM admin_nodes "
+                    "WHERE node_id = %s ON CONFLICT DO NOTHING", (image_id, node_id()))
+        cur.execute("SELECT pg_notify(%s, '')", (IMAGE_CHANNEL,))
         audit.record(cur, "image_finish", "image %s version %d" % (name, version), {"image_id": image_id})
     shutil.rmtree(staging_path(image_id), ignore_errors=True)
     return jsonify(id=image_id, name=name, version=version, state="ready")
@@ -322,7 +325,7 @@ def delete_image(image_id):
         cur.execute("DELETE FROM worker_images WHERE image_id = %s", (image_id,))
         audit.record(cur, "image_delete", "image %s version %d" % (name, version), {"image_id": image_id})
     # After the commit: a failure here leaves files that no row names, never a row without files.
-    # Step 6 removes the files on the other admin nodes.
+    # The image sync service of every other admin node removes its copy an hour later.
     shutil.rmtree(version_dir(name, version), ignore_errors=True)
     shutil.rmtree(staging_path(image_id), ignore_errors=True)
     try:

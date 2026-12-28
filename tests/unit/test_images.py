@@ -115,6 +115,8 @@ class Db:
 
     def __init__(self):
         self.images, self.pools, self.audit, self.result = {}, {"kube": None}, [], []
+        # image_copies as {(image_id, node_id)}, image_hosts as {node_id: live}
+        self.copies, self.hosts, self.nodes = set(), {}, {"admin1"}
 
     def cursor(self):
         return self
@@ -166,7 +168,14 @@ class Db:
             self.result = [(k, i["name"], i["version"], i["state"], i["arches"], i["kernel_args"], i["created_by"],
                             i["created_at"], [p for p, used in sorted(self.pools.items()) if used == k])
                            for k, i in sorted(self.images.items())]
-        elif not sql.startswith("SELECT pg_advisory_xact_lock"):
+        elif sql.startswith("INSERT INTO image_copies"):
+            if args[1] in self.nodes:
+                self.copies.add((args[0], args[1]))
+        elif sql.startswith("SELECT h.node_id FROM image_hosts"):
+            self.result = [(n,) for n, live in sorted(self.hosts.items()) if live and (args[1], n) not in self.copies]
+        elif sql.startswith("SELECT count(*) FROM image_copies"):
+            self.result = [(len([c for c in self.copies if c[0] == args[0]]),)]
+        elif not sql.startswith(("SELECT pg_advisory_xact_lock", "SELECT pg_notify")):
             raise AssertionError("unexpected SQL: " + sql)
 
     def fetchone(self):
@@ -189,6 +198,7 @@ def api(monkeypatch, tmp_path):
     monkeypatch.setattr(images, "get_db", lambda: db)
     monkeypatch.setattr(pools, "get_db", lambda: db)
     monkeypatch.setattr(auth, "_session_now", lambda: 1.0)
+    monkeypatch.setattr(images, "node_id", lambda: "admin1")
     client = create_app().test_client()
     with client.session_transaction() as s:
         s["user"] = "admin"
@@ -334,6 +344,30 @@ def test_finish_runs_again_after_the_files_moved(api, monkeypatch):
     monkeypatch.setattr(images.audit, "record", record)
     api.db.images[image_id]["state"] = "uploading"  # the fake database has no rollback
     assert call(api, "POST", "/api/images/%d/finish" % image_id)[0] == 200
+
+
+def test_finish_records_the_copy_on_this_admin_node(api):
+    image_id = uploaded(api)
+    call(api, "POST", "/api/images/%d/finish" % image_id)
+    assert api.db.copies == {(image_id, "admin1")}
+
+
+def test_a_version_missing_on_a_live_admin_node_cannot_go_to_a_pool(api):
+    image_id = uploaded(api)
+    call(api, "POST", "/api/images/%d/finish" % image_id)
+    api.db.hosts = {"admin1": True, "admin2": True, "admin3": False}
+    status, body = call(api, "PUT", "/api/pools/kube/image", json={"image_id": image_id})
+    assert (status, body["lacking"]) == (409, ["admin2"])
+    api.db.copies.add((image_id, "admin2"))
+    assert call(api, "PUT", "/api/pools/kube/image", json={"image_id": image_id})[0] == 200
+
+
+def test_a_version_with_no_recorded_copy_cannot_go_to_a_pool(api):
+    image_id = uploaded(api)
+    call(api, "POST", "/api/images/%d/finish" % image_id)
+    api.db.copies.clear()
+    status, body = call(api, "PUT", "/api/pools/kube/image", json={"image_id": image_id})
+    assert status == 409 and "no copy is recorded" in body["error"]
 
 
 def test_an_uploading_image_cannot_go_to_a_pool(api):

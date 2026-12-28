@@ -1,0 +1,17 @@
+[Unit]
+Description=K8S Appliance worker image sync (worker images plan, step 6)
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+# The backend user owns images/, so the sync writes there with the same account as an upload.
+EnvironmentFile={{ appliance_etc_dir }}/backend.env
+Environment=PYTHONPATH={{ appliance_lib_dir }}
+Environment=IPXE_ROOT={{ ipxe_root }}
+User={{ backend_user }}
+ExecStart={{ ansible_python.executable }} -m reconciler.image_sync
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

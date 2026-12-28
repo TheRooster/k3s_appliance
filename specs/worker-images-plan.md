@@ -67,6 +67,21 @@ Boot test of steps 3 and 4 (2026-12-26), one admin node and one arm64 worker: a 
 - Debian 12 ships Flask 2.2.2 and Werkzeug 2.2.2. There `MAX_CONTENT_LENGTH` does not limit JSON bodies, and `request.max_content_length` cannot be set. The external nginx now caps every route at 64 KB, and the chunk route reads the WSGI input directly.
 - Open: deleting the newest version lets the next upload reuse its number. Finish hashes every file while it holds the single gunicorn worker, which has a 30 s timeout.
 
+## Step 6 results (2026-12-28)
+`testenv/tests/imagesynctest.sh` passed on admin1 and a newly joined admin2 (3 GB), with the Debian 13 arm64 image (254 MB).
+
+- `reconciler/image_sync.py` runs as `k8s-image-sync` on every admin node, as the backend user, with the backend's database account. A pass runs at start, on NOTIFY `worker_images` and every 60 s.
+- Migration 0026 adds `image_copies` (version and admin node with all files checked) and `image_hosts` (node and the time of its last pass). A finish writes the copy row of its node.
+- A version without a copy row for this node is checked here first. Missing or wrong files come from the internal nginx of a node with a copy, through `.staging`, with size and sha256 checked, then go into place with mode 644.
+- A version directory that no row names goes after 1 hour, so a finish or an Alpine registration that is not committed yet keeps its files. Unit tests cover this. The VM test did not wait the hour.
+- A pool gets a version only when every node with a pass in the last 180 s has a copy. The 409 lists the nodes that lack it. A node that is down does not block an assign, and its sync pulls the version when it is back.
+- Results:
+  - admin2 pulled the Debian image 41 s after its join, and built-in Alpine was there from its own install. The sums matched, with mode 644 and an empty staging folder.
+  - With the sync of admin2 stopped and its copy row removed, the assign got 409 naming admin2. After a restart, admin2 checked its files in 10 s and the assign passed.
+  - With admin1 powered off, admin2 held the external VIP and served the files at 10.10.0.3. The delete after admin1 came back removed the copy rows.
+- The internal VIP follows the Patroni primary, and 2 nodes without quorum cannot move it. A worker still boots from admin2, because each node's Kea and `boot.ipxe` give that node's own address. The first test run expected the internal VIP on admin2 and failed there. The test now checks admin2's own address.
+- Not covered: a node that joins while another is down, and the 1-hour removal on the VM.
+
 ## Step 7 results (2026-12-27)
 `testenv/tests/imagejointest.sh` passed on one admin node with each image. It uploads the image, assigns it to a pool, and boots a 4 GB worker with one blank disk. Then it checks the join, an ext4 mount at `/data`, a reboot and the deprovision.
 - Debian 13 arm64: Ready 154 s after the pre-config reboot, back 124 s after a reset.
