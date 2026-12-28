@@ -10,7 +10,7 @@ import subprocess
 import time
 import uuid
 
-from appliance_common import manifest_rules, tokens
+from appliance_common import manifest_rules, reservations, tokens
 
 from .ansible import PLAY_INPUTS, build_inventory, joiner_priority, run_playbook
 from .db import admin_nodes
@@ -70,6 +70,7 @@ def remove_worker(conn, me, op_id, node_id, force):
     tokens.revoke_for_node(conn, node_id)
     with conn, conn.cursor() as cur:
         for mac in macs:
+            reservations.unreserve(cur, mac)
             cur.execute("DELETE FROM lease4 WHERE hwaddr = decode(replace(%s, ':', ''), 'hex')", (mac,))
         cur.execute("DELETE FROM worker_node_mac_history WHERE node_id::text = %s", (node_id,))
         cur.execute("DELETE FROM worker_nodes WHERE node_id::text = %s", (node_id,))

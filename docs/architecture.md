@@ -91,6 +91,11 @@ sequenceDiagram
 
 The backend checks each worker request against the DHCP lease of its MAC address. A boot token works once.
 
+A configured worker keeps one address. When its pre-config is saved, the backend writes a Kea host reservation for
+the address it leased in discovery, and every admin node's Kea reads that reservation from Postgres on each boot.
+`k8s-node-sync` reserves the address of a configured worker that has none yet. The deprovision deletes the
+reservation with the lease.
+
 A worker in discovery runs `discover.sh`. It starts `sshd` while the nodes page holds at least one public key, and
 installs the disk tools in the background. Every 30 seconds it rebuilds its facts (disks, partitions, LVM volumes,
 RAID arrays, `sshd` state and host key fingerprint) and posts them again when they changed. A configured worker

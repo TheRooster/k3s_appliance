@@ -16,6 +16,8 @@ import psycopg2.errors
 from flask import Blueprint, current_app, jsonify, request, session
 from psycopg2.extras import Json
 
+from appliance_common import reservations
+
 from . import inventory, leases, pools, queue
 from .db import get_db
 from .validate import FS_CHOICES, HOSTNAME, Invalid, check_mountpoint
@@ -227,11 +229,12 @@ def set_pre_config(node):
     body = request.get_json(silent=True)
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT hw_facts, label, status, pool FROM worker_nodes WHERE node_id = %s FOR UPDATE", (node_id,))
+        cur.execute("SELECT hw_facts, label, status, pool, current_mac::text FROM worker_nodes "
+                    "WHERE node_id = %s FOR UPDATE", (node_id,))
         row = cur.fetchone() if node_id else None
         if row is None:
             return jsonify(error="unknown node"), 404
-        hw, label, status, old_pool = row
+        hw, label, status, old_pool, mac = row
         try:
             pre = parse_pre_config(body, _disk_ids(hw), _used_ids(hw))
             typed = parse_hostname(body)
@@ -255,6 +258,9 @@ def set_pre_config(node):
         cur.execute("UPDATE worker_nodes SET pre_config = %s, label = %s, pool = %s, updated_at = now() "
                     "WHERE node_id = %s RETURNING " + COLUMNS, (Json(pre), label, pool, node_id))
         out = _row(cur.fetchone())
+        # From now on the worker gets the address it leased in discovery on every boot.
+        if mac:
+            reservations.reserve(cur, mac)
         if status != "pre_config" and pool != old_pool:
             # A node that joined gets the labels of its new pool from the join service.
             queue.insert_op_once(cur, "relabel_worker", node_id, session["user"], hostname_of(node_id, label, pre))

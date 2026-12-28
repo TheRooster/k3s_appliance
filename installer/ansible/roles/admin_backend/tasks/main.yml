@@ -61,6 +61,10 @@
       - { role: appliance_admin, table: admin_join_tokens, privs: "SELECT, INSERT, UPDATE" }
       - { role: appliance_admin, table: node_ops, privs: "SELECT, INSERT" }
       - { role: appliance_admin, table: lease4, privs: SELECT }
+      # Kea host reservations of configured workers (appliance_common/reservations.py). UPDATE on the sequence
+      # allows nextval for the host_id.
+      - { role: appliance_admin, table: hosts, privs: "SELECT, INSERT" }
+      - { role: appliance_admin, table: hosts_host_id_seq, privs: UPDATE }
       - { role: appliance_admin, table: node_pools, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: appliance_admin, table: apps, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: appliance_admin, table: worker_ssh_keys, privs: "SELECT, INSERT, DELETE" }

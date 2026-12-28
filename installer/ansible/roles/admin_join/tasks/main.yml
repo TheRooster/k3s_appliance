@@ -100,6 +100,7 @@
       - { role: admin_join, table: manifests, privs: "SELECT, UPDATE, DELETE" }
       - { role: admin_join, table: worker_node_mac_history, privs: "SELECT, DELETE" }
       - { role: admin_join, table: lease4, privs: "SELECT, DELETE" }
+      - { role: admin_join, table: hosts, privs: "SELECT, DELETE" }
       - { role: admin_join, table: config_data, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: admin_join, table: config_templates, privs: SELECT }
       - { role: admin_join, table: config_rendered, privs: "SELECT, INSERT, UPDATE, DELETE" }

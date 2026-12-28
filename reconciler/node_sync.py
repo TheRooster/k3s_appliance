@@ -25,6 +25,7 @@ import urllib.request
 import psycopg2
 
 from appliance_common import node_id as own_node_id
+from appliance_common import reservations
 from appliance_common.db import connect
 
 log = logging.getLogger("node_sync")
@@ -313,6 +314,9 @@ def main():
                     log.info("not Ready for %ds, now lost: %s", lost_after, ", ".join(lost))
                 if back:
                     log.info("Ready again, now active: %s", ", ".join(back))
+            with conn, conn.cursor() as cur:
+                for mac, address in reservations.reserve(cur):
+                    log.info("reserved %s for configured worker %s", address, mac)
             gone = prune(conn)
             if gone:
                 log.info("deleted %d stale discovered node(s): %s", len(gone), ", ".join(gone))
