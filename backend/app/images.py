@@ -41,7 +41,7 @@ MAX_ROLES = 8
 CHUNK_BYTES = 8 * 2 ** 20
 # Free space that an upload leaves for the database, logs and other uploads.
 RESERVE_BYTES = 2 ** 30
-# The same rule as the worker_images_name check of migration 0021.
+# The same rule as the worker_images_name check of migration 0023.
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 

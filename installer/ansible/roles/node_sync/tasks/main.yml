@@ -103,7 +103,8 @@
     db_role_db: "{{ node_sync_db }}"
 
 # It reads node_id and k8s_ready, and writes the two readiness columns, status and updated_at. For the cleanup of
-# stale discovered nodes it reads the columns of that test and the Kea leases, and deletes rows.
+# stale discovered nodes it reads the columns of that test and the Kea leases, and deletes rows. It also writes the
+# state of the services of its node.
 - name: Grant the readiness column privileges
   ansible.builtin.include_role:
     name: common
@@ -123,6 +124,7 @@
       - { role: node_sync, table: worker_node_mac_history, privs: DELETE }
       - { role: node_sync, table: worker_node_mac_history, privs: SELECT, columns: [node_id] }
       - { role: node_sync, table: lease4, privs: SELECT }
+      - { role: node_sync, table: admin_services, privs: "SELECT, INSERT, UPDATE" }
 
 - name: Write the node sync environment
   ansible.builtin.copy:

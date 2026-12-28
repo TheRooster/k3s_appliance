@@ -1,5 +1,5 @@
 """SSH public keys that may log in as root to a worker that waits for pre-config (feature roadmap 7,
-specs/preconfig-ssh-plan.md). The admin page stores them. A discovery boot fetches them from the internal listener and
+specs/preconfig-ssh-plan.md). The nodes page stores them. A discovery boot fetches them from the internal listener and
 starts sshd only while at least one exists. Every /api route needs a session.
 
 The functions above the routes hold the rules and touch no database."""

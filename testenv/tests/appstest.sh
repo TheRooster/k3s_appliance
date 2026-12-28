@@ -28,7 +28,7 @@ spec:
 cleanup() {
   sql "delete from manifests; delete from apps; delete from node_ops where kind in ('apply_manifest', 'delete_manifest', 'deploy_app', 'delete_app');
        delete from node_pools where name = 'mtest'" >/dev/null
-  vm 1 "sudo k3s kubectl delete ns shop stack-ns --ignore-not-found --wait=false" >/dev/null
+  vm 1 "sudo k3s kubectl delete ns shop stack-ns whole-ns --ignore-not-found --wait=false" >/dev/null
   wait_until 120 "namespaces gone" "! vm 1 'sudo k3s kubectl get ns shop -o name' && ! vm 1 'sudo k3s kubectl get ns stack-ns -o name'" >/dev/null
 }
 
@@ -41,7 +41,7 @@ check "login" "$(login)" 200
 cleanup
 
 echo "=== apps"
-check "migration head" "$(sql 'select version_num from alembic_version')" 0017
+check "migration head" "$(sql 'select version_num from alembic_version')" 0028
 check "pool for the test" "$(call POST /api/pools '{"name": "mtest", "labels": {"t": "1"}}')" 201
 check "create the app" "$(call POST /api/apps '{"name": "site", "pool": "mtest"}')" 201
 check "the app is idle" "$(get GET /api/apps | field "[(a['state'], a['pool'], a['manifests']) for a in d['apps']]")" "[('idle', 'mtest', [])]"
@@ -101,10 +101,10 @@ sql "update node_ops set state = 'done' where controller = 'x'" >/dev/null
 check "apps page has the apps panel" "$(api $U/ui/apps/ | grep -c 'id="apps"')" 1
 check "apps page has the app form" "$(api $U/ui/apps/ | grep -c 'id="app-form"')" 1
 check "apps script uses the app routes" "$(api $U/ui/apps.js | grep -c '/api/apps' | awk '{ print ($1 >= 1) }')" 1
-check "admin page no longer has the apps panel" "$(api $U/ui/admin/ | grep -c 'id="apps"')" 0
-check "admin script no longer uses the app routes" "$(api $U/ui/admin.js | grep -c '/api/apps')" 0
-check "every page links to the apps page" "$(for p in / /admin/ /apps/; do api $U/ui$p | grep -c 'href="/ui/apps/"'; done | tr -d '\n')" 111
-check "dashboard script shows the app counts" "$(api $U/ui/dashboard.js | grep -c 'cluster_apps')" 1
+check "nodes page has no apps panel" "$(api $U/ui/nodes/ | grep -c 'id="apps"')" 0
+check "nodes script does not use the app routes" "$(api $U/ui/nodes.js | grep -c '/api/apps')" 0
+check "the header links to the apps page" "$(api $U/ui/common.js | grep -c '"/ui/apps/"')" 1
+check "dashboard filters the workers by pool" "$(api $U/ui/ | grep -c 'id="pool-tabs"')" 1
 check "status counts the apps of a pool" "$(get GET /api/status | field "[p['apps'] for p in d['pools'] if p['name'] == 'mtest'][0]")" 1
 check "status counts the apps of the cluster" "$(get GET /api/status | field "d['cluster_apps']")" 1
 
@@ -175,6 +175,17 @@ wait_state stack 3-web applied
 check "deploy once more" "$(call POST /api/apps/stack/deploy)" 202
 wait_until 300 "stack deployed again" "[ \"\$(appstate)\" = deployed ]"
 check "the service is back" "$(vm 1 "sudo k3s kubectl -n stack-ns get svc web -o name")" service/web
+
+echo "=== an app created with its manifests"
+new_app() { python3 -c "import json,sys; a = sys.argv[1:]; print(json.dumps({'name': 'whole', 'manifests': [dict(zip(('name', 'type', 'content'), a[i:i+3])) for i in range(0, len(a), 3)]}))" "$@"; }
+W_NS=${S_NS//stack-ns/whole-ns}; W_WEB=${S_WEB//stack-ns/whole-ns}
+check "a type that the YAML does not hold" "$(call POST /api/apps "$(new_app ns Namespace "$W_NS" web Service "$W_WEB")")" 400
+check "nothing stored for a refusal" "$(sql "select count(*) from apps where name = 'whole'")" 0
+check "create with manifests" "$(call POST /api/apps "$(new_app ns Namespace "$W_NS" web Deployment "$W_WEB")")" 201
+wait_until 300 "whole deployed" "[ \"\$(sql \"select state from apps where name = 'whole'\")\" = deployed ]"
+check "its manifests in order" "$(sql "select string_agg(name || ' ' || type || ' ' || state, ',' order by position) from manifests where app = 'whole'")" "ns Namespace applied,web Deployment applied"
+check "delete it with objects" "$(call DELETE "/api/apps/whole?objects=true")" 202
+wait_until 300 "whole removed" "[ \"\$(sql \"select count(*) from apps where name = 'whole'\")\" = 0 ]"
 
 echo "=== delete of an app with its objects"
 check "delete with objects" "$(call DELETE "/api/apps/stack?objects=true")" 202

@@ -117,7 +117,7 @@ done
 
 # SSH. The state is installing (no sshd yet), no-keys (sshd installed, no key stored, so it does not run) or ready
 # (sshd runs and the stored keys log in). tools says whether the disk tools are installed. host_key is the fingerprint
-# of the ed25519 host key. Every boot makes a new one, so the operator compares it with what the admin page shows.
+# of the ed25519 host key. Every boot makes a new one, so the operator compares it with what the nodes page shows.
 SSHD_CONF=/tmp/appliance-sshd.conf
 SSHD_PID=/run/appliance-sshd.pid
 SSH_STATE=installing

@@ -4,15 +4,15 @@ image_copies: one row per version and admin node whose files are all there, with
 image_hosts: the admin nodes whose image sync service ran recently. A pool gets a version only when every
 one of them has a copy.
 
-Revision ID: 0026
-Revises: 0025
+Revision ID: 0028
+Revises: 0027
 Create Date: 2026-12-28
 """
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0026"
-down_revision = "0025"
+revision = "0028"
+down_revision = "0027"
 branch_labels = None
 depends_on = None
 

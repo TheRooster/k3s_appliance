@@ -77,10 +77,10 @@ check "2 keys are left" "$(api $U/api/ssh-keys | jq_ "len(d['keys'])")" 2
 cleanup
 check "none is left" "$(api $U/api/ssh-keys | jq_ "len(d['keys'])")" 0
 check "the worker gets an empty text" "$(fetch | grep -c 'AAAA')" 0
-echo "=== the admin page"
-check "the page has the keys panel and the form" "$(api $U/ui/admin/ | grep -cE 'id="(ssh-keys|key-form|key-text)"')" 3
-check "the page has the SSH column" "$(api $U/ui/admin/ | grep -c '<th>SSH</th>')" 1
-check "the script uses the key routes" "$(api $U/ui/admin.js | grep -c '/api/ssh-keys' | awk '{ print ($1 >= 2) }')" 1
-check "the script names every kind of device id" "$(api $U/ui/admin.js | grep -cE 'partuuid:|"lv:"|"md:"' | awk '{ print ($1 >= 1) }')" 1
-check "the script shows the host key fingerprint" "$(api $U/ui/admin.js | grep -c 'host_key')" 1
+echo "=== the nodes page"
+check "the page has the keys panel and the form" "$(api $U/ui/nodes/ | grep -cE 'id="(ssh-keys|key-form|key-text)"')" 3
+check "the script shows the SSH command" "$(api $U/ui/nodes.js | grep -c 'ssh root@')" 1
+check "the script uses the key routes" "$(api $U/ui/nodes.js | grep -c '/api/ssh-keys' | awk '{ print ($1 >= 2) }')" 1
+check "the script names every kind of device id" "$(api $U/ui/nodes.js | grep -cE 'partuuid:|"lv:"|"md:"' | awk '{ print ($1 >= 1) }')" 1
+check "the script shows the host key fingerprint" "$(api $U/ui/nodes.js | grep -c 'host_key')" 1
 echo "=== SSHKEYSTEST END"

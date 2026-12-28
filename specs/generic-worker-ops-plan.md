@@ -16,7 +16,7 @@ Each item is a place where the code branches on "Alpine or not", or hard codes o
 | 2 | `backend/app/bootstrap.py:24` `PACKAGES` | Alpine nodes install curl and iptables at boot. Image nodes install nothing. |
 | 3 | `backend/app/ipxe.py:34-49` and `:86-127` | Two boot builders: `boot_script` reads `alpine/manifest.json`, `image_script` reads `worker_images`. A NULL pool image selects Alpine. |
 | 4 | `backend/app/ipxe.py:26` `ALPINE_ARCH` | The architecture map carries Alpine's name, and the console errors name Alpine. |
-| 5 | `backend/app/pools.py:300-328`, `migrations/versions/0021` | `image_id` NULL means "built-in Alpine", and assign accepts null. |
+| 5 | `backend/app/pools.py:300-328`, `migrations/versions/0023` (0021 before the merge of ui_overhaul) | `image_id` NULL means "built-in Alpine", and assign accepts null. |
 | 6 | `backend/app/validate.py:13`, `pools.py:122`, `nodes.py:88`, `admin.html:42,62`, `admin.js:154,360,378` | An OS field on pools and pre-configs with one choice, `alpine`. Since step 3 it decides nothing for image pools. |
 | 7 | `templates/bootstrap/alpine_ops.py` | One file mixes 4 concerns: OpenRC (`rc-service`), apk (`install_package`), mdev (`_settle_devices`) and ifupdown (`configure_network`). |
 | 8 | `templates/bootstrap/systemd_ops.py:33` | `set_hostname` overrides the common one, because Arch has no `hostname` command. |
@@ -94,7 +94,7 @@ Out of scope: the admin installer branches on `os_family` in 10 places for Debia
 | Built-in Alpine (arm64) | 82 s | 52 s | 3258 MB |
 | Debian 13 (arm64) | 62 s | 62 s | 3115 MB |
 
-- Each arch entry of `worker_images.arches` holds `files` (role to file name), `size`, `sha256` and its own `kernel_args`. Roles are free names, with `kernel` and `initrd` required and 8 roles at most. Migration 0023 converts existing rows.
+- Each arch entry of `worker_images.arches` holds `files` (role to file name), `size`, `sha256` and its own `kernel_args`. Roles are free names, with `kernel` and `initrd` required and 8 roles at most. Migration 0025 converts existing rows.
 - The placeholders are `{url:<role>}` and `{base_url}`. `{root_url}` became `{url:root}` in the recipes and in stored rows. The kernel line is the fixed arguments, then the image's, then the arch's.
 - `register_alpine.py` runs on every admin node after the apkovl build. It hard links the Alpine files under `images/alpine/<version>/<arch>/` and adds a version only when a sum or the kernel arguments change. 3 install runs left 1 version and 1 `image_register` audit row.
 - A new version moves the default pool only from an earlier installer version (decision 2). Every pool without an image gets the newest one.
@@ -109,10 +109,10 @@ Out of scope: the admin installer branches on `os_family` in 10 places for Debia
 ## R4 and R5 results (2026-12-27)
 `imagejointest.sh` with `IMG=builtin` passed with both steps on one admin node and a 4 GB arm64 worker.
 
-- R4: migration 0024 drops `node_pools.os` and removes the `os` key from every `pre_config`. The API ignores an `os` field that older clients send. `OS_CHOICES` and both OS selects are gone. Pool rows carry `image` (id, name, version), and the pool table and form show it.
+- R4: migration 0026 drops `node_pools.os` and removes the `os` key from every `pre_config`. The API ignores an `os` field that older clients send. `OS_CHOICES` and both OS selects are gone. Pool rows carry `image` (id, name, version), and the pool table and form show it.
 - R4: a pre-config without mounts is `{"mounts": []}`. `hostname_of` and the bootstrap now test `pre_config is None`, so an empty object still counts as configured.
 - R4: the first VM run found a 500 on `GET /api/pools`. The image subquery returned a second column called `name`, so `ORDER BY name` was ambiguous. The image columns now have aliases.
-- R5: `POST /api/nodes/<id>/reboot` on an active node queues `reboot_worker` (migration 0025) and returns 202. A pre_config node keeps the listener. A lost node gets 409.
+- R5: `POST /api/nodes/<id>/reboot` on an active node queues `reboot_worker` (migration 0027) and returns 202. A pre_config node keeps the listener. A lost node gets 409.
 - R5: the join service drains the node, runs the reboot host job (`host_job`, shared with poweroff), waits up to `REBOOT_WAIT` (900 s) for Ready with a new boot ID, then uncordons. A node that does not come back stays cordoned and the operation fails.
 - R5: the API reboot of the Alpine node took 62 s, and a second request while it ran got 409. The node came back uncordoned with its disk mounted.
 - R5 on Debian 13: the API reboot took 51 s, and the node came back Ready in 52 s and uncordoned.

@@ -8,14 +8,14 @@ The {root_url} placeholder becomes {url:root}.
 node_pools.image_id stays nullable here. The installer registers built-in Alpine after the migrations run (role
 worker_boot) and then gives it to every pool without an image, and the API never sets NULL.
 
-Revision ID: 0023
-Revises: 0022
+Revision ID: 0025
+Revises: 0024
 Create Date: 2026-12-27
 """
 from alembic import op
 
-revision = "0023"
-down_revision = "0022"
+revision = "0025"
+down_revision = "0024"
 branch_labels = None
 depends_on = None
 
@@ -33,7 +33,7 @@ def upgrade():
 
 
 def downgrade():
-    # Only the 3 roles of 0021 fit the old format, and the old format has no kernel_args per arch.
+    # Only the 3 roles of 0023 fit the old format, and the old format has no kernel_args per arch.
     op.execute("""
         UPDATE worker_images i SET arches = coalesce((
             SELECT jsonb_object_agg(a.key, (a.value -> 'files')

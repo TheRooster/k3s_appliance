@@ -3,15 +3,15 @@
 The image of a node's pool decides its operating system, so node_pools.os and the "os" key of
 worker_nodes.pre_config go.
 
-Revision ID: 0024
-Revises: 0023
+Revision ID: 0026
+Revises: 0025
 Create Date: 2026-12-27
 """
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0024"
-down_revision = "0023"
+revision = "0026"
+down_revision = "0025"
 branch_labels = None
 depends_on = None
 

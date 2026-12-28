@@ -9,7 +9,7 @@ sql() { su_sql 1 "$1"; }
 MAC=52:54:00:00:03:01
 row() { sql "select $1 from worker_nodes where current_mac = '$MAC'"; }
 # body [HOSTNAME]: a pre-config request. Built by printf, since bash 3.2 brace-expands "{$X, ...}" in a word.
-body() { if [ $# -gt 0 ]; then printf '{"os": "alpine", "mounts": [], "hostname": "%s"}' "$1"; else printf '{"os": "alpine", "mounts": []}'; fi; }
+body() { if [ $# -gt 0 ]; then printf '{"mounts": [], "hostname": "%s"}' "$1"; else printf '{"mounts": []}'; fi; }
 put() { api -o /dev/null -w '%{http_code}' -X PUT -d "$2" $U/api/nodes/$1/pre-config; }
 label() { sql "select coalesce(label, 'NULL') from worker_nodes where node_id = '$1'"; }
 # fake NAME: a discovered worker row that never boots. Prints its node id.
@@ -33,7 +33,7 @@ cleanup
 echo "=== migration and pages"
 check "migration head" "$(sql 'select version_num from alembic_version')" 0013
 check "default pool" "$(sql "select name from node_pools")" kube
-for p in /ui/ /ui/admin/ /ui/ui.css /ui/common.js /ui/dashboard.js /ui/admin.js; do
+for p in /ui/ /ui/apps/ /ui/pools/ /ui/nodes/ /ui/ui.css /ui/common.js /ui/dashboard.js /ui/pools.js /ui/nodes.js; do
   check "GET $p" "$(curl -sk -o /dev/null -w '%{http_code}' $U$p)" 200
 done
 check "old script is gone" "$(curl -sk -o /dev/null -w '%{http_code}' $U/ui/ui.js)" 404

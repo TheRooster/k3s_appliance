@@ -27,7 +27,7 @@ sudo installer/install.sh
 
 The installer asks for the internal network, the external address and the first UI user, on whiptail screens
 when whiptail is installed. Then open
-`https://EXTERNAL_VIP:8443/ui/`, the dashboard. Apps are on `/ui/apps/` and node and pool actions on `/ui/admin/`. All pages ask for a
+`https://EXTERNAL_VIP:8443/ui/`, the dashboard. Apps are on `/ui/apps/`, pools on `/ui/pools/` and nodes on `/ui/nodes/`. All pages ask for a
 login. The certificate is self-signed.
 
 ## Documentation
@@ -52,6 +52,15 @@ login. The certificate is self-signed.
 | `templates/` | Worker boot scripts and service config templates |
 | `migrations/` | Alembic database migrations |
 | `testenv/` | QEMU test environment (macOS on Apple Silicon) and VM tests |
+
+## UI development
+
+```
+testenv/ui/devui.sh    # http://localhost:8080/ui/ (user admin, password appliance)
+```
+
+Runs the real backend with demo data on this machine: no VM, no cluster, no root. Operations are simulated.
+Edits in `backend/app/static/` show on a page reload. `--reset` makes the demo data anew.
 
 ## Checks
 

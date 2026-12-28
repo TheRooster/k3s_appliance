@@ -1,7 +1,7 @@
 """Apps of node pools (feature roadmap 4, specs/manifests-plan.md). An app holds the manifests of one deployment
 (namespace, volume, claim, deployment, service) in a set order. The pool belongs to the app. Saving a manifest
 queues an operation of the join service that applies that manifest. Deploy queues one that applies every manifest
-in order. Every route needs a session.
+in order, and so does the creation of an app with manifests. Every route needs a session.
 
 An operation reads the rows when it runs, so a route refuses a change while an operation of the app is open."""
 import psycopg2.errors
@@ -14,7 +14,7 @@ from .validate import Invalid
 bp = Blueprint("apps", __name__, url_prefix="/api/apps")
 
 APP_COLUMNS = "name, pool, state, message, created_by, updated_at"
-MANIFEST_COLUMNS = "name, state, message, position, updated_at"
+MANIFEST_COLUMNS = "name, state, message, position, updated_at, type"
 BUSY = "an operation on this app is still running. Try again in a moment."
 
 
@@ -35,7 +35,8 @@ def _app(r):
 
 
 def _manifest(r, content=None):
-    out = {"name": r[0], "state": r[1], "message": r[2], "position": r[3], "updated_at": r[4].isoformat()}
+    out = {"name": r[0], "state": r[1], "message": r[2], "position": r[3], "updated_at": r[4].isoformat(),
+           "type": r[5]}
     if content is not None:
         out["content"] = content
     return out
@@ -61,6 +62,8 @@ def list_apps():
 
 @bp.post("")
 def create_app():
+    """With manifests, the app, its manifests and the deploy are one transaction. A PUT for each would not do: the
+    first one starts an apply, and the app takes no change while that runs."""
     body = request.get_json(silent=True)
     try:
         if not isinstance(body, dict) or not isinstance(body.get("name"), str):
@@ -69,14 +72,26 @@ def create_app():
         pool = body.get("pool")
         if pool is not None and (not isinstance(pool, str) or not pool):
             raise Invalid("pool is a pool name, or null for the whole cluster")
+        items = manifests.parse_new(body.get("manifests", []), pool, body["name"])
     except Invalid as exc:
         return jsonify(error=str(exc)), 400
     db = get_db()
     try:
         with db, db.cursor() as cur:
-            cur.execute("INSERT INTO apps (name, pool, created_by) VALUES (%s, %s, %s) RETURNING " + APP_COLUMNS,
-                        (body["name"], pool, session["user"]))
-            return jsonify(app=dict(_app(cur.fetchone()), manifests=[])), 201
+            name, user = body["name"], session["user"]
+            cur.execute("INSERT INTO apps (name, pool, state, created_by) VALUES (%s, %s, %s, %s) RETURNING "
+                        + APP_COLUMNS, (name, pool, "deploying" if items else "idle", user))
+            app, saved = _app(cur.fetchone()), []
+            for position, (item, kind, content) in enumerate(items):
+                cur.execute("INSERT INTO manifests (app, name, type, content, state, position, created_by) "
+                            "VALUES (%s, %s, %s, %s, 'saved', %s, %s) RETURNING " + MANIFEST_COLUMNS,
+                            (name, item, kind, content, position, user))
+                saved.append(_manifest(cur.fetchone()))
+            # A deleted app of this name can leave an open operation behind.
+            if items and queue.insert_op_once(cur, "deploy_app", "app:" + name, user, target_name=name) is None:
+                db.rollback()
+                return jsonify(error=BUSY), 409
+            return jsonify(app=dict(app, manifests=saved)), 201
     except psycopg2.errors.UniqueViolation:
         return jsonify(error="app %s exists already" % body["name"]), 409
     except psycopg2.errors.ForeignKeyViolation:
@@ -155,7 +170,7 @@ def get_manifest(app, name):
         row = cur.fetchone()
     if row is None:
         return jsonify(error="unknown manifest"), 404
-    return jsonify(manifest=_manifest(row[:5], row[5]))
+    return jsonify(manifest=_manifest(row[:6], row[6]))
 
 
 @bp.put("/<app>/manifests/<name>")
@@ -170,6 +185,7 @@ def put_manifest(app, name):
             return jsonify(error="the app is being deleted"), 409
         try:
             content = manifests.parse_content(name, body, row[1], app)
+            kind = manifests.parse_type(body)
         except Invalid as exc:
             return jsonify(error=str(exc)), 400
         if busy(cur, app):
@@ -177,11 +193,12 @@ def put_manifest(app, name):
         if queue.insert_op_once(cur, "apply_manifest", manifest_target(app, name), session["user"],
                                 target_name=name) is None:
             return jsonify(error=BUSY), 409
-        cur.execute("INSERT INTO manifests (app, name, content, position, created_by) "
-                    "VALUES (%s, %s, %s, (SELECT COALESCE(max(position) + 1, 0) FROM manifests WHERE app = %s), %s) "
-                    "ON CONFLICT (app, name) DO UPDATE SET content = EXCLUDED.content, state = 'checking', "
-                    "message = NULL, updated_at = now() RETURNING " + MANIFEST_COLUMNS,
-                    (app, name, content, app, session["user"]))
+        cur.execute("INSERT INTO manifests (app, name, type, content, position, created_by) "
+                    "VALUES (%s, %s, %s, %s, "
+                    "(SELECT COALESCE(max(position) + 1, 0) FROM manifests WHERE app = %s), %s) "
+                    "ON CONFLICT (app, name) DO UPDATE SET type = EXCLUDED.type, content = EXCLUDED.content, "
+                    "state = 'checking', message = NULL, updated_at = now() RETURNING " + MANIFEST_COLUMNS,
+                    (app, name, kind, content, app, session["user"]))
         return jsonify(manifest=_manifest(cur.fetchone())), 200
 
 

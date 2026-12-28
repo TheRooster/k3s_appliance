@@ -1,15 +1,15 @@
 """audit log, and an identity key for worker_images (specs/worker-images-plan.md, step 5)
 
-Revision ID: 0022
-Revises: 0021
+Revision ID: 0024
+Revises: 0023
 Create Date: 2026-12-27
 """
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0022"
-down_revision = "0021"
+revision = "0024"
+down_revision = "0023"
 branch_labels = None
 depends_on = None
 
@@ -25,7 +25,7 @@ def upgrade():
         sa.Column("object", sa.Text, nullable=False),
         sa.Column("detail", postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")),
     )
-    # 0021 made image_id a serial. An insert through a serial needs USAGE on its sequence, which the backend role
+    # 0023 made image_id a serial. An insert through a serial needs USAGE on its sequence, which the backend role
     # does not have. An identity column needs INSERT on the table only, like node_ops.
     op.execute("ALTER TABLE worker_images ALTER COLUMN image_id DROP DEFAULT")
     op.execute("DROP SEQUENCE worker_images_image_id_seq")

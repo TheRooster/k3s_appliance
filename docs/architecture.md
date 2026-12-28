@@ -47,9 +47,9 @@ flowchart TB
 
 | Service | Task |
 |---|---|
-| `k8s-admin-backend` | Dashboard (`/ui/`), apps page (`/ui/apps/`), admin page (`/ui/admin/`), API, worker discovery, boot scripts |
+| `k8s-admin-backend` | Dashboard (`/ui/`), apps page (`/ui/apps/`), pools page (`/ui/pools/`), nodes page (`/ui/nodes/`), API, worker discovery, boot scripts |
 | `k8s-admin-join` | Adds and removes nodes, applies manifests, deploys apps in order and deletes them with `kubectl` |
-| `k8s-node-sync` | Copies k3s node status into the database, marks lost workers |
+| `k8s-node-sync` | Copies k3s node status into the database, marks lost workers. Reports every 30 seconds whether the services of its admin node run |
 | `*-reconciler` | One per app: haproxy, keepalived, iptables, nginx. After a haproxy reload it reads the listening sockets and reports a bind that failed |
 | `k8s-lb-controller` | Watches Services of type LoadBalancer. One node at a time holds the lock and writes listeners for haproxy and ports for iptables |
 | haproxy | Answers 503 on port 8080 of the external VIP. It also listens on each load balancer address and port, with the NodePorts of the ready workers as servers |
@@ -91,7 +91,7 @@ sequenceDiagram
 
 The backend checks each worker request against the DHCP lease of its MAC address. A boot token works once.
 
-A worker in discovery runs `discover.sh`. It starts `sshd` while the admin page holds at least one public key, and
+A worker in discovery runs `discover.sh`. It starts `sshd` while the nodes page holds at least one public key, and
 installs the disk tools in the background. Every 30 seconds it rebuilds its facts (disks, partitions, LVM volumes,
 RAID arrays, `sshd` state and host key fingerprint) and posts them again when they changed. A configured worker
 starts its RAID arrays and volume groups, then mounts by UUID. Before it formats a device it reads the first

@@ -71,7 +71,7 @@ Boot test of steps 3 and 4 (2026-12-26), one admin node and one arm64 worker: a 
 `testenv/tests/imagesynctest.sh` passed on admin1 and a newly joined admin2 (3 GB), with the Debian 13 arm64 image (254 MB).
 
 - `reconciler/image_sync.py` runs as `k8s-image-sync` on every admin node, as the backend user, with the backend's database account. A pass runs at start, on NOTIFY `worker_images` and every 60 s.
-- Migration 0026 adds `image_copies` (version and admin node with all files checked) and `image_hosts` (node and the time of its last pass). A finish writes the copy row of its node.
+- Migration 0028 adds `image_copies` (version and admin node with all files checked) and `image_hosts` (node and the time of its last pass). A finish writes the copy row of its node.
 - A version without a copy row for this node is checked here first. Missing or wrong files come from the internal nginx of a node with a copy, through `.staging`, with size and sha256 checked, then go into place with mode 644.
 - A version directory that no row names goes after 1 hour, so a finish or an Alpine registration that is not committed yet keeps its files. Unit tests cover this. The VM test did not wait the hour.
 - A pool gets a version only when every node with a pass in the last 180 s has a copy. The 409 lists the nodes that lack it. A node that is down does not block an assign, and its sync pulls the version when it is back.
