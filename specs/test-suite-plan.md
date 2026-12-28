@@ -53,8 +53,9 @@ the summary.
 | Firmware | Homebrew `share/qemu` | `/usr/share/OVMF`, `/usr/share/AAVMF`, SeaBIOS | found by path search |
 | Cloud images | arm64 | amd64 | not used: admin VMs always match the host |
 | External network | socket_vmnet | bridge `k8sapp0` | as the host |
-| Internal network | `vde_switch` | `vde_switch` | as the host |
+| Internal network | `vde_switch` | bridge `k8sapp1`, no host address | as the host |
 
+Distribution QEMU builds often leave out VDE, so the Linux internal network is a second bridge (changed at step 1).
 `testenv.sh doctor` lists what the host lacks: QEMU binaries, firmware files, `vde_switch`, the external network,
 KVM access (`/dev/kvm`), Docker or Podman, free memory. Admin VMs always run the host architecture.
 
@@ -118,6 +119,29 @@ Before stage 7 the suite checks free memory. 3 admin nodes and a worker need abo
 5. **Linux run, 1 to 3 days.** A full run on the Linux host, images included. Verify: every stage passes, the
    summary lists the skips, and `EMULATE=1` runs the arm64 tests there.
 6. **Docs, 1 day.** `testenv/README.md` for both hosts, `docs/install.md` test section.
+
+## Step 1 results (2026-12-28)
+
+- `testenv/host.sh` sets `HOST_OS`, `HOST_ARCH` and `HOST_FAMILY` (from `/etc/os-release` ID and ID_LIKE) and holds
+  `vm_arch`, `uefi_fw`, `iso_tool`, `sha_sum` and `install_hint`. `testenv.sh`, `host-setup.sh` and later `lib.sh`
+  source it.
+- `vm_arch` picks HVF on the Mac, KVM on Linux when `/dev/kvm` is writable, and TCG otherwise. A foreign
+  architecture stops with a message unless `EMULATE=1`.
+- `uefi_fw` searches QEMU's own share folder, then the Debian, Fedora, Arch and openSUSE paths.
+- x86_64 admin VMs boot with SeaBIOS on q35, with the NICs at PCI slots 1 and 2, so they are `enp0s1` and `enp0s2`
+  as on aarch64.
+- Workers default to the host architecture. On the Mac, an x86_64 worker now needs `EMULATE=1`.
+- `testenv.sh doctor` reports each need as ok, MISSING (blocks the tests) or missing (blocks named tests), prints
+  the memory, and ends with the install command for the distribution family.
+- `host-setup.sh` makes the 2 bridges, the gateway address, forward and NAT rules (iptables, or nft without it,
+  plus the firewalld trusted zone), dnsmasq for DNS on 192.168.105.1, and the bridge helper `allow` lines.
+- Mac: `doctor` passes, a fresh admin VM came up with `enp0s1` and `enp0s2`, an arm64 worker reached iPXE on HVF, an
+  x86_64 worker was refused without `EMULATE=1` and started on TCG with it. All runs also pass under macOS bash 3.2.
+- Linux, in Docker containers on the Mac: family detection gave debian, fedora (Rocky 9) and arch. On Debian 13 the
+  hinted packages installed and `doctor` found AAVMF and OVMF. In a privileged container, `host-setup.sh up` and
+  `down` worked, an arm64 worker reached iPXE over the bridge helper, and an admin VM booted on TCG in 58 s, got its
+  static address, answered SSH and resolved names through dnsmasq and NAT.
+- Not checked yet: a real Linux machine with KVM, Fedora and Arch firmware paths on disk, and firewalld.
 
 ## Risks
 
