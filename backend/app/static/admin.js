@@ -3,7 +3,7 @@ let editing = null;
 
 function describePre(p) {
   if (!p) return "not set";
-  return p.os + (p.mounts && p.mounts.length ? ": " + p.mounts.map((m) => m.disk + " on " + m.mountpoint).join(", ") : "");
+  return p.mounts && p.mounts.length ? p.mounts.map((m) => m.disk + " on " + m.mountpoint).join(", ") : "no mounts";
 }
 
 async function loadAdmins() {
@@ -120,7 +120,7 @@ async function loadPools() {
   const body = $("pools"); body.replaceChildren();
   for (const p of poolList) {
     const tr = document.createElement("tr"), [rules, mounts] = describePool(p.rules, p.mounts);
-    tr.append(td(p.name), td(p.os), td(Object.entries(p.labels).map(([k, v]) => k + "=" + v).join(", "), "mono"),
+    tr.append(td(p.name), td(imageName(p)), td(Object.entries(p.labels).map(([k, v]) => k + "=" + v).join(", "), "mono"),
               td(rules), td(mounts), td(p.nodes));
     const act = td("", "acts");
     act.append(btn("Edit", "", () => openPool(p)), btn("Delete", "danger", () => deletePool(p), p.name === "kube" || p.nodes > 0));
@@ -147,11 +147,14 @@ function poolMountRow(m) {
   return row;
 }
 
+function imageName(p) { return p.image ? p.image.name + " version " + p.image.version : "none"; }
+
 let editingPool = null;
 function openPool(p) {
   editingPool = p; const f = $("pool-form"); f.hidden = false;
   $("pool-title").textContent = p ? "Pool " + p.name : "New pool";
-  f.name.value = p ? p.name : ""; f.name.disabled = !!p; f.os.value = p ? p.os : "alpine";
+  f.name.value = p ? p.name : ""; f.name.disabled = !!p;
+  $("pool-image").textContent = p ? imageName(p) : "the image of pool kube";
   $("pool-labels").value = p ? Object.entries(p.labels).map(([k, v]) => k + "=" + v).join("\n") : "";
   const rules = p ? p.rules : {};
   for (const k of ["arch", "min_cpu_cores", "min_memory_gib", "min_disks", "mac_prefix", "vendor_contains", "model_contains", "gpu_contains"]) f[k].value = rules[k] == null ? "" : rules[k];
@@ -182,7 +185,7 @@ $("pool-form").onsubmit = async (ev) => {
     const ssd = r.querySelector("[name=ssd]").value; if (ssd) m.ssd = ssd === "true";
     return m;
   });
-  const body = { os: f.os.value, labels, rules, mounts };
+  const body = { labels, rules, mounts };
   try {
     const r = editingPool ? await api("PUT", "/api/pools/" + editingPool.name, body) : await api("POST", "/api/pools", Object.assign({ name: f.name.value.trim() }, body));
     f.hidden = true;
@@ -270,7 +273,7 @@ async function load() {
   const o = $("ops"); o.replaceChildren();
   for (const r of ops) {
     const tr = document.createElement("tr");
-    tr.append(td(r.kind === "relabel_worker" ? "Relabel" : "Remove"), td(r.name), tdNode(pill(r.state, stateCls(r.state))), td(r.message || r.progress || "", "pre")); o.append(tr);
+    tr.append(td({ relabel_worker: "Relabel", reboot_worker: "Reboot" }[r.kind] || "Remove"), td(r.name), tdNode(pill(r.state, stateCls(r.state))), td(r.message || r.progress || "", "pre")); o.append(tr);
   }
   finish(o, "None in the last 24 hours.");
 }
@@ -357,7 +360,7 @@ async function suggest(pool) {
   if (!pool) return;
   try {
     const r = await api("GET", "/api/nodes/" + editing.node_id + "/suggest-mounts?pool=" + encodeURIComponent(pool));
-    $("pre-os").value = r.os; fillMounts(r.mounts);
+    fillMounts(r.mounts);
     const missing = r.mounts.filter((m) => !m.disk).map((m) => m.mountpoint);
     $("pre-note").textContent = r.mounts.length ? "Mounts suggested from pool " + pool + ". Change them as needed." +
       (missing.length ? " No disk fits: " + missing.join(", ") + "." : "") : "";
@@ -375,15 +378,18 @@ function openForm(n) {
   $("pre-note").textContent = first && hits.length > 1 ? "Several pools match this hardware: " + hits.join(", ") + ". Choose one." :
     first && hits.length === 1 ? "The hardware matches pool " + hits[0] + "." : "";
   fillMounts((n.pre_config && n.pre_config.mounts) || []);
-  if (n.pre_config) $("pre-os").value = n.pre_config.os;
-  else suggest(sel.value);
+  if (!n.pre_config) suggest(sel.value);
   $("pre").scrollIntoView({ block: "nearest" });
 }
 $("pre-pool").onchange = (ev) => suggest(ev.target.value);
 
 async function doReboot(n) {
   say("");
-  try { const r = await api("POST", "/api/nodes/" + n.node_id + "/reboot"); say("Reboot sent to " + nodeName(n) + " (" + r.ip + ":" + r.port + ")", "ok"); }
+  try {
+    const r = await api("POST", "/api/nodes/" + n.node_id + "/reboot");
+    say(r.op_id ? "Reboot of " + nodeName(n) + " queued: drain, reboot, uncordon" : "Reboot sent to " + nodeName(n) + " (" + r.ip + ":" + r.port + ")", "ok");
+    if (r.op_id) await load();
+  }
   catch (e) { say(e.message, "err"); }
 }
 
@@ -395,7 +401,7 @@ $("pre").onsubmit = async (ev) => {
     fstype: r.querySelector("[name=fstype]").value }));
   try {
     await api("PUT", "/api/nodes/" + editing.node_id + "/pre-config",
-              { os: ev.target.os.value, pool: ev.target.pool.value, hostname: ev.target.hostname.value.trim(), mounts });
+              { pool: ev.target.pool.value, hostname: ev.target.hostname.value.trim(), mounts });
     $("pre").hidden = true; say("Pre-config saved", "ok"); await load();
   } catch (e) { say(e.message, "err"); }
 };

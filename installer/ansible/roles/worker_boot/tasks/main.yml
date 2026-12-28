@@ -3,14 +3,15 @@
 #   boot.ipxe             chains to /ipxe/node, where the backend picks discovery or real boot
 #   discover.sh           the default discovery script
 #   alpine/apkovl.tar.gz  generic overlay with the hook that fetches and runs k8s_script=URL
-#   alpine/<arch>/        Alpine netboot kernel, initramfs and modloop per architecture,
-#                         plus alpine/manifest.json for the backend
+#   alpine/<arch>/        the downloaded Alpine netboot kernel, initramfs and modloop per architecture
+#   images/alpine/<n>/    built-in Alpine as an image version: hard links to the files above, registered
+#                         in worker_images, the image of the default pool and of discovery
 # Architectures come from the iPXE binaries tftp_ipxe found. Optional: alpine_arches,
 # alpine_flavor (default lts, the one with hardware drivers), alpine_mirror, alpine_kernel_args,
 # reboot_port (7777), heartbeat_seconds (30). The lts modloop is about 300 MB per architecture.
 # The controller downloads from the Alpine mirror. Every other admin node downloads the same files
-# and manifest from the controller's internal nginx (join path plan, decision 2), so all admin
-# nodes serve one Alpine release.
+# from the controller's internal nginx (join path plan, decision 2), so all admin nodes serve one
+# Alpine release.
 - name: Require a known worker architecture
   ansible.builtin.assert:
     that: alpine_arch_list | length > 0
@@ -55,29 +56,11 @@
   retries: 3
   when: not ansible_check_mode
 
-- name: Write the Alpine manifest for the backend
-  ansible.builtin.copy:
-    dest: "{{ ipxe_root }}/alpine/manifest.json"
-    content: "{{ manifest | to_nice_json(indent=2) }}\n"
-    mode: "0644"
-  vars:
-    manifest:
-      repo: "{{ alpine_mirror_final }}/{{ alpine_branch }}/main"
-      kernel_args: "{{ alpine_kernel_args | default('') }}"
-      arches: >-
-        {% set d = {} %}{% for a in alpine_arch_list %}{% set _ = d.update({a: {
-        "kernel": "vmlinuz-" ~ alpine_flavor_final, "initrd": "initramfs-" ~ alpine_flavor_final,
-        "modloop": "modloop-" ~ alpine_flavor_final}}) %}{% endfor %}{{ d }}
-  when: is_controller
-
-- name: Copy the Alpine manifest from the controller
-  ansible.builtin.include_role:
-    name: common
-    tasks_from: controller_file
-  vars:
-    cf_src: "{{ ipxe_root }}/alpine/manifest.json"
-    cf_mode: "0644"
-  when: not is_controller
+# The backend read this before built-in Alpine became an image version.
+- name: Remove the Alpine manifest
+  ansible.builtin.file:
+    path: "{{ ipxe_root }}/alpine/manifest.json"
+    state: absent
 
 # The reboot port must match the backend's REBOOT_PORT.
 - name: Publish the discovery script
@@ -109,11 +92,25 @@
 - name: Build the generic apkovl
   ansible.builtin.script:
     cmd: >-
-      apkovl.py {{ (repo_dir ~ '/templates/worker/k8s-appliance.start') | quote }} {{ (ipxe_root ~ '/alpine/apkovl.tar.gz') | quote }}
+      apkovl.py {{ (repo_dir ~ '/worker-images/hook') | quote }} {{ (ipxe_root ~ '/alpine/apkovl.tar.gz') | quote }}
       {{ alpine_world_packages | join(' ') }}
     executable: "{{ ansible_python.executable }}"
   register: worker_boot_apkovl
   changed_when: "'changed' in worker_boot_apkovl.stdout"
+  when: not ansible_check_mode
+
+# After the apkovl, which is one of the files of the version.
+- name: Register built-in Alpine as an image version
+  ansible.builtin.script:
+    cmd: >-
+      register_alpine.py --ipxe-root {{ ipxe_root | quote }} --flavor {{ alpine_flavor_final | quote }}
+      --repo {{ (alpine_mirror_final ~ '/' ~ alpine_branch ~ '/main') | quote }}
+      --kernel-args {{ (alpine_kernel_args | default('')) | quote }} --owner {{ backend_user | quote }}
+      --default-pool kube {{ alpine_arch_list | join(' ') }}
+    executable: "{{ ansible_python.executable }}"
+  environment: "{{ pg_env | combine({'ADMIN_DSN': 'dbname=' ~ app_db_name, 'PYTHONPATH': appliance_lib_dir}) }}"
+  register: worker_boot_register
+  changed_when: "'changed' in worker_boot_register.stdout"
   when: not ansible_check_mode
 
 - name: Give the backend the iPXE settings

@@ -18,7 +18,7 @@ done
 echo "=== arm64 boot files on every admin node"
 for n in 1 2 3 4; do
   check "admin$n maps option 93 value 11" "$(vm $n 'python3 -c "import json; print(json.load(open(\"/etc/k8s-appliance/ipxe-boot-files.json\")).get(\"11\"))"')" ipxe-efi-arm64.efi
-  check "admin$n has aarch64 Alpine" "$(vm $n 'python3 -c "import json; print(json.load(open(\"/srv/ipxe/alpine/manifest.json\"))[\"arches\"][\"aarch64\"][\"kernel\"])"')" vmlinuz-lts
+  check "admin$n has aarch64 Alpine" "$(vm $n 'ls /srv/ipxe/images/alpine/$(ls /srv/ipxe/images/alpine | sort -n | tail -1)/aarch64 | grep ^vmlinuz')" vmlinuz-lts
 done
 check "same arm64 iPXE on every node" "$(for n in 1 2 3 4; do vm $n 'sha256sum /srv/tftp/ipxe-efi-arm64.efi' | cut -c1-64; done | sort -u | wc -l | tr -d ' ')" 1
 vm 2 'cat /srv/tftp/ipxe-efi-arm64.efi' > $APP

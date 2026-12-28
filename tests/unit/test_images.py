@@ -15,33 +15,63 @@ NAMES = {"kernel": "vmlinuz", "initrd": "initrd", "root": "root.squashfs"}
 def declared(content=CONTENT, **changes):
     files = {role: {"name": NAMES[role], "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
              for role, data in content.items()}
-    return dict({"name": "debian13", "kernel_args": "boot=live fetch={root_url}", "arches": {"aarch64": files}},
-                **changes)
+    return dict({"name": "debian13", "kernel_args": "boot=live fetch={url:root}",
+                 "arches": {"aarch64": {"files": files}}}, **changes)
 
 
 def test_kernel_args_with_both_placeholders_are_accepted():
-    args = "archiso_http_srv={base_url}../ archisobasedir=. root=live:{root_url} console=ttyS0,115200"
-    assert images.parse_kernel_args(args) == args
+    args = "archiso_http_srv={base_url}../ archisobasedir=. root=live:{url:root} console=ttyS0,115200"
+    assert images.parse_kernel_args(args, {"kernel", "initrd", "root"}) == args
 
 
 @pytest.mark.parametrize("args", ["a\nkernel x", "a\tb", "a\x7f", "café", "x=${net0/mac}", "x=$y", "{other}",
-                                  "{root_url", "a } b", "quiet || shell", "quiet && shell", "quiet ; shell",
-                                  "quiet;shell", "quiet||shell", "a&&b", "x" * 1025, 5, None])
+                                  "{url:root", "a } b", "quiet || shell", "quiet && shell", "quiet ; shell",
+                                  "quiet;shell", "quiet||shell", "a&&b", "x" * 1025, 5, None, "{root_url}",
+                                  "modloop={url:modloop}", "{url:Root}"])
 def test_kernel_args_that_could_change_the_ipxe_script_are_refused(args):
     with pytest.raises(Invalid):
-        images.parse_kernel_args(args)
+        images.parse_kernel_args(args, {"kernel", "initrd", "root"})
 
 
 def test_parse_image_keeps_the_file_names_where_ipxe_reads_them():
     entry = images.parse_image(declared())["arches"]["aarch64"]
-    assert {role: entry[role] for role in images.ROLES} == NAMES
+    assert entry["files"] == NAMES and entry["kernel_args"] == ""
     assert entry["size"]["root"] == len(ROOT)
     assert entry["sha256"]["kernel"] == hashlib.sha256(KERNEL).hexdigest()
 
 
+def test_an_architecture_may_add_roles_and_its_own_kernel_args():
+    body = declared(kernel_args="")
+    body["arches"]["aarch64"]["files"]["modloop"] = {"name": "modloop-virt", "size": 5, "sha256": "a" * 64}
+    body["arches"]["aarch64"]["kernel_args"] = "modloop={url:modloop} console=ttyAMA0"
+    entry = images.parse_image(body)["arches"]["aarch64"]
+    assert entry["files"]["modloop"] == "modloop-virt"
+    assert entry["kernel_args"] == "modloop={url:modloop} console=ttyAMA0"
+
+
+def test_image_kernel_args_may_name_only_roles_that_every_architecture_has():
+    body = declared()
+    body["arches"]["x86_64"] = {"files": {r: dict(f) for r, f in body["arches"]["aarch64"]["files"].items()
+                                          if r != "root"}}
+    with pytest.raises(Invalid, match="no root file"):
+        images.parse_image(body)
+
+
 def bad_file(**changes):
     body = declared()
-    body["arches"]["aarch64"]["kernel"].update(changes)
+    body["arches"]["aarch64"]["files"]["kernel"].update(changes)
+    return body
+
+
+def without(role):
+    body = declared()
+    del body["arches"]["aarch64"]["files"][role]
+    return body
+
+
+def with_role(role):
+    body = declared()
+    body["arches"]["aarch64"]["files"][role] = {"name": "x" + role, "size": 1, "sha256": "a" * 64}
     return body
 
 
@@ -49,6 +79,8 @@ def bad_file(**changes):
     None, declared(name="Debian"), declared(name="a" * 64), declared(arches={}), declared(arches={"mips": {}}),
     declared(arches={"aarch64": {"kernel": {}}}), bad_file(name="../x"), bad_file(name=".hidden"),
     bad_file(size=True), bad_file(size=0), bad_file(sha256="ab"), bad_file(extra=1), bad_file(name="initrd"),
+    without("initrd"), without("kernel"), with_role("Root"), with_role("a/b"),
+    declared(arches={"aarch64": {"files": {}, "other": 1}}),
 ])
 def test_parse_image_refuses_bad_declarations(body):
     with pytest.raises(Invalid):
@@ -68,10 +100,14 @@ def test_known_file_types_pass(arch, role, head):
     ("x86_64", "kernel", KERNEL, "is not a Linux kernel for x86_64"),
     ("aarch64", "kernel", bytes(0x202) + b"HdrS", "is not a Linux kernel for aarch64"),
     ("aarch64", "initrd", ROOT, "is not a gzip, zstd, xz, lz4 or cpio initramfs"),
-    ("aarch64", "root", INITRD, "is not a squashfs image"),
 ])
 def test_a_file_of_the_wrong_type_is_named(arch, role, head, problem):
     assert images.type_problem(arch, role, head) == problem
+
+
+def test_only_the_kernel_and_the_initrd_have_a_type_check():
+    assert images.type_problem("aarch64", "root", INITRD) is None
+    assert images.type_problem("aarch64", "apkovl", b"\x1f\x8b") is None
 
 
 class Db:
@@ -118,10 +154,14 @@ class Db:
             del self.images[args[0]]
         elif sql.startswith("SELECT image_id FROM node_pools"):
             self.result = [(self.pools[args[0]],)] if args[0] in self.pools else []
-        elif sql.startswith("UPDATE node_pools SET image_id = NULL"):
-            self.pools[args[0]] = None
         elif sql.startswith("UPDATE node_pools SET image_id"):
             self.pools[args[1]] = args[0]
+        elif sql.startswith("SELECT i.image_id") and "created_by = %s" in sql:
+            found = sorted((i["version"], k) for k, i in self.images.items()
+                           if (i["name"], i["created_by"], i["state"]) == (args[0], args[1], "ready"))
+            if found:
+                i = self.images[found[-1][1]]
+                self.result = [(found[-1][1], i["name"], i["version"], i["arches"], i["kernel_args"], i["state"])]
         elif sql.startswith("SELECT i.image_id"):
             self.result = [(k, i["name"], i["version"], i["state"], i["arches"], i["kernel_args"], i["created_by"],
                             i["created_at"], [p for p, used in sorted(self.pools.items()) if used == k])
@@ -270,9 +310,9 @@ def test_finish_names_a_file_with_the_wrong_sum_and_keeps_the_image_uploading(ap
 
 
 def test_finish_names_a_file_of_the_wrong_type(api):
-    image_id = uploaded(api, content=dict(CONTENT, root=INITRD), upload=dict(CONTENT, root=INITRD))
+    image_id = uploaded(api, content=dict(CONTENT, initrd=ROOT), upload=dict(CONTENT, initrd=ROOT))
     status, body = call(api, "POST", "/api/images/%d/finish" % image_id)
-    assert (status, body["error"]) == (422, "aarch64 root root.squashfs is not a squashfs image")
+    assert (status, body["error"]) == (422, "aarch64 initrd initrd is not a gzip, zstd, xz, lz4 or cpio initramfs")
 
 
 def test_finish_names_a_short_or_missing_file(api):
@@ -303,21 +343,19 @@ def test_an_uploading_image_cannot_go_to_a_pool(api):
     assert api.db.pools["kube"] is None
 
 
-def test_assign_and_unassign_write_audit_rows(api):
-    image_id = uploaded(api)
-    call(api, "POST", "/api/images/%d/finish" % image_id)
-    assert call(api, "PUT", "/api/pools/kube/image", json={"image_id": image_id}) == (
-        200, {"pool": "kube", "image_id": 1})
-    assert call(api, "PUT", "/api/pools/kube/image", json={"image_id": None}) == (
-        200, {"pool": "kube", "image_id": None})
-    assert api.db.audit[2][1:] == ("image_assign", "pool kube",
-                                   {"image_id": 1, "previous_image_id": None, "name": "debian13", "version": 1})
-    assert api.db.audit[3][1:] == ("image_unassign", "pool kube", {"image_id": None, "previous_image_id": 1})
+def test_assign_writes_an_audit_row_with_the_previous_version(api):
+    first, second = uploaded(api), uploaded(api)
+    for image_id in (first, second):
+        call(api, "POST", "/api/images/%d/finish" % image_id)
+    assert call(api, "PUT", "/api/pools/kube/image", json={"image_id": first}) == (200, {"pool": "kube", "image_id": 1})
+    assert call(api, "PUT", "/api/pools/kube/image", json={"image_id": second})[0] == 200
+    assert api.db.audit[-1][1:] == ("image_assign", "pool kube",
+                                    {"image_id": 2, "previous_image_id": 1, "name": "debian13", "version": 2})
 
 
 @pytest.mark.parametrize("pool,body,status", [("kube", {}, 400), ("kube", {"image_id": "1"}, 400),
                                               ("kube", {"image_id": True}, 400), ("kube", {"image_id": 9}, 404),
-                                              ("nope", {"image_id": None}, 404)])
+                                              ("kube", {"image_id": None}, 400), ("nope", {"image_id": 9}, 404)])
 def test_assign_refuses_bad_requests(api, pool, body, status):
     assert call(api, "PUT", "/api/pools/%s/image" % pool, json=body)[0] == status
 
@@ -344,6 +382,27 @@ def test_delete_removes_the_files_and_writes_an_audit_row(api):
     assert call(api, "DELETE", "/api/images/%d" % finished)[0] == 404
 
 
+def test_the_version_that_discovery_boots_cannot_be_deleted(api):
+    older, newest = uploaded(api), uploaded(api)
+    for image_id in (older, newest):
+        call(api, "POST", "/api/images/%d/finish" % image_id)
+        api.db.images[image_id].update(name="alpine", created_by="installer")
+    status, body = call(api, "DELETE", "/api/images/%d" % newest)
+    assert status == 409 and "discovery" in body["error"]
+    assert api.delete("/api/images/%d" % older, headers=HEADERS).status_code == 204
+
+
+def test_an_extra_role_is_uploaded_and_moved_like_the_others(api):
+    body = declared()
+    body["arches"]["aarch64"]["files"]["modloop"] = {"name": "modloop-virt", "size": 3,
+                                                     "sha256": hashlib.sha256(b"abc").hexdigest()}
+    image_id = call(api, "POST", "/api/images", json=body)[1]["id"]
+    for role, data in dict(CONTENT, modloop=b"abc").items():
+        assert put(api, image_id, role, data, 0)[0] == 200
+    assert call(api, "POST", "/api/images/%d/finish" % image_id)[0] == 200
+    assert (api.root / "images" / "debian13" / "1" / "aarch64" / "modloop-virt").read_bytes() == b"abc"
+
+
 def test_the_list_shows_state_progress_and_pools(api):
     image_id = uploaded(api, upload={"kernel": KERNEL})
     api.db.pools["gpu"] = image_id
@@ -351,9 +410,9 @@ def test_the_list_shows_state_progress_and_pools(api):
     image = body["images"][0]
     assert (status, image["state"], image["pools"]) == (200, "uploading", ["gpu"])
     assert image["bytes"] == len(KERNEL + INITRD + ROOT)
-    assert image["arches"]["aarch64"]["kernel"]["uploaded"] == len(KERNEL)
-    assert image["arches"]["aarch64"]["root"] == {"name": "root.squashfs", "size": len(ROOT), "uploaded": 0,
-                                                  "sha256": hashlib.sha256(ROOT).hexdigest()}
+    assert image["arches"]["aarch64"]["files"]["kernel"]["uploaded"] == len(KERNEL)
+    assert image["arches"]["aarch64"]["files"]["root"] == {"name": "root.squashfs", "size": len(ROOT), "uploaded": 0,
+                                                           "sha256": hashlib.sha256(ROOT).hexdigest()}
 
 
 def test_the_image_routes_need_a_session(api):

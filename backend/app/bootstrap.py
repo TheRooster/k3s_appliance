@@ -1,7 +1,7 @@
-"""Per-node bootstrap script (design doc 5.3). The script is the operation library for the
-node's OS (common_ops.py, then <os>_ops.py) plus the call sequence rendered from the config_templates row
-('bootstrap-script', <os>) against worker_nodes.pre_config. A node whose pool has an operator image runs the
-systemd library, whatever pre_config says. It is built when asked and not stored."""
+"""Per-node bootstrap script (design doc 5.3). The script is the operation library (common_ops.py, then every
+init adapter file <init>_ops.py) plus the call sequence rendered from the config_templates row
+('bootstrap-script', 'default') against worker_nodes.pre_config. Every node gets the same library, and the node
+picks the adapter of its own init system. The script is built when asked and not stored."""
 import hashlib
 import hmac
 import os
@@ -19,9 +19,9 @@ from .db import get_db
 from .validate import DISK_REF, HOSTNAME
 
 APP = "bootstrap-script"
+TEMPLATE = "default"
 bp = Blueprint("bootstrap", __name__)
 bp.before_request(auth.internal_only)
-PACKAGES = {"alpine": ["curl", "iptables", "ip6tables"]}
 
 
 class Unavailable(Exception):
@@ -50,13 +50,7 @@ def new_token():
     return secrets.token_urlsafe(32)
 
 
-def script_os(pre, image_id):
-    """The operation library for a node: systemd when its pool has an operator image, else the pre_config OS."""
-    return "systemd" if image_id is not None else pre["os"]
-
-
 def build_context(node_id, label, pre, settings, complete_url, pool="kube", pool_labels=None):
-    os_name = pre.get("os")
     for m in pre.get("mounts", []):
         if not DISK_REF.match(m["disk"]):
             raise Unavailable("disk name %r is not safe to use" % m["disk"])
@@ -64,8 +58,7 @@ def build_context(node_id, label, pre, settings, complete_url, pool="kube", pool
     if not settings.get("k3s_server") or not settings.get("k3s_token"):
         raise Unavailable("the admin node has no k3s join settings")
     return {
-        "node_id": node_id, "hostname": hostname, "os": os_name,
-        "packages": PACKAGES.get(os_name, []),
+        "node_id": node_id, "hostname": hostname,
         "mounts": pre.get("mounts", []),
         "k3s_server": settings["k3s_server"], "k3s_token": settings["k3s_token"],
         "k3s_version": settings.get("k3s_version") or None,
@@ -77,15 +70,18 @@ def build_context(node_id, label, pre, settings, complete_url, pool="kube", pool
     }
 
 
-def _library(lib_dir, os_name):
-    """common_ops.py and <os>_ops.py joined into one text, common first."""
+def _library(lib_dir):
+    """common_ops.py, then every other *_ops.py in name order, joined into one text."""
     try:
+        names = sorted(n for n in os.listdir(lib_dir) if n.endswith("_ops.py") and n != "common_ops.py")
+        if not names:
+            raise OSError("no init adapter")
         parts = []
-        for name in ("common_ops.py", "%s_ops.py" % os_name):
+        for name in ["common_ops.py"] + names:
             with open(os.path.join(lib_dir, name)) as f:
                 parts.append(f.read().rstrip("\n"))
     except OSError:
-        raise Unavailable("no operation library for %s" % os_name)
+        raise Unavailable("the operation library is incomplete in %s" % lib_dir)
     return "\n\n\n".join(parts) + "\n\n\n"
 
 
@@ -93,21 +89,20 @@ def render_script(node_id, settings, lib_dir, complete_url):
     """Return the script text for node_id. Raise Unavailable instead of returning a partial script."""
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT w.label, w.pre_config, w.pool, p.labels, p.image_id FROM worker_nodes w "
-                    "JOIN node_pools p ON p.name = w.pool WHERE w.node_id = %s", (node_id,))
+        cur.execute("SELECT w.label, w.pre_config, w.pool, p.labels FROM worker_nodes w JOIN node_pools p "
+                    "ON p.name = w.pool WHERE w.node_id = %s", (node_id,))
         row = cur.fetchone()
         if row is None:
             raise Unavailable("unknown node")
-        label, pre, pool, pool_labels, image_id = row
-        if not pre:
+        label, pre, pool, pool_labels = row
+        if pre is None:
             raise Unavailable("the node has no pre_config")
-        pre = dict(pre, os=script_os(pre, image_id))
         cur.execute("SELECT template FROM config_templates WHERE app_name = %s AND app_version = %s",
-                    (APP, pre["os"]))
+                    (APP, TEMPLATE))
         tpl = cur.fetchone()
     if tpl is None:
-        raise Unavailable("no bootstrap template for %s" % pre["os"])
-    library = _library(lib_dir, pre["os"])
+        raise Unavailable("no bootstrap template is stored")
+    library = _library(lib_dir)
     try:
         calls = _env().from_string(tpl[0]).render(**build_context(node_id, label, pre, settings, complete_url,
                                                                   pool, pool_labels))

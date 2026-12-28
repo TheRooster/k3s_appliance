@@ -354,7 +354,7 @@ STAGED=/opt/k8s-appliance/repo
 if [ "$REPO_DIR" != "$STAGED" ]; then
   rm -rf "$STAGED.new"
   install -d -m 0755 "$STAGED.new"
-  ( cd "$REPO_DIR" && tar --exclude __pycache__ --exclude '._*' -cf - installer templates backend reconciler appliance_common migrations alembic.ini ) \
+  ( cd "$REPO_DIR" && tar --exclude __pycache__ --exclude '._*' -cf - installer templates backend reconciler appliance_common migrations alembic.ini worker-images/hook ) \
     | tar -xf - -C "$STAGED.new"
   rm -rf "$STAGED.old"
   [ ! -d "$STAGED" ] || mv "$STAGED" "$STAGED.old"

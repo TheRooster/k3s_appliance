@@ -10,7 +10,7 @@ SETTINGS = {"k3s_server": "https://10.10.0.1:6443", "k3s_token": "secret"}
 
 
 def context(label=None, pre=None, settings=SETTINGS):
-    return bootstrap.build_context(NODE, label, pre or {"os": "alpine"}, settings, "http://x/inventory/complete")
+    return bootstrap.build_context(NODE, label, pre or {}, settings, "http://x/inventory/complete")
 
 
 @pytest.mark.parametrize("value", ["a'); import os #", 'x"\n', [1, "two", None], {"k": ["v"]}])
@@ -29,7 +29,7 @@ def test_node_password_is_stable():
 
 def test_unsafe_disk_name_is_refused():
     with pytest.raises(bootstrap.Unavailable):
-        context(pre={"os": "alpine", "mounts": [{"disk": "sda;reboot"}]})
+        context(pre={"mounts": [{"disk": "sda;reboot"}]})
 
 
 def test_missing_join_settings_are_refused():
@@ -38,16 +38,16 @@ def test_missing_join_settings_are_refused():
 
 
 def test_boot_labels_carry_the_node_id_the_pool_and_the_pool_labels():
-    labels = bootstrap.build_context(NODE, "web1", {"os": "alpine"}, SETTINGS, "http://x", "rack",
+    labels = bootstrap.build_context(NODE, "web1", {}, SETTINGS, "http://x", "rack",
                                      {"rack": "a1"})["labels"]
     assert labels == {"appliance/node-id": NODE, "appliance/pool": "rack", "rack": "a1"}
 
 
 def test_disk_identifiers_are_accepted_and_shell_text_is_not():
     for disk in ("uuid:1b4e-28ba", "serial:WD_123", "wwn:naa.5000c500"):
-        context(pre={"os": "alpine", "mounts": [{"disk": disk}]})
+        context(pre={"mounts": [{"disk": disk}]})
     with pytest.raises(bootstrap.Unavailable):
-        context(pre={"os": "alpine", "mounts": [{"disk": "uuid:x;reboot"}]})
+        context(pre={"mounts": [{"disk": "uuid:x;reboot"}]})
 
 
 def library_dir(tmp_path, *names):
@@ -56,17 +56,18 @@ def library_dir(tmp_path, *names):
     return str(tmp_path)
 
 
-def test_library_puts_common_ops_before_the_os_file(tmp_path):
-    text = bootstrap._library(library_dir(tmp_path, "common_ops.py", "alpine_ops.py"), "alpine")
-    assert text.index("# common_ops.py") < text.index("# alpine_ops.py")
+def test_library_puts_common_ops_first_and_every_adapter_after_it(tmp_path):
+    text = bootstrap._library(library_dir(tmp_path, "systemd_ops.py", "common_ops.py", "openrc_ops.py", "notes.txt"))
+    assert text.index("# common_ops.py") < text.index("# openrc_ops.py") < text.index("# systemd_ops.py")
+    assert "notes.txt" not in text
 
 
 def test_shipped_library_compiles_as_one_script():
     lib = str(pathlib.Path(__file__).parents[2] / "templates" / "bootstrap")
-    compile(bootstrap._library(lib, "alpine"), "alpine_ops", "exec")
+    compile(bootstrap._library(lib), "worker_ops", "exec")
 
 
-@pytest.mark.parametrize("present", [("alpine_ops.py",), ("common_ops.py",), ()])
-def test_a_missing_library_file_is_refused(tmp_path, present):
-    with pytest.raises(bootstrap.Unavailable, match="no operation library for alpine"):
-        bootstrap._library(library_dir(tmp_path, *present), "alpine")
+@pytest.mark.parametrize("present", [("openrc_ops.py",), ("common_ops.py",), ()])
+def test_a_library_without_common_ops_or_without_an_adapter_is_refused(tmp_path, present):
+    with pytest.raises(bootstrap.Unavailable, match="operation library is incomplete"):
+        bootstrap._library(library_dir(tmp_path, *present))

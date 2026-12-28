@@ -1,7 +1,7 @@
 # Bootstrap script for node {{ node_id }}. Generated once, run once. The operations come from
-# the systemd operation library above, and each one is safe to run again.
+# the operation library above, and each one is safe to run again.
 set_hostname({{ hostname | py }})
-configure_network("dhcp")
+wait_for_network()
 write_fstab({{ mounts | py }})
 join_k3s(
     server_url={{ k3s_server | py }},

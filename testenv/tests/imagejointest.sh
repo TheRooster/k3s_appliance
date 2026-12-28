@@ -3,7 +3,7 @@
 # worker with one blank disk into that pool, and check the join, the disk mount, the tmpfs data directory, a reboot
 # and the deprovision. Stops at the first failure.
 # IMG is a recipe's output directory, ARCH its architecture (aarch64 or x86_64), ROOT the name of its root file.
-# IMG=builtin uploads nothing and boots the pool on built-in Alpine.
+# IMG=builtin uploads nothing, and the pool keeps the default pool's image, built-in Alpine.
 # Example: IMG=testenv/.state/images/rocky9-arm64 testenv/tests/imagejointest.sh
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
@@ -35,8 +35,13 @@ copy_repo 1
 # An x86_64 worker needs x86_64 Alpine for its discovery boot.
 d=$(vm 1 "cd ~/repo && sudo ALPINE_ARCHES='x86_64 aarch64' ALPINE_KERNEL_ARGS='console=ttyS0 console=ttyAMA0' bash installer/install.sh --non-interactive 2>&1 | grep -o 'changed=[0-9]*  *unreachable=0  *failed=0'" | awk '{print $1}')
 echo "admin1: $d"; [ -n "$d" ] || { echo "FAIL install run"; exit 1; }
-check "systemd template stored" "$(sql "select count(*) from config_templates where app_name = 'bootstrap-script' and app_version = 'systemd'")" 1
-check "systemd library installed" "$(vm 1 'test -f /opt/k8s-appliance/bootstrap/systemd_ops.py && echo yes')" yes
+check "one template stored" "$(sql "select string_agg(app_version, ',') from config_templates where app_name = 'bootstrap-script'")" default
+check "library files" "$(vm 1 'ls /opt/k8s-appliance/bootstrap' | tr '\n' ' ')" "common_ops.py openrc_ops.py systemd_ops.py "
+ALPINE=$(sql "select image_id from worker_images where name = 'alpine' and created_by = 'installer' order by version desc limit 1")
+check "built-in Alpine registered" "$([ -n "$ALPINE" ] && echo yes)" yes
+check "default pool on built-in Alpine" "$(sql "select image_id from node_pools where name = 'kube'")" "$ALPINE"
+check "no pool without an image" "$(sql "select count(*) from node_pools where image_id is null")" 0
+check "Alpine manifest gone" "$(vm 1 'test -e /srv/ipxe/alpine/manifest.json && echo there || echo gone')" gone
 offw; rm -f $S/worker$W-vars.fd $S/worker$W-data*.qcow2
 sql "delete from worker_node_mac_history where node_id in (select node_id from worker_nodes where current_mac = '$MAC');
      delete from worker_nodes where current_mac = '$MAC';
@@ -55,8 +60,10 @@ img, arch, root, name = sys.argv[1:]
 def f(n):
     p = os.path.join(img, n)
     return {"name": n, "size": os.path.getsize(p), "sha256": hashlib.sha256(open(p, "rb").read()).hexdigest()}
-print(json.dumps({"name": name, "kernel_args": open(os.path.join(img, "kernel-args")).read().strip(),
-                  "arches": {arch: {"kernel": f("vmlinuz"), "initrd": f("initrd"), "root": f(root)}}}))
+# Images built before R3 of specs/generic-worker-ops-plan.md name the root {root_url}.
+args = open(os.path.join(img, "kernel-args")).read().strip().replace("{root_url}", "{url:root}")
+print(json.dumps({"name": name, "kernel_args": args,
+                  "arches": {arch: {"files": {"kernel": f("vmlinuz"), "initrd": f("initrd"), "root": f(root)}}}}))
 EOF
 )
 ID=$(echo "$r" | json '["id"]') || { echo "FAIL create: $r"; exit 1; }
@@ -64,8 +71,11 @@ for x in "kernel vmlinuz" "initrd initrd" "root $ROOT"; do set -- $x
   check "upload $1" "$(upload "$ID" "$1" "$IMG/$2")" 200; done
 check "finish" "$(code -X POST $U/api/images/$ID/finish)" 200
 fi
-body="{\"name\": \"$POOL\", \"os\": \"alpine\"}"
+body="{\"name\": \"$POOL\"}"
 check "create pool" "$(code -X POST -d "$body" $U/api/pools)" 201
+check "new pool on the default image" "$(sql "select image_id from node_pools where name = '$POOL'")" "$ALPINE"
+check "pool list shows the image" "$(api $U/api/pools | python3 -c "import json,sys; print([p['image']['name'] for p in json.load(sys.stdin)['pools'] if p['name'] == '$POOL'][0])")" alpine
+check "no OS column" "$(sql "select count(*) from information_schema.columns where table_name = 'node_pools' and column_name = 'os'")" 0
 [ "$IMG" = builtin ] || check "assign" "$(code -X PUT -d "{\"image_id\": $ID}" $U/api/pools/$POOL/image)" 200
 
 echo "=== discovery"
@@ -76,8 +86,9 @@ NODE=$(row node_id)
 wait_until 300 "disk reported" "[ \"\$(row \"(select count(*) from jsonb_array_elements(hw_facts -> 'disks') d where d ->> 'serial' = 'TESTDISK1')\")\" = 1 ]"
 
 echo "=== pre-config with a mount, reboot, join"
-body="{\"os\": \"alpine\", \"pool\": \"$POOL\", \"mounts\": [{\"disk\": \"serial:TESTDISK1\", \"mountpoint\": \"/data\", \"fstype\": \"ext4\"}]}"
+body="{\"pool\": \"$POOL\", \"mounts\": [{\"disk\": \"serial:TESTDISK1\", \"mountpoint\": \"/data\", \"fstype\": \"ext4\"}]}"
 check "pre-config" "$(code -X PUT -d "$body" $U/api/nodes/$NODE/pre-config)" 200
+check "pre-config has no OS" "$(row "pre_config ? 'os'")" f
 check "reboot" "$(code -X POST $U/api/nodes/$NODE/reboot)" 200
 wait_until 1500 "worker Ready" "[ \"\$(row 'k8s_ready::text')\" = true ]"
 check "status" "$(row status)" active
@@ -125,6 +136,19 @@ back() { local b; b=$(kc get node $K8S -o jsonpath='{.status.nodeInfo.bootID}')
 wait_until 1500 "node back with a new boot" back
 P=$(probe); echo "probe: $P"
 check "disk mounted after reboot" "$(echo "$P" | grep -o 'data=[a-z0-9]*')" data=ext4
+kc delete pod imgprobe --wait >/dev/null
+
+echo "=== reboot from the API: drain, reboot job, uncordon"
+B0=$(kc get node $K8S -o jsonpath='{.status.nodeInfo.bootID}')
+op=$(api -X POST $U/api/nodes/$NODE/reboot | json '["op_id"]') || { echo "FAIL reboot request"; exit 1; }
+check "second reboot refused while one runs" "$(code -X POST $U/api/nodes/$NODE/reboot)" 409
+wait_until 1200 "reboot finished" "st=\$(sql \"select state from node_ops where op_id = $op\"); [ \"\$st\" = done ] || [ \"\$st\" = failed ]"
+sql "select controller, message from node_ops where op_id = $op"
+check "reboot done" "$(sql "select state from node_ops where op_id = $op")" done
+check "new boot" "$(back && echo yes)" yes
+check "uncordoned" "$(kc get node $K8S -o jsonpath='{.spec.unschedulable}')" ""
+P=$(probe); echo "probe: $P"
+check "disk mounted after the API reboot" "$(echo "$P" | grep -o 'data=[a-z0-9]*')" data=ext4
 kc delete pod imgprobe --wait >/dev/null
 
 echo "=== deprovision through the shared queue"

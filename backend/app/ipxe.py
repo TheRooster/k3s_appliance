@@ -1,16 +1,15 @@
 """Per-node iPXE script (design doc 5.1 steps 2, 3 and 7). boot.ipxe chains here with the client MAC
-and architecture. The answer is one of:
-  discovery   unknown node or no pre_config: Alpine netboot, then the fixed discovery script
-  real boot   pre_config stored (every boot, active or not): the same Alpine netboot, but the hook fetches a one-use bootstrap script
-  image boot  real boot of a node whose pool has an operator image: that image's files, or a console error
-Served on the internal listener only, like the inventory API."""
-import json
+and architecture. Every boot is an image version (worker_images) and a script URL for its hook:
+  configured node  a stored pre_config: the image of the node's pool, and a one-use bootstrap script
+  discovery        an unknown node or no pre_config: the newest built-in Alpine version, and discover.sh
+A version that cannot boot the node gets a console error. Served on the internal listener only, like the
+inventory API."""
 import os
 import re
 
 from flask import Blueprint, Response, current_app, request
 
-from appliance_common import tokens
+from appliance_common import kernel_args, tokens
 
 from . import auth, bootstrap, leases
 from .db import get_db
@@ -21,32 +20,27 @@ bp.before_request(auth.internal_only)
 
 # An image file name goes into a path and into the iPXE script, so it has no slash, space or leading dot.
 IMAGE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+# Discovery is its own flow on built-in Alpine: the newest version that the installer registered.
+DISCOVERY_IMAGE, BUILTIN_CREATOR = "alpine", "installer"
+IMAGE_COLUMNS = "i.image_id, i.name, i.version, i.arches, i.kernel_args, i.state"
 
-# iPXE ${buildarch} -> Alpine architecture name
-ALPINE_ARCH = {"x86_64": "x86_64", "arm64": "aarch64", "i386": "x86", "arm32": "armv7"}
+# iPXE ${buildarch} -> the architecture names of worker_images
+ARCH_NAMES = {"x86_64": "x86_64", "arm64": "aarch64", "i386": "x86", "arm32": "armv7"}
 
 
 def _text(body, status=200):
     return Response(body, status=status, mimetype="text/plain", headers={"Cache-Control": "no-store"})
 
 
-def _manifest():
-    path = os.path.join(current_app.config["IPXE_ROOT"], "alpine", "manifest.json")
-    with open(path) as f:
-        return json.load(f)
+def _image(row):
+    return dict(zip(("image_id", "name", "version", "arches", "kernel_args", "state"), row)) if row else None
 
 
-def boot_script(base, manifest, arch, script_url):
-    entry = manifest["arches"][arch]
-    files = "%s/ipxe/alpine/%s" % (base, arch)
-    # initrd= names the loaded initrd for the kernel's EFI stub. Older iPXE builds (Debian 12) pass
-    # the initrd on UEFI only this way. A BIOS boot ignores it.
-    args = ["initrd=" + entry["initrd"], "ip=dhcp", "alpine_repo=" + manifest["repo"], "modloop=%s/%s" % (files, entry["modloop"]),
-            "apkovl=%s/ipxe/alpine/apkovl.tar.gz" % base, "k8s_script=" + script_url]
-    if manifest.get("kernel_args"):
-        args.append(manifest["kernel_args"])
-    return "#!ipxe\nkernel %s/%s %s\ninitrd %s/%s\nboot\n" % (
-        files, entry["kernel"], " ".join(args), files, entry["initrd"])
+def discovery_image(cur):
+    """The version that discovery boots, or None before the installer registered one."""
+    cur.execute("SELECT " + IMAGE_COLUMNS + " FROM worker_images i WHERE i.name = %s AND i.created_by = %s "
+                "AND i.state = 'ready' ORDER BY i.version DESC LIMIT 1", (DISCOVERY_IMAGE, BUILTIN_CREATOR))
+    return _image(cur.fetchone())
 
 
 def image_problem(ipxe_root, image, arch):
@@ -57,58 +51,58 @@ def image_problem(ipxe_root, image, arch):
     entry = image["arches"].get(arch)
     if not entry:
         return "%s has no %s files" % (label, arch)
-    for role in ("kernel", "initrd", "root"):
-        name = entry.get(role)
-        directory = os.path.join(ipxe_root, "images", image["name"], str(image["version"]), arch)
-        if name and not (isinstance(name, str) and IMAGE_FILE.fullmatch(name)):
+    directory = os.path.join(ipxe_root, "images", image["name"], str(image["version"]), arch)
+    # Every name is checked before any of them goes into a path.
+    for role, name in sorted(entry["files"].items()):
+        if not (isinstance(name, str) and IMAGE_FILE.fullmatch(name)):
             return "%s has a bad %s file name for %s" % (label, role, arch)
-        if not name or not os.path.isfile(os.path.join(directory, name)):
-            return "%s is missing %s for %s" % (label, name or role, arch)
+    for name in sorted(entry["files"].values()):
+        if not os.path.isfile(os.path.join(directory, name)):
+            return "%s is missing %s for %s" % (label, name, arch)
     return None
 
 
 def image_script(base, image, arch, script_url):
     entry = image["arches"][arch]
     files = "%s/ipxe/images/%s/%s/%s" % (base, image["name"], image["version"], arch)
-    # BOOTIF is expanded by iPXE. Arch DHCP races the interface rename without it.
-    args = ["initrd=" + entry["initrd"], "ip=dhcp", "BOOTIF=01-${net0/mac:hexhyp}", "k8s_script=" + script_url]
-    if image["kernel_args"]:
-        extra = image["kernel_args"].replace("{root_url}", "%s/%s" % (files, entry["root"]))
-        args.append(extra.replace("{base_url}", files + "/"))
+    # initrd= names the loaded initrd for the kernel's EFI stub: older iPXE builds (Debian 12) pass the initrd on UEFI
+    # only this way. BOOTIF is expanded by iPXE: the initramfs takes the interface that booted, and Arch DHCP races
+    # the interface rename without it.
+    args = ["initrd=" + entry["files"]["initrd"], "ip=dhcp", "BOOTIF=01-${net0/mac:hexhyp}", "k8s_script=" + script_url]
+    for extra in (image["kernel_args"], entry.get("kernel_args", "")):
+        if extra:
+            args.append(kernel_args.render(extra, files + "/", entry["files"]))
     return "#!ipxe\nkernel %s/%s %s\ninitrd %s/%s\nboot\n" % (
-        files, entry["kernel"], " ".join(args), files, entry["initrd"])
+        files, entry["files"]["kernel"], " ".join(args), files, entry["files"]["initrd"])
 
 
 @bp.get("/node")
 def node():
     mac = request.args.get("mac", "").strip().lower().replace("-", ":")
     # arch is the CPU. buildarch is the iPXE binary, used when the iPXE build has no cpuarch.
-    arch = ALPINE_ARCH.get(request.args.get("arch", "")) or ALPINE_ARCH.get(request.args.get("buildarch", ""))
+    arch = ARCH_NAMES.get(request.args.get("arch", "")) or ARCH_NAMES.get(request.args.get("buildarch", ""))
     if not MAC.match(mac) or arch is None:
         return _text("bad request\n", 400)
     base = "http://" + current_app.config["INTERNAL_IP"]
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT w.node_id, w.status, w.pre_config, i.name, i.version, i.arches, i.kernel_args, i.state "
-                    "FROM worker_nodes w LEFT JOIN node_pools p ON p.name = w.pool "
-                    "LEFT JOIN worker_images i ON i.image_id = p.image_id WHERE w.current_mac = %s", (mac,))
+        cur.execute("SELECT w.node_id, w.pre_config, w.pool, " + IMAGE_COLUMNS + " FROM worker_nodes w "
+                    "LEFT JOIN node_pools p ON p.name = w.pool LEFT JOIN worker_images i ON i.image_id = p.image_id "
+                    "WHERE w.current_mac = %s", (mac,))
         row = cur.fetchone()
-    image = None
-    if row and row[2] and row[3] is not None:
-        image = dict(zip(("name", "version", "arches", "kernel_args", "state"), row[3:]))
-        problem = image_problem(current_app.config["IPXE_ROOT"], image, arch)
-        if problem:
-            return _text("#!ipxe\necho %s\nsleep 30\nexit 1\n" % problem)
+        configured = bool(row and row[1])
+        image = _image(row[3:]) if configured and row[3] is not None else None
+        if not configured:
+            image = discovery_image(cur)
+    if image is None:
+        problem = ("Pool %s has no image" % row[2]) if configured else "No built-in Alpine image is registered"
     else:
-        try:
-            manifest = _manifest()
-        except OSError:
-            return _text("#!ipxe\necho No Alpine boot files are installed on the admin node\nsleep 30\nexit 1\n")
-        if arch not in manifest["arches"]:
-            return _text("#!ipxe\necho No Alpine boot files for %s on the admin node\nsleep 30\nexit 1\n" % arch)
+        problem = image_problem(current_app.config["IPXE_ROOT"], image, arch)
+    if problem:
+        return _text("#!ipxe\necho %s\nsleep 30\nexit 1\n" % problem)
     # Workers are ephemeral and boot from the network every time. A node with a stored pre_config
     # gets its real boot on every boot, whatever its status, so nobody reconfigures it.
-    if row and row[2]:
+    if configured:
         # The token leads to the k3s join secret: only the address leased to this MAC gets one.
         if leases.leased_mac(db) != mac:
             return _text("this address has no current DHCP lease for %s\n" % mac, 403)
@@ -117,6 +111,4 @@ def node():
         script_url = "%s/bootstrap/%s" % (base, token)
     else:
         script_url = base + "/ipxe/discover.sh"
-    if image:
-        return _text(image_script(base, image, arch, script_url))
-    return _text(boot_script(base, manifest, arch, script_url))
+    return _text(image_script(base, image, arch, script_url))

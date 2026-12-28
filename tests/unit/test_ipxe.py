@@ -1,44 +1,53 @@
-import json
-
 import pytest
 from app import create_app, ipxe
 
-ALPINE_FILES = {"kernel": "vmlinuz-lts", "initrd": "initramfs-lts", "modloop": "modloop-lts"}
-MANIFEST = {"repo": "http://dl/alpine/v3.20/main", "kernel_args": "console=ttyS0 quiet",
-            "arches": {"x86_64": ALPINE_FILES, "aarch64": ALPINE_FILES}}
 FILES = {"kernel": "vmlinuz", "initrd": "initrd", "root": "root.squashfs"}
+ALPINE_FILES = {"kernel": "vmlinuz-lts", "initrd": "initramfs-lts", "modloop": "modloop-lts", "apkovl": "apkovl.tar.gz"}
+# The kernel arguments that register_alpine.py stores, with ALPINE_KERNEL_ARGS="console=ttyS0 quiet".
+ALPINE_ARGS = "alpine_repo=http://dl/alpine/v3.20/main modloop={url:modloop} apkovl={url:apkovl} console=ttyS0 quiet"
+
+
+def entry(files=FILES, kernel_args=""):
+    return {"files": files, "size": {}, "sha256": {}, "kernel_args": kernel_args}
 
 
 def image(**changes):
-    base = {"name": "debian13", "version": 2, "arches": {"aarch64": FILES}, "kernel_args": "", "state": "ready"}
+    base = {"image_id": 4, "name": "debian13", "version": 2, "arches": {"aarch64": entry()}, "kernel_args": "",
+            "state": "ready"}
     return dict(base, **changes)
 
 
-def test_the_alpine_script_is_the_one_from_before_images():
-    # Pinned from boot_script at commit 5aa0bb2.
-    assert ipxe.boot_script("http://10.0.0.1", MANIFEST, "x86_64", "http://10.0.0.1/ipxe/discover.sh") == (
-        "#!ipxe\nkernel http://10.0.0.1/ipxe/alpine/x86_64/vmlinuz-lts initrd=initramfs-lts ip=dhcp "
-        "alpine_repo=http://dl/alpine/v3.20/main modloop=http://10.0.0.1/ipxe/alpine/x86_64/modloop-lts "
-        "apkovl=http://10.0.0.1/ipxe/alpine/apkovl.tar.gz k8s_script=http://10.0.0.1/ipxe/discover.sh "
-        "console=ttyS0 quiet\n"
-        "initrd http://10.0.0.1/ipxe/alpine/x86_64/initramfs-lts\nboot\n")
-    manifest = dict(MANIFEST)
-    del manifest["kernel_args"]
-    assert ipxe.boot_script("http://10.0.0.1", manifest, "aarch64", "http://10.0.0.1/bootstrap/tok") == (
-        "#!ipxe\nkernel http://10.0.0.1/ipxe/alpine/aarch64/vmlinuz-lts initrd=initramfs-lts ip=dhcp "
-        "alpine_repo=http://dl/alpine/v3.20/main modloop=http://10.0.0.1/ipxe/alpine/aarch64/modloop-lts "
-        "apkovl=http://10.0.0.1/ipxe/alpine/apkovl.tar.gz k8s_script=http://10.0.0.1/bootstrap/tok\n"
-        "initrd http://10.0.0.1/ipxe/alpine/aarch64/initramfs-lts\nboot\n")
+ALPINE = image(image_id=1, name="alpine", version=3, kernel_args=ALPINE_ARGS,
+               arches={"x86_64": entry(ALPINE_FILES), "aarch64": entry(ALPINE_FILES)})
+
+
+def test_the_alpine_kernel_line_holds_the_arguments_of_the_builtin_boot_before_r3():
+    # The arguments that boot_script gave at commit 5aa0bb2, with the files now under images/alpine/3/, and BOOTIF.
+    lines = ipxe.image_script("http://10.0.0.1", ALPINE, "x86_64", "http://10.0.0.1/ipxe/discover.sh").splitlines()
+    files = "http://10.0.0.1/ipxe/images/alpine/3/x86_64/"
+    assert lines[1].startswith("kernel %svmlinuz-lts " % files)
+    assert sorted(lines[1].split()[2:]) == sorted([
+        "initrd=initramfs-lts", "ip=dhcp", "BOOTIF=01-${net0/mac:hexhyp}", "alpine_repo=http://dl/alpine/v3.20/main",
+        "modloop=%smodloop-lts" % files, "apkovl=%sapkovl.tar.gz" % files,
+        "k8s_script=http://10.0.0.1/ipxe/discover.sh", "console=ttyS0", "quiet"])
+    assert lines[2:] == ["initrd %sinitramfs-lts" % files, "boot"]
 
 
 def test_image_script_puts_the_root_url_into_the_kernel_arguments():
-    script = ipxe.image_script("http://10.0.0.1", image(kernel_args="root=live:{root_url} rd.live.image"), "aarch64",
+    script = ipxe.image_script("http://10.0.0.1", image(kernel_args="root=live:{url:root} rd.live.image"), "aarch64",
                                "http://10.0.0.1/bootstrap/tok")
     assert script == (
         "#!ipxe\nkernel http://10.0.0.1/ipxe/images/debian13/2/aarch64/vmlinuz initrd=initrd ip=dhcp "
         "BOOTIF=01-${net0/mac:hexhyp} k8s_script=http://10.0.0.1/bootstrap/tok "
         "root=live:http://10.0.0.1/ipxe/images/debian13/2/aarch64/root.squashfs rd.live.image\n"
         "initrd http://10.0.0.1/ipxe/images/debian13/2/aarch64/initrd\nboot\n")
+
+
+def test_the_arguments_of_the_architecture_follow_those_of_the_image():
+    found = image(kernel_args="quiet", arches={"aarch64": entry(kernel_args="console=ttyAMA0 x={url:root}")})
+    line = ipxe.image_script("http://h", found, "aarch64", "http://h/s").splitlines()[1]
+    assert line.endswith("k8s_script=http://h/s quiet console=ttyAMA0 x=http://h/ipxe/images/debian13/2/aarch64/"
+                         "root.squashfs")
 
 
 def test_the_base_url_keeps_its_trailing_slash():
@@ -51,10 +60,10 @@ def test_empty_kernel_arguments_leave_no_trailing_space():
     assert line.endswith("k8s_script=http://h/s")
 
 
-def make_files(root, name="debian13", version=2, arch="aarch64", skip=()):
+def make_files(root, name="debian13", version=2, arch="aarch64", files=FILES, skip=()):
     directory = root / "images" / name / str(version) / arch
     directory.mkdir(parents=True)
-    for file in FILES.values():
+    for file in files.values():
         if file not in skip:
             (directory / file).write_text("x")
 
@@ -76,10 +85,10 @@ def test_an_image_without_the_architecture_is_refused(tmp_path):
     assert problem == "Image debian13 version 2 has no x86_64 files"
 
 
-def test_a_missing_file_is_named(tmp_path):
-    make_files(tmp_path, skip=("root.squashfs",))
-    problem = ipxe.image_problem(str(tmp_path), image(), "aarch64")
-    assert problem == "Image debian13 version 2 is missing root.squashfs for aarch64"
+def test_a_missing_file_of_any_role_is_named(tmp_path):
+    make_files(tmp_path, name="alpine", version=3, files=ALPINE_FILES, skip=("modloop-lts",))
+    problem = ipxe.image_problem(str(tmp_path), ALPINE, "aarch64")
+    assert problem == "Image alpine version 3 is missing modloop-lts for aarch64"
 
 
 def test_a_directory_in_place_of_a_file_is_refused(tmp_path):
@@ -89,9 +98,21 @@ def test_a_directory_in_place_of_a_file_is_refused(tmp_path):
     assert problem == "Image debian13 version 2 is missing initrd for aarch64"
 
 
-class Cursor:
-    def __init__(self, row):
-        self.row = row
+@pytest.mark.parametrize("name", ["../../etc/passwd", "a/b", ".hidden", "vm linuz", "x\necho", "vmlinuz\n", 5])
+def test_an_image_file_name_with_a_path_or_a_space_is_refused(tmp_path, name):
+    found = image(arches={"aarch64": entry(dict(FILES, kernel=name))})
+    want = "Image debian13 version 2 has a bad kernel file name for aarch64"
+    assert ipxe.image_problem(str(tmp_path), found, "aarch64") == want
+
+
+class Db:
+    """Answers the node query with node_row and the discovery query with discovery."""
+
+    def __init__(self, node_row, discovery):
+        self.node_row, self.discovery, self.row = node_row, discovery, None
+
+    def cursor(self):
+        return self
 
     def __enter__(self):
         return self
@@ -100,15 +121,24 @@ class Cursor:
         return False
 
     def execute(self, sql, args=None):
-        pass
+        if "FROM worker_nodes" in sql:
+            self.row = self.node_row
+        elif "created_by = %s" in sql:
+            self.row = self.discovery
+        else:
+            raise AssertionError("unexpected SQL: " + sql)
 
     def fetchone(self):
         return self.row
 
 
-class Db(Cursor):
-    def cursor(self):
-        return self
+def image_columns(found):
+    return tuple(found[k] for k in ("image_id", "name", "version", "arches", "kernel_args", "state"))
+
+
+ALPINE_ROW = image_columns(ALPINE)
+DEBIAN_COLUMNS = image_columns(image(kernel_args="root={url:root}"))
+NO_IMAGE = (None,) * 6
 
 
 @pytest.fixture
@@ -120,63 +150,62 @@ def served(monkeypatch, tmp_path):
     monkeypatch.setenv("IPXE_ROOT", str(tmp_path))
     for name in ("INTERNAL_CIDR", "K3S_SERVER_URL", "K3S_AGENT_TOKEN"):
         monkeypatch.setenv(name, "x")
-    (tmp_path / "alpine").mkdir()
-    (tmp_path / "alpine" / "manifest.json").write_text(json.dumps(MANIFEST))
     make_files(tmp_path)
+    make_files(tmp_path, name="alpine", version=3, files=ALPINE_FILES)
     issued = []
     monkeypatch.setattr(ipxe.leases, "leased_mac", lambda db: "aa:bb:cc:dd:ee:ff")
     monkeypatch.setattr(ipxe.bootstrap, "new_token", lambda: "tok")
     monkeypatch.setattr(ipxe.tokens, "issue", lambda db, node_id, token: issued.append((node_id, token)))
     client = create_app().test_client()
 
-    def call(row, **query):
-        monkeypatch.setattr(ipxe, "get_db", lambda: Db(row))
+    def call(row, discovery=ALPINE_ROW, **query):
+        monkeypatch.setattr(ipxe, "get_db", lambda: Db(row, discovery))
         response = client.get("/ipxe/node", query_string=dict({"mac": "aa:bb:cc:dd:ee:ff", "arch": "arm64"}, **query),
                               headers={"X-Appliance-Proxy": "s3cret", "X-Appliance-Listener": "internal"})
         return response.get_data(as_text=True), issued
     return call
 
 
-IMAGE_COLUMNS = ("debian13", 2, {"aarch64": FILES}, "root={root_url}", "ready")
-
-
-def test_a_node_in_a_pool_with_an_image_boots_the_image(served):
-    body, issued = served((7, "pending", {"hostname": "w1"}) + IMAGE_COLUMNS)
+def test_a_configured_node_boots_the_image_of_its_pool(served):
+    body, issued = served((7, {"hostname": "w1"}, "deb") + DEBIAN_COLUMNS)
     assert body.startswith("#!ipxe\nkernel http://10.0.0.1/ipxe/images/debian13/2/aarch64/vmlinuz ")
     assert ("k8s_script=http://10.0.0.1/bootstrap/tok "
             "root=http://10.0.0.1/ipxe/images/debian13/2/aarch64/root.squashfs\n") in body
     assert issued == [("7", "tok")]
 
 
-def test_a_node_in_a_pool_without_an_image_boots_alpine(served):
-    body, issued = served((7, "pending", {"hostname": "w1"}, None, None, None, None, None))
-    assert "/ipxe/alpine/aarch64/vmlinuz-lts" in body
+def test_a_configured_node_on_builtin_alpine_boots_it_like_any_image(served):
+    body, issued = served((7, {"hostname": "w1"}, "kube") + ALPINE_ROW)
+    assert "kernel http://10.0.0.1/ipxe/images/alpine/3/aarch64/vmlinuz-lts " in body
+    assert "k8s_script=http://10.0.0.1/bootstrap/tok" in body
     assert issued == [("7", "tok")]
 
 
-def test_discovery_stays_on_alpine_with_an_image_assigned(served):
-    body, issued = served((7, "pending", None) + IMAGE_COLUMNS)
-    assert "/ipxe/alpine/aarch64/vmlinuz-lts" in body
+def test_a_pool_without_an_image_gets_a_console_error_and_no_token(served):
+    body, issued = served((7, {"hostname": "w1"}, "kube") + NO_IMAGE)
+    assert body == "#!ipxe\necho Pool kube has no image\nsleep 30\nexit 1\n"
+    assert issued == []
+
+
+@pytest.mark.parametrize("row", [None, (7, None, "kube") + DEBIAN_COLUMNS])
+def test_discovery_boots_the_newest_builtin_alpine_whatever_the_pool(served, row):
+    body, issued = served(row)
+    assert "kernel http://10.0.0.1/ipxe/images/alpine/3/aarch64/vmlinuz-lts " in body
     assert "k8s_script=http://10.0.0.1/ipxe/discover.sh" in body
     assert issued == []
 
 
-def test_an_image_node_boots_without_the_alpine_manifest(served, tmp_path):
-    (tmp_path / "alpine" / "manifest.json").unlink()
-    body, _ = served((7, "pending", {"hostname": "w1"}) + IMAGE_COLUMNS)
-    assert "/ipxe/images/debian13/2/aarch64/vmlinuz " in body
+def test_discovery_without_a_registered_alpine_gets_a_console_error(served):
+    body, _ = served(None, discovery=None)
+    assert body == "#!ipxe\necho No built-in Alpine image is registered\nsleep 30\nexit 1\n"
 
 
 def test_an_image_with_a_missing_file_gets_a_console_error_and_no_token(served, tmp_path):
     (tmp_path / "images" / "debian13" / "2" / "aarch64" / "root.squashfs").unlink()
-    body, issued = served((7, "pending", {"hostname": "w1"}) + IMAGE_COLUMNS)
+    body, issued = served((7, {"hostname": "w1"}, "deb") + DEBIAN_COLUMNS)
     assert body == "#!ipxe\necho Image debian13 version 2 is missing root.squashfs for aarch64\nsleep 30\nexit 1\n"
     assert issued == []
 
 
-@pytest.mark.parametrize("name", ["../../etc/passwd", "a/b", ".hidden", "vm linuz", "x\necho", "vmlinuz\n", 5])
-def test_an_image_file_name_with_a_path_or_a_space_is_refused(tmp_path, name):
-    image = {"name": "debian13", "version": 2, "state": "ready", "kernel_args": "",
-             "arches": {"aarch64": {"kernel": name, "initrd": "initrd", "root": "root.squashfs"}}}
-    want = "Image debian13 version 2 has a bad kernel file name for aarch64"
-    assert ipxe.image_problem(str(tmp_path), image, "aarch64") == want
+def test_an_unknown_architecture_is_a_bad_request(served):
+    assert served(None, arch="mips", buildarch="mips")[0] == "bad request\n"

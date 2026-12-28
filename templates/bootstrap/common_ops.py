@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Operation library shared by every worker OS (design doc 5.3). Standard library only.
+"""Operation library for every worker image (design doc 5.3). Standard library only.
 Every operation can run again without changing a node that already matches.
 BOOTSTRAP_DRY_RUN=1 prints the commands and writes nothing. BOOTSTRAP_FSTAB moves the fstab path.
-The backend appends <os>_ops.py to this file. That file must define install_package, _wait_for_modules and
-_settle_devices, which this file calls."""
+The image contract (worker-images/README.md) puts every tool in the image, so nothing is installed here.
+The backend appends each init adapter file (<init>_ops.py) to this file. Each one adds an adapter to INITS, and
+join_k3s uses the adapter whose detect() matches the init system that runs the node."""
 # ruff: noqa: F821
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -24,7 +26,6 @@ DISK = re.compile(r"^[A-Za-z0-9_.-]+$")
 DISK_ID = re.compile(r"^(uuid|partuuid|lv|md|serial|wwn):[A-Za-z0-9._-]{1,128}$")
 # Signatures of a device that belongs to a volume or an encrypted container. Nothing mounts or formats one.
 MEMBER_TYPES = ("linux_raid_member", "LVM2_member", "crypto_LUKS", "zfs_member", "isw_raid_member", "ddf_raid_member")
-PACKAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*$")
 FS_TOOLS = {"ext4": ("mkfs.ext4", "e2fsprogs"), "xfs": ("mkfs.xfs", "xfsprogs")}
 
 
@@ -53,12 +54,52 @@ def _write_if_changed(path, text):
     return True
 
 
+def require_tool(command, package):
+    """Stop the script when the image lacks a tool. The message names the package to add to the image."""
+    if DRY or shutil.which(command):
+        return
+    sys.exit("failed: the image has no %s (package %s). Add it to the image" % (command, package))
+
+
 def set_hostname(name):
+    """Writes the kernel's hostname directly, because some images (Arch) have no hostname command."""
     if not NAME.match(name):
         sys.exit("bad hostname: %r" % name)
     _write_if_changed("/etc/hostname", name + "\n")
-    if _run(["hostname"], check=False).stdout.strip() != name:
-        _run(["hostname", name])
+    print("+ hostname " + name, flush=True)
+    if not DRY:
+        with open("/proc/sys/kernel/hostname", "w") as f:
+            f.write(name)
+
+
+def wait_for_network():
+    """The image brings up DHCP before the hook runs. This waits up to 60 s for the default route."""
+    if DRY:
+        return
+    for _ in range(60):
+        if _run(["ip", "-o", "route", "show", "default"], check=False).stdout.strip():
+            return
+        time.sleep(1)
+    sys.exit("failed: the image brought up no default route within 60 s")
+
+
+def _settle_devices():
+    """Wait until the device manager made the nodes of new devices: udev where the image has it, else mdev."""
+    if shutil.which("udevadm"):
+        _run(["udevadm", "settle", "--timeout=30"], check=False)
+    else:
+        _run(["mdev", "-s"], check=False)
+
+
+def _wait_for_modules():
+    """The kernel modules can mount late (the modloop of Alpine). Wait up to 60 s for the running kernel's."""
+    if DRY:
+        return
+    moddir = "/lib/modules/" + os.uname().release
+    for _ in range(60):
+        if os.path.isdir(moddir):
+            return
+        time.sleep(1)
 
 
 def _mounted(point):
@@ -258,8 +299,7 @@ def _volume_members():
 
 def activate_volumes():
     """Start the RAID arrays and the LVM volume groups on the disks, so that a mount can name a volume or an array,
-    or a filesystem that lives on one. The tools come in only when a member exists, because they use about 10 MiB of
-    the RAM that a diskless node has. RAID starts first, since an array can be a physical volume. Each step is safe
+    or a filesystem that lives on one. RAID starts first, since an array can be a physical volume. Each step is safe
     to run again."""
     found = _volume_members()
     if not found:
@@ -268,13 +308,13 @@ def activate_volumes():
     for name in VOLUME_MODULES:
         _run(["modprobe", name], check=False)
     if "linux_raid_member" in found:
-        install_package("mdadm")
+        require_tool("mdadm", "mdadm")
         # No config file exists on a diskless node, so the arrays are listed from the members themselves.
         config = _run(["mdadm", "--examine", "--scan"], check=False).stdout
         _write_if_changed("/tmp/mdadm.conf", config)
         _run(["mdadm", "--assemble", "--scan", "--run", "--config=/tmp/mdadm.conf"], check=False)
     if "LVM2_member" in found or "linux_raid_member" in found:
-        install_package("lvm2")
+        require_tool("vgchange", "lvm2")
         _run(["vgscan", "--mknodes"], check=False)
         _run(["vgchange", "-ay"], check=False)
     _settle_devices()
@@ -308,7 +348,7 @@ def write_fstab(mounts):
             held = _holders(dev)
             if held:
                 sys.exit("%s is used by %s, so it is not formatted" % (dev, ", ".join(held)))
-            install_package(package)
+            require_tool(tool, package)
             _run([tool, dev])
         elif have != fs:
             sys.exit("%s holds a %s filesystem, and the pre-config says %s" % (dev, have, fs))
@@ -354,6 +394,92 @@ def _fs_type(path):
     while not os.path.exists(path):
         path = os.path.dirname(path)
     return _run(["stat", "-f", "-c", "%T", path], check=False).stdout.strip()
+
+
+# The init adapters. Each <init>_ops.py appends one object with: name, detect(), start(service), restart(service),
+# state(service) giving running, starting or stopped, logs(service) giving the service's log text, and
+# report(service) giving the commands whose output explains a failure.
+INITS = []
+SERVICE = "k3s-agent"
+DATA_DIR = "/var/lib/rancher"
+# Filesystems that hold the root of a diskless node: RAM itself, or the overlay of an image on RAM.
+RAM_FS = ("tmpfs", "ramfs", "overlayfs", "overlay")
+
+
+def _init():
+    """The adapter of the init system that runs this node."""
+    for adapter in INITS:
+        if adapter.detect():
+            return adapter
+    try:
+        pid1 = os.readlink("/proc/1/exe")
+    except OSError:
+        pid1 = "unknown"
+    sys.exit("failed: no init adapter matches PID 1 (%s). Adapters: %s" % (pid1, ", ".join(a.name for a in INITS)))
+
+
+def _selinux():
+    return os.path.exists("/sys/fs/selinux/enforce")
+
+
+def join_k3s(server_url, token, node_name, labels, version=None, node_password=None):
+    init = _init()
+    if not DRY and init.state(SERVICE) == "running":
+        return
+    if node_password and not DRY:
+        os.makedirs("/etc/rancher/node", exist_ok=True)
+        fd = os.open("/etc/rancher/node/password", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(node_password + "\n")
+    if not DRY:
+        _load_kernel_modules()
+    # The overlay of an image root has as much space as the image's initramfs gives it (781 MB on Rocky). A data
+    # directory with no disk mounted on it gets its own tmpfs, so container images can use half the RAM.
+    if not _mounted(DATA_DIR) and _fs_type(DATA_DIR) in RAM_FS:
+        if not DRY:
+            os.makedirs(DATA_DIR, exist_ok=True)
+        _run(["mount", "-t", "tmpfs", "-o", "mode=0755", "tmpfs", DATA_DIR])
+        if _selinux():
+            _run(["restorecon", "-R", DATA_DIR], check=False)
+    script = "/tmp/k3s-install.sh"
+    _run(["curl", "-sfL", "-o", script, "https://get.k3s.io"])
+    # The token travels in the environment, so it never shows in the process list. The k3s installer would install
+    # k3s-selinux with a package manager. The contract puts k3s-selinux in an SELinux image instead.
+    env = dict(os.environ, K3S_URL=server_url, K3S_TOKEN=token, INSTALL_K3S_SKIP_SELINUX_RPM="true",
+               INSTALL_K3S_SKIP_START="true")
+    if version:
+        env["INSTALL_K3S_VERSION"] = version
+    argv = ["sh", script, "agent", "--node-name", node_name]
+    # containerd's overlayfs snapshotter cannot sit on tmpfs or on an overlay. A disk mounted at the data
+    # directory keeps overlayfs.
+    if _fs_type(DATA_DIR) in RAM_FS:
+        argv += ["--snapshotter", "native"]
+    for key, value in sorted(labels.items()):
+        argv += ["--node-label", "%s=%s" % (key, value)]
+    _run(argv, env=env)
+    # The binary lands in /usr/local/bin with the label of its directory. It needs its policy label to start.
+    if _selinux():
+        _run(["restorecon", "-v", "/usr/local/bin/k3s"])
+    init.start(SERVICE)
+    if DRY:
+        return
+    # A kube-proxy or CNI failure at start makes the agent exit, so restart it up to 3 times.
+    restarts = 0
+    for _ in range(60):
+        if "Successfully registered node" in init.logs(SERVICE):
+            return
+        if init.state(SERVICE) == "stopped" and restarts < 3:
+            restarts += 1
+            print("%s is not running, restart %d of 3" % (SERVICE, restarts), flush=True)
+            _load_kernel_modules()
+            init.restart(SERVICE)
+        time.sleep(5)
+    report = ""
+    for cmd in init.report(SERVICE) + [["sh", "-c", "uname -r; stat -f -c %%T %s; lsmod | head -n 20" % DATA_DIR],
+                                       ["sh", "-c", "dmesg | tail -n 15"]]:
+        done = _run(cmd, check=False)
+        report += "$ %s\n%s%s\n" % (" ".join(cmd), done.stdout, done.stderr)
+    sys.exit("failed: %s did not register within 5 minutes (init %s)\n%s" % (SERVICE, init.name, report))
 
 
 def report_active(url, node_id):

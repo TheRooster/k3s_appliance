@@ -12,7 +12,7 @@ FLAVOR=${FLAVOR:-lts}
 echo "=== deploy with ALPINE_FLAVOR=$FLAVOR"
 for n in 1 2 3 4; do copy_repo $n; d=$(rerun_flavor $n $FLAVOR); echo "admin$n: $d"; [ -n "$d" ] || { echo "FAIL admin$n run"; exit 1; }; done
 for n in 1 2 3 4; do
-  check "admin$n manifest kernel" "$(vm $n 'python3 -c "import json; print(json.load(open(\"/srv/ipxe/alpine/manifest.json\"))[\"arches\"][\"x86_64\"][\"kernel\"])"')" vmlinuz-$FLAVOR
+  check "admin$n image kernel" "$(vm $n 'ls /srv/ipxe/images/alpine/$(ls /srv/ipxe/images/alpine | sort -n | tail -1)/x86_64 | grep ^vmlinuz')" vmlinuz-$FLAVOR
   check "admin$n has the $FLAVOR modloop" "$(vm $n "test -s /srv/ipxe/alpine/x86_64/modloop-$FLAVOR && echo yes")" yes
   check "admin$n saved the flavor" "$(vm $n 'sudo grep -c "^ALPINE_FLAVOR='$FLAVOR'$" /var/lib/k8s-appliance/install/inputs')" 1
 done

@@ -18,7 +18,7 @@ from psycopg2.extras import Json
 
 from . import inventory, leases, pools, queue
 from .db import get_db
-from .validate import FS_CHOICES, HOSTNAME, OS_CHOICES, Invalid, check_mountpoint
+from .validate import FS_CHOICES, HOSTNAME, Invalid, check_mountpoint
 
 bp = Blueprint("nodes", __name__, url_prefix="/api/nodes")
 
@@ -70,7 +70,7 @@ def hostname_of(node_id, label, pre_config):
     that is still unconfigured has no name yet."""
     if label:
         return label
-    return "node-" + node_id[:8] if pre_config else None
+    return "node-" + node_id[:8] if pre_config is not None else None
 
 
 def _node_id(value):
@@ -85,9 +85,6 @@ def parse_pre_config(body, disks, used=frozenset()):
     which survive a reboot. used is the subset that another device uses, and a mount may not name one."""
     if not isinstance(body, dict):
         raise Invalid("JSON object required")
-    os_name = body.get("os")
-    if os_name not in OS_CHOICES:
-        raise Invalid("os must be one of: %s" % ", ".join(OS_CHOICES))
     mounts = body.get("mounts", [])
     if not isinstance(mounts, list) or len(mounts) > 64:
         raise Invalid("mounts must be a list of at most 64 entries")
@@ -108,7 +105,7 @@ def parse_pre_config(body, disks, used=frozenset()):
             raise Invalid("each disk and each mountpoint may appear once")
         seen_disks.add(disk), seen_points.add(point)
         clean.append({"disk": disk, "mountpoint": point, "fstype": fs})
-    return {"os": os_name, "mounts": clean}
+    return {"mounts": clean}
 
 
 def _disk_ids(hw):
@@ -136,9 +133,10 @@ def list_nodes():
         for n in nodes:
             # More than one name: the operator chooses. None: the default pool.
             n["pool_matches"] = pools.matching_pools(rules, n["current_mac"], n["vendor"], n["hw_facts"] or {})
-        # Worker removals and relabels of the last day, so a finished or failed one stays visible for a while.
+        # Worker removals, relabels and reboots of the last day, so a finished or failed one stays visible for a while.
         cur.execute("SELECT op_id, target, state, progress, message, created_at, target_name, kind FROM node_ops "
-                    "WHERE kind IN ('remove_worker', 'relabel_worker') AND created_at > now() - interval '1 day' "
+                    "WHERE kind IN ('remove_worker', 'relabel_worker', 'reboot_worker') "
+                    "AND created_at > now() - interval '1 day' "
                     "ORDER BY op_id DESC")
         ops = [dict(zip(("op_id", "node_id", "state", "progress", "message"), r[:5]), created_at=r[5].isoformat(),
                     name=r[6] or r[1], kind=r[7]) for r in cur.fetchall()]
@@ -241,18 +239,18 @@ def suggest_mounts(node):
     with db, db.cursor() as cur:
         cur.execute("SELECT hw_facts FROM worker_nodes WHERE node_id = %s", (node_id,))
         row = cur.fetchone() if node_id else None
-        cur.execute("SELECT os, mounts FROM node_pools WHERE name = %s", (pool,))
+        cur.execute("SELECT mounts FROM node_pools WHERE name = %s", (pool,))
         found = cur.fetchone()
     if row is None:
         return jsonify(error="unknown node"), 404
     if found is None:
         return jsonify(error="unknown pool"), 404
-    return jsonify(os=found[0], mounts=pools.suggest_mounts(found[1], (row[0] or {}).get("disks") or []))
+    return jsonify(mounts=pools.suggest_mounts(found[0], (row[0] or {}).get("disks") or []))
 
 
 @bp.post("/assign")
 def assign_pool():
-    """Give several waiting nodes a pool in one request: its OS, suggested mounts and the next pool
+    """Give several waiting nodes a pool in one request: its suggested mounts and the next pool
     hostname. A node with no disk for a template mount, or already configured, is skipped with a reason.
     The operator reboots the nodes afterwards."""
     body = request.get_json(silent=True)
@@ -265,7 +263,7 @@ def assign_pool():
     with db, db.cursor() as cur:
         found = None
         if isinstance(pool, str):
-            cur.execute("SELECT os, mounts FROM node_pools WHERE name = %s", (pool,))
+            cur.execute("SELECT mounts FROM node_pools WHERE name = %s", (pool,))
             found = cur.fetchone()
         if found is None:
             return jsonify(error="unknown pool"), 400
@@ -281,7 +279,7 @@ def assign_pool():
             if status != "pre_config" or existing is not None:
                 results.append({"node_id": node_id, "assigned": False, "reason": "the node is configured already"})
                 continue
-            mounts = pools.suggest_mounts(found[1], (hw or {}).get("disks") or [])
+            mounts = pools.suggest_mounts(found[0], (hw or {}).get("disks") or [])
             missing = [m["mountpoint"] for m in mounts if m["disk"] is None]
             if missing:
                 results.append({"node_id": node_id, "assigned": False,
@@ -289,7 +287,7 @@ def assign_pool():
                 continue
             name = next_pool_name(cur, pool)
             cur.execute("UPDATE worker_nodes SET pre_config = %s, label = %s, pool = %s, updated_at = now() "
-                        "WHERE node_id = %s", (Json({"os": found[0], "mounts": mounts}), name, pool, node_id))
+                        "WHERE node_id = %s", (Json({"mounts": mounts}), name, pool, node_id))
             results.append({"node_id": node_id, "assigned": True, "hostname": name})
     return jsonify(results=results)
 
@@ -309,19 +307,29 @@ def reboot_target(address, cidr, port):
 
 @bp.post("/<node>/reboot")
 def reboot(node):
+    """A node in discovery reboots through its listener. A joined node is drained and rebooted by a job on
+    it (generic worker ops plan, R5), which the join service of any admin node runs."""
     node_id = _node_id(node)
     db = get_db()
     with db, db.cursor() as cur:
         # The newest lease of the node's MAC. A worker cannot choose it, unlike the IP it reports.
         cur.execute("""SELECT w.status, (SELECT l.address FROM lease4 l WHERE l.state = 0 AND l.expire > now()
                               AND l.hwaddr = decode(replace(w.current_mac::text, ':', ''), 'hex')
-                              ORDER BY l.expire DESC LIMIT 1)
+                              ORDER BY l.expire DESC LIMIT 1), w.label, w.pre_config
                        FROM worker_nodes w WHERE w.node_id = %s""", (node_id,))
         row = cur.fetchone() if node_id else None
+    if row is not None and row[0] == "active":
+        try:
+            with db, db.cursor() as cur:
+                op_id = queue.insert_op(cur, "reboot_worker", node_id, session["user"],
+                                        target_name=hostname_of(node_id, row[2], row[3]))
+        except psycopg2.errors.UniqueViolation:
+            return jsonify(error="an operation on this node is already queued or running"), 409
+        return jsonify(op_id=op_id, node_id=node_id, state="requested"), 202
     if row is None:
         return jsonify(error="unknown node"), 404
     if row[0] != "pre_config":
-        return jsonify(error="the reboot listener exists only on pre_config nodes"), 409
+        return jsonify(error="a %s node cannot be rebooted. A lost node needs a power cycle" % row[0]), 409
     try:
         ip, port = reboot_target(row[1], current_app.config["INTERNAL_CIDR"], current_app.config["REBOOT_PORT"])
     except Invalid as exc:

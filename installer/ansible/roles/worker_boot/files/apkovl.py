@@ -1,8 +1,9 @@
-"""Build the generic Alpine overlay (apkovl): the default-services marker, the local.d hook that
-fetches and runs k8s_script=URL, the local service in the default runlevel, and /etc/apk/world.
+"""Build the generic Alpine overlay (apkovl): the default-services marker, the hook that fetches and runs
+k8s_script=URL with its OpenRC local.d wrapper, the local service in the default runlevel, and /etc/apk/world.
 Alpine's initramfs installs the packages in world (and alpine-base) before the system starts, so the
 node has the tools of the image contract (worker-images/README.md) and the bootstrap installs nothing.
-Usage: apkovl.py HOOK_FILE OUT_FILE PACKAGE... Same input gives the same bytes (tar and gzip mtime 0).
+Usage: apkovl.py HOOK_DIR OUT_FILE PACKAGE... HOOK_DIR is worker-images/hook, the files every image ships.
+Same input gives the same bytes (tar and gzip mtime 0).
 Prints "changed" when OUT_FILE got new content.
 """
 import gzip
@@ -20,13 +21,18 @@ with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz, tarfile.open(fileobj=
         info.uname = info.gname = "root"
         info.mtime = 0
         tar.addfile(info, io.BytesIO(data) if data is not None else None)
-    for d in ("etc", "etc/apk", "etc/local.d", "etc/runlevels", "etc/runlevels/default"):
+    for d in ("etc", "etc/apk", "etc/local.d", "etc/runlevels", "etc/runlevels/default", "usr", "usr/local",
+              "usr/local/sbin"):
         i = tarfile.TarInfo(d); i.type = tarfile.DIRTYPE; i.mode = 0o755; add(i)
     # Without this marker, Alpine's init skips its default boot services whenever an apkovl is
     # present. That includes modloop, so no kernel module (nf_tables, br_netfilter) would load.
     i = tarfile.TarInfo("etc/.default_boot_services"); i.mode = 0o644; add(i, b"")
-    body = open(hook, "rb").read()
-    i = tarfile.TarInfo("etc/local.d/k8s-appliance.start"); i.mode = 0o755; i.size = len(body); add(i, body)
+    for name, dest in (("k8s-appliance.start", "etc/local.d/"), ("k8s-appliance-hook", "usr/local/sbin/")):
+        body = open(os.path.join(hook, name), "rb").read()
+        i = tarfile.TarInfo(dest + name)
+        i.mode = 0o755
+        i.size = len(body)
+        add(i, body)
     world = "".join(p + "\n" for p in packages).encode()
     i = tarfile.TarInfo("etc/apk/world")
     i.mode = 0o644

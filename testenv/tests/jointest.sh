@@ -66,7 +66,8 @@ wait_until 300 "reconcilers ok on $HOST" "[ \"\$(psql1 \"select count(*) from co
 check "secrets identical" "$(aN 'sudo sh -c "cd /etc/k8s-appliance/secrets && sha256sum * | sha256sum"')" "$(a1 'sudo sh -c "cd /etc/k8s-appliance/secrets && sha256sum * | sha256sum"')"
 check "CA key identical (deprovision plan D1b)" "$(aN 'sudo sha256sum /etc/etcd/pki/ca.key')" "$(a1 'sudo sha256sum /etc/etcd/pki/ca.key')"
 check "admin UI cert identical" "$(aN 'sha256sum < /etc/k8s-appliance/tls/admin-ui.crt')" "$(a1 'sha256sum < /etc/k8s-appliance/tls/admin-ui.crt')"
-for f in alpine/manifest.json alpine/apkovl.tar.gz alpine/x86_64/vmlinuz-virt; do
+V=$(su_sql 1 "select max(version) from worker_images where name = 'alpine' and created_by = 'installer'")
+for f in images/alpine/$V/x86_64/vmlinuz-virt images/alpine/$V/x86_64/apkovl.tar.gz alpine/x86_64/vmlinuz-virt; do
   check "identical $f" "$(aN "curl -s http://$ADDR/ipxe/$f | sha256sum")" "$(a1 "curl -s http://10.10.0.2/ipxe/$f | sha256sum")"
 done
 check "boot.ipxe differs only by address" "$(aN "curl -s http://$ADDR/ipxe/boot.ipxe" | sed "s/$ADDR/X/g" | sha256sum)" "$(a1 'curl -s http://10.10.0.2/ipxe/boot.ipxe' | sed 's/10.10.0.2/X/g' | sha256sum)"

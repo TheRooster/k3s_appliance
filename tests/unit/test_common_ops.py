@@ -4,6 +4,7 @@ import types
 import uuid
 
 import pytest
+from app import bootstrap
 
 LIB = pathlib.Path(__file__).parents[2] / "templates" / "bootstrap"
 
@@ -12,9 +13,10 @@ LIB = pathlib.Path(__file__).parents[2] / "templates" / "bootstrap"
 def ops(monkeypatch, tmp_path):
     monkeypatch.setenv("BOOTSTRAP_DRY_RUN", "1")
     monkeypatch.setenv("BOOTSTRAP_FSTAB", str(tmp_path / "fstab"))
-    module = types.ModuleType("alpine_ops")
-    for name in ("common_ops.py", "alpine_ops.py"):       # joined the way the backend joins them
-        exec(compile((LIB / name).read_text(), name, "exec"), module.__dict__)
+    module = types.ModuleType("worker_ops")
+    exec(compile(bootstrap._library(str(LIB)), "worker_ops", "exec"), module.__dict__)  # joined as the backend joins it
+    # No udevadm: the device settle step is mdev -s, whatever the test host has.
+    monkeypatch.setattr(module.shutil, "which", lambda name: None)
     return module
 
 
@@ -56,7 +58,7 @@ def mount(ops, monkeypatch, text, holders=()):
 
     monkeypatch.setattr(ops, "_run", run)
     monkeypatch.setattr(ops, "_holders", lambda dev: list(holders))
-    monkeypatch.setattr(ops, "install_package", lambda name: calls.append(["apk", name]))
+    monkeypatch.setattr(ops, "require_tool", lambda command, package: calls.append(["need", package]))
     ops.write_fstab([{"disk": "partuuid:abc", "mountpoint": "/data", "fstype": "ext4"}])
     return calls
 
@@ -76,9 +78,9 @@ def test_an_empty_partition_gets_a_filesystem(ops, monkeypatch):
 
     monkeypatch.setattr(ops, "_run", run)
     monkeypatch.setattr(ops, "_holders", lambda dev: [])
-    monkeypatch.setattr(ops, "install_package", lambda name: calls.append(["apk", name]))
+    monkeypatch.setattr(ops, "require_tool", lambda command, package: calls.append(["need", package]))
     ops.write_fstab([{"disk": "partuuid:p-2", "mountpoint": "/data", "fstype": "ext4"}])
-    assert ["apk", "e2fsprogs"] in calls and ["mkfs.ext4", "/dev/disk-p-2"] in calls
+    assert ["need", "e2fsprogs"] in calls and ["mkfs.ext4", "/dev/disk-p-2"] in calls
 
 
 def test_a_device_with_a_filesystem_is_left_alone(ops, monkeypatch):
@@ -102,7 +104,7 @@ def test_a_used_device_is_never_formatted(ops, monkeypatch, info, holders, messa
 
     monkeypatch.setattr(ops, "_run", run)
     monkeypatch.setattr(ops, "_holders", lambda dev: holders)
-    monkeypatch.setattr(ops, "install_package", lambda name: calls.append(["apk", name]))
+    monkeypatch.setattr(ops, "require_tool", lambda command, package: calls.append(["need", package]))
     with pytest.raises(SystemExit, match=message):
         ops.write_fstab([{"disk": "partuuid:abc", "mountpoint": "/data", "fstype": "ext4"}])
     assert not any(c[0].startswith("mkfs") for c in calls)
@@ -245,7 +247,7 @@ def test_a_partitioned_disk_that_blkid_does_not_show_is_never_formatted(ops, mon
     monkeypatch.setattr(ops, "_run", run)
     monkeypatch.setattr(ops, "_holders", lambda dev: [])
     monkeypatch.setattr(ops, "_partitioned", lambda dev: True)
-    monkeypatch.setattr(ops, "install_package", lambda name: calls.append(["apk", name]))
+    monkeypatch.setattr(ops, "require_tool", lambda command, package: calls.append(["need", package]))
     with pytest.raises(SystemExit, match="has a partition table"):
         ops.write_fstab([{"disk": "sdb", "mountpoint": "/data", "fstype": "ext4"}])
     assert not any(c[0].startswith("mkfs") for c in calls)
@@ -283,7 +285,7 @@ def test_a_member_that_blkid_does_not_show_is_never_formatted(ops, monkeypatch):
     monkeypatch.setattr(ops, "_holders", lambda dev: [])
     monkeypatch.setattr(ops, "_partitioned", lambda dev: False)
     monkeypatch.setattr(ops, "_member_signature", lambda dev: "LVM2_member")
-    monkeypatch.setattr(ops, "install_package", lambda name: calls.append(["apk", name]))
+    monkeypatch.setattr(ops, "require_tool", lambda command, package: calls.append(["need", package]))
     with pytest.raises(SystemExit, match="LVM2_member"):
         ops.write_fstab([{"disk": "sdb", "mountpoint": "/data", "fstype": "ext4"}])
     assert not any(c[0].startswith("mkfs") for c in calls)
@@ -299,7 +301,7 @@ def activate(ops, monkeypatch, members, config="ARRAY /dev/md/a metadata=1.2 UUI
 
     monkeypatch.setattr(ops, "_run", run)
     monkeypatch.setattr(ops, "_volume_members", lambda: set(members))
-    monkeypatch.setattr(ops, "install_package", lambda name: calls.append(["apk", name]))
+    monkeypatch.setattr(ops, "require_tool", lambda command, package: calls.append(["need", package]))
     ops.activate_volumes()
     return calls
 
@@ -313,22 +315,22 @@ def test_an_array_is_assembled_before_the_volume_groups_start(ops, monkeypatch):
     monkeypatch.setattr(ops, "_write_if_changed", lambda path, text: written.append((path, text)))
     calls = activate(ops, monkeypatch, ["linux_raid_member", "LVM2_member"])
     names = [" ".join(c) for c in calls]
-    assert names.index("apk mdadm") < names.index("mdadm --examine --scan")
+    assert names.index("need mdadm") < names.index("mdadm --examine --scan")
     assemble = next(i for i, n in enumerate(names) if n.startswith("mdadm --assemble"))
     assert names.index("mdadm --examine --scan") < assemble < names.index("vgchange -ay")
-    assert "apk lvm2" in names and names[-1] == "mdev -s"
+    assert "need lvm2" in names and names[-1] == "mdev -s"
     assert written == [("/tmp/mdadm.conf", "ARRAY /dev/md/a metadata=1.2 UUID=1:2:3:4\n")]
 
 
 def test_a_volume_group_alone_needs_no_mdadm(ops, monkeypatch):
     names = [" ".join(c) for c in activate(ops, monkeypatch, ["LVM2_member"])]
-    assert "apk lvm2" in names and "vgchange -ay" in names
+    assert "need lvm2" in names and "vgchange -ay" in names
     assert not any("mdadm" in n for n in names)
 
 
 def test_an_array_alone_still_starts_the_volume_groups_that_may_sit_on_it(ops, monkeypatch):
     names = [" ".join(c) for c in activate(ops, monkeypatch, ["linux_raid_member"])]
-    assert "apk mdadm" in names and "vgchange -ay" in names
+    assert "need mdadm" in names and "vgchange -ay" in names
 
 
 def test_the_volume_modules_load_before_any_tool_runs(ops, monkeypatch):

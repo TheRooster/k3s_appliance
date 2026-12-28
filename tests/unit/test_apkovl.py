@@ -7,7 +7,7 @@ import tarfile
 
 ROOT = pathlib.Path(__file__).parents[2]
 SCRIPT = ROOT / "installer" / "ansible" / "roles" / "worker_boot" / "files" / "apkovl.py"
-HOOK = ROOT / "templates" / "worker" / "k8s-appliance.start"
+HOOK = ROOT / "worker-images" / "hook"
 
 
 def build(tmp_path, *packages):
@@ -28,7 +28,9 @@ def test_world_lists_each_package_once_in_order(tmp_path):
 
 def test_the_hook_and_the_default_services_marker_are_there(tmp_path):
     files = members(build(tmp_path, "curl"))
-    assert files["etc/local.d/k8s-appliance.start"] == HOOK.read_bytes()
+    assert files["etc/local.d/k8s-appliance.start"] == (HOOK / "k8s-appliance.start").read_bytes()
+    # The same hook file as in every operator image (generic worker ops plan, R6).
+    assert files["usr/local/sbin/k8s-appliance-hook"] == (HOOK / "k8s-appliance-hook").read_bytes()
     assert "etc/.default_boot_services" in files
     assert "etc/runlevels/default/local" in files
 

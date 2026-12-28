@@ -16,10 +16,22 @@ from .ansible import PLAY_INPUTS, build_inventory, joiner_priority, run_playbook
 from .db import admin_nodes
 from .errors import OpFailed
 from .etcd import etcd_unhealthy, etcdctl
-from .k8s import DRAIN_TIMEOUT, POWEROFF_WAIT, k8s_nodes, kubectl, kubectl_result, poweroff_job
+from .k8s import DRAIN_TIMEOUT, POWEROFF_WAIT, REBOOT_WAIT, boot_ids, host_job, k8s_nodes, kubectl, kubectl_result
 from .queue import _update, set_op, set_row
 
 log = logging.getLogger("admin-join")
+
+
+def drain(name):
+    """Cordon and drain one k3s node. A drain that cannot finish uncordons it and changes nothing."""
+    kubectl("cordon", name)
+    proc = subprocess.run([shutil.which("k3s") or "/usr/local/bin/k3s", "kubectl", "drain", name,
+                           "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=%ds" % DRAIN_TIMEOUT],
+                          capture_output=True, text=True, timeout=DRAIN_TIMEOUT + 60)
+    if proc.returncode != 0:
+        kubectl("uncordon", name, check=False)
+        raise OpFailed("drain of %s did not finish, the node stays in service: %s"
+                       % (name, (proc.stderr or proc.stdout).strip()[-800:]))
 
 
 def remove_worker(conn, me, op_id, node_id, force):
@@ -38,20 +50,12 @@ def remove_worker(conn, me, op_id, node_id, force):
     done = []
     for name, ready in k8s_nodes(node_id).items():
         set_op(conn, op_id, progress="draining %s" % name)
-        kubectl("cordon", name)
-        drain = subprocess.run([shutil.which("k3s") or "/usr/local/bin/k3s", "kubectl", "drain", name,
-                                "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=%ds" % DRAIN_TIMEOUT],
-                               capture_output=True, text=True, timeout=DRAIN_TIMEOUT + 60)
-        if drain.returncode != 0:
-            # The worker stays in service: a drain that cannot finish leaves nothing changed.
-            kubectl("uncordon", name, check=False)
-            raise OpFailed("drain of %s did not finish, the node stays in service: %s"
-                           % (name, (drain.stderr or drain.stdout).strip()[-800:]))
+        drain(name)
         job = "appliance-poweroff-%s" % node_id[:8]
         if ready:
             set_op(conn, op_id, progress="powering off %s" % name)
             kubectl("delete", "job", "-n", "kube-system", job, "--ignore-not-found")
-            kubectl("apply", "-f", "-", stdin=json.dumps(poweroff_job(job, name)))
+            kubectl("apply", "-f", "-", stdin=json.dumps(host_job(job, name, "poweroff")))
             end = time.monotonic() + POWEROFF_WAIT
             while k8s_nodes(node_id).get(name):
                 if time.monotonic() > end:
@@ -73,6 +77,36 @@ def remove_worker(conn, me, op_id, node_id, force):
     if row is None:
         what += " (its row was already gone)"
     return what + ("" if not done else ", k3s node %s powered off and deleted" % ", ".join(done))
+
+
+def reboot_worker(conn, me, op_id, node_id, force):
+    """Drain the worker, reboot it with a host job, wait for a new boot ID and Ready, then uncordon it.
+    The worker boots over the network and runs its bootstrap again, like after a power cut."""
+    node_id = str(uuid.UUID(node_id))
+    nodes = boot_ids(node_id)
+    if not nodes:
+        raise OpFailed("no k3s node carries this worker's id, so no reboot job can run on it")
+    for name, (ready, boot) in nodes.items():
+        if not ready:
+            raise OpFailed("%s is not Ready, so a reboot job cannot run on it" % name)
+        set_op(conn, op_id, progress="draining %s" % name)
+        drain(name)
+        job = "appliance-reboot-%s" % node_id[:8]
+        set_op(conn, op_id, progress="rebooting %s" % name)
+        kubectl("delete", "job", "-n", "kube-system", job, "--ignore-not-found")
+        kubectl("apply", "-f", "-", stdin=json.dumps(host_job(job, name, "reboot")))
+        end = time.monotonic() + REBOOT_WAIT
+        while True:
+            ready, now = boot_ids(node_id).get(name, (False, boot))
+            if ready and now != boot:
+                break
+            if time.monotonic() > end:
+                raise OpFailed("%s did not come back Ready with a new boot within %d s. It stays cordoned, "
+                               "see job %s in kube-system" % (name, REBOOT_WAIT, job))
+            time.sleep(5)
+        kubectl("delete", "job", "-n", "kube-system", job, "--ignore-not-found")
+        kubectl("uncordon", name)
+    return "%s rebooted and back in service" % ", ".join(sorted(nodes))
 
 
 def relabel_worker(conn, me, op_id, node_id, force):
@@ -417,7 +451,7 @@ def delete_manifest(conn, me, op_id, target, force):
 
 # kind -> function(conn, me, op_id, target, force) that returns the done message or raises OpFailed.
 OP_HANDLERS = {"remove_worker": remove_worker, "remove_admin": remove_admin, "cleanup_join": cleanup_join,
-               "relabel_worker": relabel_worker, "apply_manifest": apply_manifest,
+               "relabel_worker": relabel_worker, "reboot_worker": reboot_worker, "apply_manifest": apply_manifest,
                "delete_manifest": delete_manifest, "deploy_app": deploy_app, "delete_app": delete_app}
 
 

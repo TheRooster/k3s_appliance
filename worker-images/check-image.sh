@@ -53,11 +53,13 @@ any_file "$root/etc/ssl/certs/ca-certificates.crt" "$root/etc/pki/tls/certs/ca-b
 
 [ -x "$root/usr/local/sbin/k8s-appliance-hook" ]; report k8s-appliance-hook $?
 
+# systemd starts the hook through the enabled unit, OpenRC through the local.d wrapper and the local service.
 enabled=1
 for l in "$root"/etc/systemd/system/*.wants/k8s-appliance.service; do
   [ -L "$l" ] && enabled=0
 done
-report k8s-appliance.service-enabled $enabled
+[ -x "$root/etc/local.d/k8s-appliance.start" ] && [ -e "$root/etc/runlevels/default/local" ] && enabled=0
+report hook-enabled $enabled
 
 if grep -q '^SELINUX=enforcing' "$root/etc/selinux/config" 2>/dev/null; then
   found=1

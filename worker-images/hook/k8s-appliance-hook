@@ -1,10 +1,15 @@
 #!/bin/sh
-# Fetches the script named by k8s_script=URL on the kernel command line and runs it.
+# Fetches the script named by k8s_script=URL on the kernel command line and runs it: discover.sh on a node in
+# discovery, the per-node bootstrap script after pre-config. Every image runs this file: systemd through
+# k8s-appliance.service, OpenRC through k8s-appliance.start. POSIX sh, with curl or wget.
 URL="$(sed -n 's/.*k8s_script=\([^ ]*\).*/\1/p' /proc/cmdline)"
 [ -n "$URL" ] || { echo "no k8s_script on the kernel command line"; exit 0; }
+if command -v curl >/dev/null; then fetch() { curl -sf -o "$1" "$2"; }; else fetch() { wget -q -O "$1" "$2"; }; fi
+# The bootstrap script holds the join token, so only root reads it.
 umask 077
-until curl -sf -o /run/k8s-script "$URL"; do echo "fetch of $URL failed, retrying"; sleep 5; done
-echo "fetched the bootstrap script"
+until fetch /run/k8s-script "$URL"; do echo "fetch of $URL failed, retrying"; sleep 5; done
+echo "fetched $URL"
 umask 022
+# The bootstrap script is Python. The discovery script is plain sh.
 if head -n 1 /run/k8s-script | grep -q python; then exec python3 /run/k8s-script; fi
 exec sh /run/k8s-script

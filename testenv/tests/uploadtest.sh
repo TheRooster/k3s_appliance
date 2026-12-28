@@ -21,9 +21,11 @@ import hashlib, os
 def f(n, s=None):
     return {"name": n, "size": os.path.getsize(os.path.join(img, n)),
             "sha256": s or hashlib.sha256(open(os.path.join(img, n), "rb").read()).hexdigest()}
-print(json.dumps({"name": "uptest", "kernel_args": open(os.path.join(img, "kernel-args")).read().strip(),
-                  "arches": {"aarch64": {"kernel": f("vmlinuz"), "initrd": f("initrd", initrd_sum or None),
-                                         "root": f("root.squashfs")}}}))
+# Images built before R3 of specs/generic-worker-ops-plan.md name the root {root_url}.
+args = open(os.path.join(img, "kernel-args")).read().strip().replace("{root_url}", "{url:root}")
+print(json.dumps({"name": "uptest", "kernel_args": args,
+                  "arches": {"aarch64": {"files": {"kernel": f("vmlinuz"), "initrd": f("initrd", initrd_sum or None),
+                                         "root": f("root.squashfs")}}}}))
 EOF
 }
 # upload ID ROLE FILE: send FILE in 8 MB chunks, print the last status
@@ -58,11 +60,13 @@ check "login" "$(login)" 200
 # A JSON body with a comma goes in a variable: bash 3.2 (macOS) brace-expands it inside "$(...)".
 body="{\"name\": \"$POOL\", \"os\": \"alpine\"}"
 check "create pool" "$(code -X POST -d "$body" $U/api/pools)" 201
+DEFAULT=$(sql "select image_id from node_pools where name = 'kube'")
+check "a new pool gets the default pool's image" "$(sql "select image_id from node_pools where name = '$POOL'")" "$DEFAULT"
 
 echo "=== refusals before any upload"
 body=$(declare_body '' | python3 -c 'import json,sys; b=json.load(sys.stdin); b["kernel_args"]="a=${x}"; print(json.dumps(b))')
 check "kernel_args with \$" "$(api -X POST -d "$body" $U/api/images | json '["error"]')" "kernel_args may not hold \$, which iPXE expands"
-check "no free space" "$(declare_body '' | python3 -c 'import json,sys; b=json.load(sys.stdin); b["arches"]["aarch64"]["root"]["size"]=2**50; print(json.dumps(b))' \
+check "no free space" "$(declare_body '' | python3 -c 'import json,sys; b=json.load(sys.stdin); b["arches"]["aarch64"]["files"]["root"]["size"]=2**50; print(json.dumps(b))' \
   | code -X POST -d @- $U/api/images)" 507
 # Valid JSON padded to 100 KB: the pool exists afterwards only if the 64 KB limit is gone.
 { printf '{"name": "uppool2", "os": "alpine"}'; head -c 102400 /dev/zero | tr '\0' ' '; } > $S/big.json
@@ -104,7 +108,8 @@ check "assign good" "$(code -X PUT -d "{\"image_id\": $GOOD}" $U/api/pools/$POOL
 check "pool image" "$(sql "select image_id from node_pools where name = '$POOL'")" "$GOOD"
 check "delete assigned" "$(code -X DELETE $U/api/images/$GOOD)" 409
 check "list shows the pool" "$(api $U/api/images | python3 -c "import json,sys; print([i['pools'] for i in json.load(sys.stdin)['images'] if i['id'] == $GOOD][0])")" "['$POOL']"
-check "unassign" "$(code -X PUT -d '{"image_id": null}' $U/api/pools/$POOL/image)" 200
+check "no image refused" "$(code -X PUT -d '{"image_id": null}' $U/api/pools/$POOL/image)" 400
+check "back to the default image" "$(code -X PUT -d "{\"image_id\": $DEFAULT}" $U/api/pools/$POOL/image)" 200
 check "delete broken" "$(code -X DELETE $U/api/images/$BAD)" 204
 check "delete good" "$(code -X DELETE $U/api/images/$GOOD)" 204
 check "files gone" "$(vm 1 "sudo ls -d /srv/ipxe/images/$NAME /srv/ipxe/images/.staging/$GOOD /srv/ipxe/images/.staging/$BAD 2>/dev/null")" ""
@@ -112,7 +117,7 @@ check "rows gone" "$(sql "select count(*) from worker_images where name = '$NAME
 
 echo "=== audit"
 check "audit rows" "$(sql "select string_agg(action, ' ' order by audit_id) from audit_log where audit_id > $A0 and (object like 'image $NAME%' or object = 'pool $POOL')")" \
-  "image_create image_finish image_create image_assign image_unassign image_delete image_delete"
+  "image_create image_finish image_create image_assign image_assign image_delete image_delete"
 check "audit user" "$(sql "select distinct username from audit_log where audit_id > $A0 and object like 'image $NAME%'")" admin
 code -X DELETE $U/api/pools/$POOL >/dev/null
 echo "ALL PASS"

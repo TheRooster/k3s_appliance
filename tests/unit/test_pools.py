@@ -112,8 +112,7 @@ def test_parse_pool_needs_a_dns_label_name_only_when_creating():
     for bad in ({}, {"name": "Rack"}, {"name": "a_b"}, {"name": "a" * 64}):
         with pytest.raises(pools.Invalid):
             pools.parse_pool(bad, creating=True)
-    with pytest.raises(pools.Invalid):
-        pools.parse_pool({"name": "x", "os": "windows"}, creating=True)
+    assert "os" not in pools.parse_pool({"name": "x", "os": "windows"}, creating=True)
 
 
 # Devices as discover.sh reports them since partitions, volumes and arrays are listed too.

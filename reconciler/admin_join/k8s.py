@@ -1,4 +1,4 @@
-"""k3s kubectl calls and the poweroff job."""
+"""k3s kubectl calls and the host jobs (poweroff, reboot)."""
 import json
 import os
 import shutil
@@ -12,6 +12,8 @@ POWEROFF_IMAGE = os.environ.get("POWEROFF_IMAGE", "docker.io/library/busybox:1.3
                                 "a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec")
 DRAIN_TIMEOUT = int(os.environ.get("DRAIN_TIMEOUT", "300"))
 POWEROFF_WAIT = int(os.environ.get("POWEROFF_WAIT", "300"))
+# A rebooted worker boots over the network and joins again (generic worker ops plan, R5).
+REBOOT_WAIT = int(os.environ.get("REBOOT_WAIT", "900"))
 
 
 def kubectl(*args, stdin=None, check=True, timeout=60):
@@ -42,16 +44,25 @@ def k8s_nodes(node_id):
                                        for c in i["status"].get("conditions", [])) for i in items}
 
 
-def poweroff_job(name, node):
+def boot_ids(node_id):
+    """Return {name: (ready, bootID)} for the k3s nodes that carry this worker's node-id label."""
+    items = json.loads(kubectl("get", "nodes", "-l", "%s=%s" % (NODE_LABEL, node_id), "-o", "json"))["items"]
+    return {i["metadata"]["name"]: (any(c["type"] == "Ready" and c["status"] == "True"
+                                        for c in i["status"].get("conditions", [])),
+                                    i["status"].get("nodeInfo", {}).get("bootID"))
+            for i in items}
+
+
+def host_job(name, node, command):
     """A Job pinned to the node (nodeName skips the scheduler, so the cordon does not stop it) that
-    powers the host off from the host's own namespaces."""
+    runs command (poweroff or reboot) in the host's own namespaces. Every init system has both commands."""
     return {
         "apiVersion": "batch/v1", "kind": "Job",
-        "metadata": {"name": name, "namespace": "kube-system", "labels": {"app": "appliance-poweroff"}},
+        "metadata": {"name": name, "namespace": "kube-system", "labels": {"app": "appliance-" + command}},
         "spec": {"backoffLimit": 0, "ttlSecondsAfterFinished": 600, "template": {"spec": {
             "nodeName": node, "hostPID": True, "restartPolicy": "Never",
             "tolerations": [{"operator": "Exists"}],
-            "containers": [{"name": "poweroff", "image": POWEROFF_IMAGE,
-                            "command": ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "poweroff"],
+            "containers": [{"name": command, "image": POWEROFF_IMAGE,
+                            "command": ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", command],
                             "securityContext": {"privileged": True}}]}}},
     }

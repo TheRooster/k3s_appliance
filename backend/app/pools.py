@@ -11,7 +11,7 @@ from psycopg2.extras import Json
 
 from . import audit, queue
 from .db import get_db
-from .validate import FS_CHOICES, HOSTNAME, OS_CHOICES, Invalid, check_mountpoint
+from .validate import FS_CHOICES, HOSTNAME, Invalid, check_mountpoint
 
 bp = Blueprint("pools", __name__, url_prefix="/api/pools")
 
@@ -119,9 +119,6 @@ def parse_pool(body, creating):
         if not isinstance(name, str) or not HOSTNAME.fullmatch(name):
             raise Invalid("name must be one lowercase DNS label: letters, digits and dashes, 63 characters at most")
         out["name"] = name
-    out["os"] = body.get("os", "alpine")
-    if out["os"] not in OS_CHOICES:
-        raise Invalid("os must be one of: %s" % ", ".join(OS_CHOICES))
     out["labels"] = parse_labels(body.get("labels", {}))
     out["rules"] = parse_rules(body.get("rules", {}))
     out["mounts"] = parse_mount_template(body.get("mounts", []))
@@ -220,11 +217,15 @@ def suggest_mounts(template, disks):
     return out
 
 
-COLUMNS = "name, os, labels, rules, mounts, (SELECT count(*) FROM worker_nodes w WHERE w.pool = p.name)"
+# The image of the pool decides the operating system of its nodes.
+COLUMNS = ("name, labels, rules, mounts, (SELECT count(*) FROM worker_nodes w WHERE w.pool = p.name), "
+           "p.image_id, (SELECT i.name FROM worker_images i WHERE i.image_id = p.image_id) AS image_name, "
+           "(SELECT i.version FROM worker_images i WHERE i.image_id = p.image_id) AS image_version")
 
 
 def _row(r):
-    return {"name": r[0], "os": r[1], "labels": r[2], "rules": r[3], "mounts": r[4], "nodes": r[5]}
+    image = {"id": r[5], "name": r[6], "version": r[7]} if r[5] is not None else None
+    return {"name": r[0], "labels": r[1], "rules": r[2], "mounts": r[3], "nodes": r[4], "image": image}
 
 
 @bp.get("")
@@ -244,9 +245,11 @@ def create_pool():
     db = get_db()
     try:
         with db, db.cursor() as cur:
-            cur.execute("INSERT INTO node_pools (name, os, labels, rules, mounts) VALUES (%s, %s, %s, %s, %s) "
-                        "RETURNING name, os, labels, rules, mounts, 0",
-                        (pool["name"], pool["os"], Json(pool["labels"]), Json(pool["rules"]), Json(pool["mounts"])))
+            # A new pool boots the image of the default pool until an operator assigns another.
+            cur.execute("INSERT INTO node_pools AS p (name, labels, rules, mounts, image_id) "
+                        "VALUES (%s, %s, %s, %s, (SELECT image_id FROM node_pools WHERE name = %s)) RETURNING "
+                        + COLUMNS, (pool["name"], Json(pool["labels"]), Json(pool["rules"]), Json(pool["mounts"]),
+                                    DEFAULT_POOL))
             return jsonify(pool=_row(cur.fetchone())), 201
     except psycopg2.errors.UniqueViolation:
         return jsonify(error="pool %s exists already" % pool["name"]), 409
@@ -264,8 +267,8 @@ def edit_pool(name):
         old = cur.fetchone()
         if old is None:
             return jsonify(error="unknown pool"), 404
-        cur.execute("UPDATE node_pools p SET os = %s, labels = %s, rules = %s, mounts = %s WHERE name = %s RETURNING "
-                    + COLUMNS, (pool["os"], Json(pool["labels"]), Json(pool["rules"]), Json(pool["mounts"]), name))
+        cur.execute("UPDATE node_pools p SET labels = %s, rules = %s, mounts = %s WHERE name = %s RETURNING "
+                    + COLUMNS, (Json(pool["labels"]), Json(pool["rules"]), Json(pool["mounts"]), name))
         row = _row(cur.fetchone())
         relabeled = 0
         if old[0] != pool["labels"]:
@@ -298,12 +301,12 @@ def delete_pool(name):
 
 @bp.put("/<name>/image")
 def assign_image(name):
-    """Sets the worker image of a pool: a ready version, or null for the built-in Alpine boot. Members get it at
-    their next boot, and nothing reboots now."""
+    """Sets the worker image of a pool to a ready version. Every pool has one: built-in Alpine is a version like
+    the others. Members get it at their next boot, and nothing reboots now."""
     body = request.get_json(silent=True)
-    image_id = body.get("image_id", False) if isinstance(body, dict) else False
-    if image_id is not None and (isinstance(image_id, bool) or not isinstance(image_id, int)):
-        return jsonify(error="image_id must be the id of a ready image, or null for Alpine"), 400
+    image_id = body.get("image_id") if isinstance(body, dict) else None
+    if isinstance(image_id, bool) or not isinstance(image_id, int):
+        return jsonify(error="image_id must be the id of a ready image"), 400
     db = get_db()
     with db, db.cursor() as cur:
         cur.execute("SELECT image_id FROM node_pools WHERE name = %s FOR UPDATE", (name,))
@@ -311,10 +314,6 @@ def assign_image(name):
         if old is None:
             return jsonify(error="unknown pool"), 404
         detail = {"image_id": image_id, "previous_image_id": old[0]}
-        if image_id is None:
-            cur.execute("UPDATE node_pools SET image_id = NULL WHERE name = %s", (name,))
-            audit.record(cur, "image_unassign", "pool " + name, detail)
-            return jsonify(pool=name, image_id=None)
         # FOR SHARE holds off a delete of the version until this commits.
         cur.execute("SELECT name, version, state FROM worker_images WHERE image_id = %s FOR SHARE", (image_id,))
         image = cur.fetchone()

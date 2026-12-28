@@ -1,6 +1,6 @@
 ---
-# Step 16: bootstrap script generation. The operation library for the backend, and the alpine and
-# systemd templates in config_templates (app bootstrap-script).
+# Step 16: bootstrap script generation. The operation library for the backend, and the bootstrap
+# template in config_templates (app bootstrap-script, version default).
 - name: Create the operation library directory
   ansible.builtin.file:
     path: /opt/k8s-appliance/bootstrap
@@ -15,6 +15,23 @@
   with_fileglob: "{{ repo_dir }}/templates/bootstrap/*_ops.py"
   notify: Restart backend
 
+# The backend sends every *_ops.py it finds, so a file that left the repository (alpine_ops.py) must go too.
+- name: Find the installed operation library files
+  ansible.builtin.find:
+    paths: /opt/k8s-appliance/bootstrap
+    patterns: "*_ops.py"
+  register: bootstrap_installed
+
+- name: Remove operation library files that are not in the repository
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ bootstrap_installed.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  when: not (repo_dir ~ '/templates/bootstrap/' ~ (item.path | basename)) is file
+  notify: Restart backend
+
 - name: Create the directory of stored template copies
   ansible.builtin.file:
     path: "{{ appliance_etc_dir }}/templates"
@@ -22,34 +39,38 @@
     mode: "0755"
 
 # Stored when the repository version differs from the copy stored last time. The copy is
-# written after the store, so a failed store runs again on the next run. alpine serves the
-# built-in boot, systemd serves the nodes of pools with an operator image.
-- name: Compare the bootstrap templates with the copies stored last time
+# written after the store, so a failed store runs again on the next run. Every node gets this one
+# template. The store also removes the rows of the per-OS templates (alpine, systemd) it replaces.
+- name: Compare the bootstrap template with the copy stored last time
   ansible.builtin.command: >-
-    cmp -s {{ repo_dir }}/templates/bootstrap/{{ item }}.j2 {{ appliance_etc_dir }}/templates/bootstrap-{{ item }}.j2
-  loop: [alpine, systemd]
+    cmp -s {{ repo_dir }}/templates/bootstrap/bootstrap.j2 {{ appliance_etc_dir }}/templates/bootstrap-default.j2
   register: bootstrap_cmp
   changed_when: false
   failed_when: false
   check_mode: false
 
-- name: Store the bootstrap templates
+- name: Store the bootstrap template
   ansible.builtin.shell: |
-    python3 - {{ repo_dir }}/templates/bootstrap/{{ item.item }}.j2 {{ item.item }} <<'PY'
+    python3 - {{ repo_dir }}/templates/bootstrap/bootstrap.j2 <<'PY'
     import os, sys
     import psycopg2
     from appliance_common.pipeline import set_template
-    set_template(psycopg2.connect(os.environ["ADMIN_DSN"]), "bootstrap-script", sys.argv[2], open(sys.argv[1]).read())
+    conn = psycopg2.connect(os.environ["ADMIN_DSN"])
+    set_template(conn, "bootstrap-script", "default", open(sys.argv[1]).read())
+    with conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM config_templates WHERE app_name = 'bootstrap-script' AND app_version IN ('alpine', 'systemd')")
     PY
   environment: "{{ pg_env | combine({'ADMIN_DSN': 'dbname=' ~ app_db_name, 'PYTHONPATH': appliance_lib_dir}) }}"
-  loop: "{{ bootstrap_cmp.results }}"
-  loop_control:
-    label: "{{ item.item }}"
-  when: item.rc != 0
+  when: bootstrap_cmp.rc != 0
 
-- name: Record the stored templates
+- name: Record the stored template
   ansible.builtin.copy:
-    src: "{{ repo_dir }}/templates/bootstrap/{{ item }}.j2"
-    dest: "{{ appliance_etc_dir }}/templates/bootstrap-{{ item }}.j2"
+    src: "{{ repo_dir }}/templates/bootstrap/bootstrap.j2"
+    dest: "{{ appliance_etc_dir }}/templates/bootstrap-default.j2"
     mode: "0644"
+
+- name: Remove the copies of the per-OS templates
+  ansible.builtin.file:
+    path: "{{ appliance_etc_dir }}/templates/bootstrap-{{ item }}.j2"
+    state: absent
   loop: [alpine, systemd]

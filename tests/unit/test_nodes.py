@@ -10,8 +10,13 @@ def mount(point="/data", disk="uuid:aa-11"):
 
 
 def test_parse_pre_config_defaults_to_ext4():
-    out = nodes.parse_pre_config({"os": "alpine", "mounts": [mount()]}, {"uuid:aa-11"})
-    assert out == {"os": "alpine", "mounts": [{"disk": "uuid:aa-11", "mountpoint": "/data", "fstype": "ext4"}]}
+    out = nodes.parse_pre_config({"mounts": [mount()]}, {"uuid:aa-11"})
+    assert out == {"mounts": [{"disk": "uuid:aa-11", "mountpoint": "/data", "fstype": "ext4"}]}
+
+
+def test_the_pool_image_decides_the_os_so_pre_config_drops_an_os_key():
+    # Clients from before R4 of specs/generic-worker-ops-plan.md still send "os".
+    assert nodes.parse_pre_config({"os": "alpine", "mounts": []}, set()) == {"mounts": []}
 
 
 @pytest.mark.parametrize("mounts", [
@@ -24,7 +29,7 @@ def test_parse_pre_config_defaults_to_ext4():
 ])
 def test_parse_pre_config_refuses_bad_mounts(mounts):
     with pytest.raises(nodes.Invalid):
-        nodes.parse_pre_config({"os": "alpine", "mounts": mounts}, {"uuid:aa-11"})
+        nodes.parse_pre_config({"mounts": mounts}, {"uuid:aa-11"})
 
 
 def test_reboot_target_accepts_the_worker_pool():
@@ -45,7 +50,7 @@ def test_hostname_is_the_label_when_set():
 
 
 def test_hostname_of_a_node_configured_before_hostnames_is_node_and_the_id():
-    assert nodes.hostname_of(ID, None, {"os": "alpine"}) == "node-0b7a1c52"
+    assert nodes.hostname_of(ID, None, {}) == "node-0b7a1c52"
 
 
 def test_hostname_of_an_unconfigured_node_is_none():
@@ -84,12 +89,12 @@ def test_disk_ids_of_the_reported_hardware():
 def test_parse_pre_config_takes_partitions_volumes_and_arrays():
     ids = {"partuuid:p-1", "lv:vg0-data", "md:48785113c8c535319b6975118a35385a", "uuid:u-2", "serial:S1"}
     mounts = [{"disk": d, "mountpoint": "/m%d" % i} for i, d in enumerate(sorted(ids))]
-    assert [m["disk"] for m in nodes.parse_pre_config({"os": "alpine", "mounts": mounts}, ids)["mounts"]] == sorted(ids)
+    assert [m["disk"] for m in nodes.parse_pre_config({"mounts": mounts}, ids)["mounts"]] == sorted(ids)
 
 
 def test_parse_pre_config_refuses_a_device_that_another_device_uses():
     ids = {"serial:S1", "partuuid:p-1"}
-    body = {"os": "alpine", "mounts": [{"disk": "serial:S1", "mountpoint": "/data"}]}
+    body = {"mounts": [{"disk": "serial:S1", "mountpoint": "/data"}]}
     with pytest.raises(nodes.Invalid, match="serial:S1 has partitions or is part of another device"):
         nodes.parse_pre_config(body, ids, used={"serial:S1"})
     body["mounts"][0]["disk"] = "partuuid:p-1"
