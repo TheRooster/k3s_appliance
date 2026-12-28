@@ -19,16 +19,20 @@
       udhcpc -i "$i" -n -q -t 5 && break
     done
   fi
+  # The initramfs DHCP client exits after its first lease. The networking service keeps a client running on
+  # the interface of the default route, so the lease is renewed.
+  i="$(ip -o route show default | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)"
+  if [ -n "$i" ]; then
+    printf 'auto lo\niface lo inet loopback\n\nauto %s\niface %s inet dhcp\n' "$i" "$i" > /etc/network/interfaces
+    rc-service networking start || say "networking did not start on $i"
+  fi
 
   # The script holds the join token, so only root reads it.
   until (umask 077; wget -q -O /tmp/k8s-script "$URL"); do say "fetch of $URL failed, retrying"; sleep 5; done
   say "fetched $URL"
 
-  # The bootstrap script is Python. The discovery script is plain sh.
-  if head -n 1 /tmp/k8s-script | grep -q python; then
-    until apk add --no-cache python3; do say "apk add python3 failed, retrying"; sleep 5; done
-    exec python3 /tmp/k8s-script
-  fi
+  # The bootstrap script is Python. The discovery script is plain sh. python3 comes from /etc/apk/world.
+  if head -n 1 /tmp/k8s-script | grep -q python; then exec python3 /tmp/k8s-script; fi
   exec sh /tmp/k8s-script
 ) &
 exit 0

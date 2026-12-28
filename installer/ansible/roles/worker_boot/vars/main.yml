@@ -4,6 +4,8 @@ alpine_mirror_final: "{{ alpine_mirror | default('https://dl-cdn.alpinelinux.org
 # The release the workers boot, and the sha256 of its netboot files (releases/<arch>/netboot-<version>/).
 # To upgrade, change the version and every sum.
 alpine_version: 3.25.0
+# The tools of the image contract (worker-images/README.md). Alpine's initramfs installs them at every boot.
+alpine_world_packages: [python3, curl, iptables, ip6tables, e2fsprogs, xfsprogs, lvm2, mdadm]
 alpine_branch: "v{{ alpine_version.split('.')[:2] | join('.') }}"
 alpine_sha256:
   x86_64/vmlinuz-lts: 3e078e6264441e019e9ed1ca55ef0cfab0bc8903e583fa52d018638e811cf8ea

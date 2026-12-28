@@ -56,6 +56,20 @@ Out of scope: the admin installer branches on `os_family` in 10 places for Debia
 5. **R5: reboot for every configured node, 1 to 2 days (decision 4).** Add the drain and reboot job for active nodes. Verify: an active Debian node and an active Alpine node reboot from the API and rejoin.
 6. **R6: one hook, 1 day.** One hook script (POSIX sh, curl or wget), the systemd unit and the OpenRC `local.d` wrapper. The apkovl and the image hook bundle ship the same file, so discovery uses it too. Verify: discovery and a join on Alpine and Debian.
 
+## R1 results (2026-12-27)
+`imagejointest.sh` with `IMG=builtin` passed on one admin node, an arm64 worker with 4 GB and one disk, before and after R1.
+
+| Measure | Before R1 | After R1 |
+|---|---|---|
+| Ready after the pre-config reboot | 102 s | 61 s |
+| Back after a reset | 73 s | 52 s |
+| Memory available after the join | 3247 MB | 3251 MB |
+
+- The initramfs installs the 8 packages of `alpine_world_packages` in about 10 s at every boot, and the bootstrap then installs nothing.
+- The memory cost is 0. The bootstrap installed the same tools before, except mdadm and lvm2 on nodes without volumes.
+- The hook writes `/etc/network/interfaces` for the interface of the default route and starts `networking`, so a udhcpc keeps the lease on discovery nodes too. The apkovl cannot hold that file, because the interface name is known only at boot. No hostname file either: the bootstrap sets the name per node.
+- `configure_network` in `alpine_ops.py` and `PACKAGES` in `bootstrap.py` now change nothing on Alpine. R2 removes them.
+
 ## Order with the worker images plan
 Do R1 to R4 before plan step 6 (replication) and step 8 (UI). Replication then copies built-in Alpine like any other image. The UI is then built once, with no OS select. R5 and R6 can follow step 6.
 

@@ -3,6 +3,7 @@
 # worker with one blank disk into that pool, and check the join, the disk mount, the tmpfs data directory, a reboot
 # and the deprovision. Stops at the first failure.
 # IMG is a recipe's output directory, ARCH its architecture (aarch64 or x86_64), ROOT the name of its root file.
+# IMG=builtin uploads nothing and boots the pool on built-in Alpine.
 # Example: IMG=testenv/.state/images/rocky9-arm64 testenv/tests/imagejointest.sh
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
@@ -10,7 +11,7 @@ sql() { su_sql 1 "$1"; }
 IMG=${IMG:-$S/images/debian13-arm64} ARCH=${ARCH:-aarch64} ROOT=${ROOT:-root.squashfs}
 NAME=jointest POOL=imgpool CHUNK=$((8 * 1024 * 1024))
 MAC=52:54:00:00:05:01 W=3
-for f in vmlinuz initrd $ROOT kernel-args; do [ -f "$IMG/$f" ] || { echo "FAIL no $IMG/$f"; exit 1; }; done
+[ "$IMG" = builtin ] || for f in vmlinuz initrd $ROOT kernel-args; do [ -f "$IMG/$f" ] || { echo "FAIL no $IMG/$f"; exit 1; }; done
 code() { api -o /dev/null -w '%{http_code}' "$@"; }
 json() { python3 -c "import json,sys; print(json.load(sys.stdin)$1)"; }
 row() { sql "select $1 from worker_nodes where current_mac = '$MAC'"; }
@@ -47,6 +48,7 @@ kc delete node -l appliance/pool=$POOL --ignore-not-found >/dev/null
 
 echo "=== upload and assign"
 check "login" "$(login)" 200
+if [ "$IMG" != builtin ]; then
 r=$(python3 - "$IMG" "$ARCH" "$ROOT" "$NAME" <<'EOF' | api -X POST -d @- $U/api/images
 import hashlib, json, os, sys
 img, arch, root, name = sys.argv[1:]
@@ -61,9 +63,10 @@ ID=$(echo "$r" | json '["id"]') || { echo "FAIL create: $r"; exit 1; }
 for x in "kernel vmlinuz" "initrd initrd" "root $ROOT"; do set -- $x
   check "upload $1" "$(upload "$ID" "$1" "$IMG/$2")" 200; done
 check "finish" "$(code -X POST $U/api/images/$ID/finish)" 200
+fi
 body="{\"name\": \"$POOL\", \"os\": \"alpine\"}"
 check "create pool" "$(code -X POST -d "$body" $U/api/pools)" 201
-check "assign" "$(code -X PUT -d "{\"image_id\": $ID}" $U/api/pools/$POOL/image)" 200
+[ "$IMG" = builtin ] || check "assign" "$(code -X PUT -d "{\"image_id\": $ID}" $U/api/pools/$POOL/image)" 200
 
 echo "=== discovery"
 EFI=""; [ "$ARCH" = aarch64 ] && EFI=$S/ipxe-arm64.efi
@@ -98,7 +101,7 @@ spec:
   - name: probe
     image: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
     securityContext: {privileged: true}
-    command: [nsenter, -t, "1", -m, -u, --, sh, -c, 'echo "data=$(findmnt -no FSTYPE /data) rancher=$(findmnt -no FSTYPE /var/lib/rancher) host=$(cat /proc/sys/kernel/hostname) selinux=$(cat /sys/fs/selinux/enforce 2>/dev/null || echo none) denied=$(dmesg | grep -c "avc:  denied")"']
+    command: [nsenter, -t, "1", -m, -u, --, sh, -c, 'echo "data=$(awk "\$2 == \"/data\" {print \$3}" /proc/mounts) rancher=$(stat -f -c %T /var/lib/rancher) mem=$(awk "/MemAvailable/ {print int(\$2 / 1024)}" /proc/meminfo)MB dhcp=$(pgrep -x udhcpc >/dev/null && echo udhcpc || echo none) host=$(cat /proc/sys/kernel/hostname) selinux=$(cat /sys/fs/selinux/enforce 2>/dev/null || echo none) denied=$(dmesg | grep -c "avc:  denied")"']
 EOF
   wait_until 300 "probe pod done" "[ \"\$(kc get pod imgprobe -o jsonpath='{.status.phase}')\" = Succeeded ]"
   kc logs imgprobe
@@ -107,6 +110,8 @@ P=$(probe); echo "probe: $P"
 check "disk mounted" "$(echo "$P" | grep -o 'data=[a-z0-9]*')" data=ext4
 check "data dir on tmpfs" "$(echo "$P" | grep -o 'rancher=[a-z0-9]*')" rancher=tmpfs
 check "hostname" "$(echo "$P" | grep -o 'host=[a-z0-9-]*')" host=$K8S
+# Alpine's initramfs DHCP client exits after the first lease, so a running udhcpc is what renews it.
+[ "$IMG" = builtin ] && check "DHCP client keeps the lease" "$(echo "$P" | grep -o 'dhcp=[a-z]*')" dhcp=udhcpc
 if [ "$(echo "$P" | grep -o 'selinux=[a-z0-9]*')" != selinux=none ]; then
   check "SELinux enforcing" "$(echo "$P" | grep -o 'selinux=[0-9]')" selinux=1
   check "no SELinux denials" "$(echo "$P" | grep -o 'denied=[0-9]*')" denied=0

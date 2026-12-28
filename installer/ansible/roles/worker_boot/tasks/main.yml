@@ -108,7 +108,9 @@
 
 - name: Build the generic apkovl
   ansible.builtin.script:
-    cmd: apkovl.py {{ (repo_dir ~ '/templates/worker/k8s-appliance.start') | quote }} {{ (ipxe_root ~ '/alpine/apkovl.tar.gz') | quote }}
+    cmd: >-
+      apkovl.py {{ (repo_dir ~ '/templates/worker/k8s-appliance.start') | quote }} {{ (ipxe_root ~ '/alpine/apkovl.tar.gz') | quote }}
+      {{ alpine_world_packages | join(' ') }}
     executable: "{{ ansible_python.executable }}"
   register: worker_boot_apkovl
   changed_when: "'changed' in worker_boot_apkovl.stdout"
