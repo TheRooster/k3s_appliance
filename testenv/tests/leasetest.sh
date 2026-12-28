@@ -7,16 +7,13 @@ set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 MAC=52:54:00:00:03:01
 node_of() { su_sql 1 "select node_id from worker_nodes where current_mac = '$MAC'" | tr -d '[:space:]'; }
-# boot_active: start the worker VM, pre-config it, wait for active and Ready. Prints the node id.
+# boot_active: use the worker when it is active and Ready, else boot it to active and Ready. Prints the node id.
 boot_active() {
-  WORKER_MAC=$MAC $T worker >/dev/null
-  wait_until 900 "worker discovered" '[ -n "$(node_of)" ]' >&2
   local id; id=$(node_of)
-  check "login" "$(login)" 200 >&2
-  check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"os":"alpine","mounts":[]}' $U/api/nodes/$id/pre-config)" 200 >&2
-  check "reboot" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/nodes/$id/reboot)" 200 >&2
-  wait_until 1200 "worker active and Ready" "[ \"\$(su_sql 1 \"select status || '|' || k8s_ready from worker_nodes where node_id='$id'\")\" = 'active|true' ]" >&2
-  echo "$id"
+  if [ -n "$id" ] && [ "$(su_sql 1 "select status || '|' || k8s_ready from worker_nodes where node_id='$id'")" = 'active|true' ]; then
+    echo "$id"; return
+  fi
+  join_worker "" $MAC
 }
 C=/tmp/leasecookie
 # post PATH JSON [HEADER]: post from admin2 to its own internal nginx (10.10.0.3), print the HTTP code.
@@ -25,9 +22,10 @@ FAKE=52:54:00:00:03:09
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2 3 4; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 fi
-check "nginx passes the client address" "$(vm 1 'sudo grep -c "X-Real-IP \$remote_addr" /etc/nginx/conf.d/k8s-appliance-internal.conf')" 1
+# The inventory, iPXE and bootstrap locations each pass it.
+check "nginx passes the client address" "$(vm 1 'sudo grep -c "X-Real-IP \$remote_addr" /etc/nginx/conf.d/k8s-appliance-internal.conf')" 3
 
 if [ "${STAGE:-}" != fake ]; then
 echo "=== posts from an address with no lease"
@@ -56,5 +54,5 @@ su_sql 1 "update lease4 set hwaddr = decode('${MAC//:/}', 'hex') where address =
 check "heartbeat for the worker MAC from its leased address" "$(post /inventory/heartbeat "{\"mac\": \"$MAC\"}")" 200
 su_sql 1 "delete from lease4 where address = '10.10.0.3'::inet - '0.0.0.0'::inet" >/dev/null
 check "worker still active and Ready" "$(su_sql 1 "select status || '|' || k8s_ready from worker_nodes where node_id = '$ID'")" "active|true"
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 echo DONE

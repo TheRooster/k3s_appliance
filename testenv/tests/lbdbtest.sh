@@ -20,7 +20,7 @@ vm 1 "sudo cat /etc/k8s-appliance/secrets/lb_ctl_db_password" | vm 2 "sudo tee /
 copy_repo 2; d=$(rerun 2); echo "admin2 deploy: $d"; [ -n "$d" ] || { echo "FAIL admin2 deploy"; exit 1; }
 check "admin1 re-run" "$(rerun 1)" changed=0
 fi
-check "migration head" "$(sql 'select version_num from alembic_version')" 0019
+check "migration head" "$(sql 'select version_num from alembic_version')" "$MIG_HEAD"
 check "tables" "$(sql "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_name like 'lb\_%'")" lb_listeners,lb_services
 check "one secret on both nodes" "$(vm 1 'sudo md5sum < /etc/k8s-appliance/secrets/lb_ctl_db_password')" "$(vm 2 'sudo md5sum < /etc/k8s-appliance/secrets/lb_ctl_db_password')"
 check "lb_ctl logs in" "$(lb 'select current_user')" "lb_ctl "

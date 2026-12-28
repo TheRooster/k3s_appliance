@@ -4,7 +4,6 @@
 #   1. before the controller, a LoadBalancer Service is pending and has a NodePort
 #  10. a worker that leaves drops out of the haproxy backends, the status stays, and it comes back with the worker
 # Needs the Debian test cluster with LB_POOL=192.168.105.240/29 installed and one worker. Stops at the first failure.
-# FRESH=1 first runs fulltest.sh (a clean install of both admin nodes, about 40 minutes), then installs the pool.
 set -u -o pipefail
 cd "$(dirname "$0")/../.." || exit 1
 . testenv/tests/lib.sh
@@ -13,11 +12,14 @@ here=testenv/tests
 step() { echo "=== $1"; shift; "$@" || { echo "FAIL $1"; exit 1; }; }
 kc() { vm 1 "sudo k3s kubectl $*"; }
 
+# A run that stopped early leaves its apps (lbweb and lbweb2 of the step tests, lbgone of step 10), and their
+# Services would fail the step tests.
+login >/dev/null
+for app in lbgone lbweb2 lbweb; do api -o /dev/null -X DELETE "$U/api/apps/$app?objects=true"; done
+wait_until 300 "no app of an earlier run" "[ \"\$(sql \"select count(*) from apps where name in ('lbgone', 'lbweb', 'lbweb2')\")\" = 0 ]"
+vm 1 "sudo k3s kubectl delete ns lbtest lbgone --ignore-not-found --wait=false" >/dev/null
+wait_until 180 "no lb_services row of an earlier run" "[ \"\$(sql 'select count(*) from lb_services')\" = 0 ]"
 if [ -z "${ONLY_STEP10:-}" ]; then  # ONLY_STEP10=1 reruns the last 2 checks after a failure there
-if [ -n "${FRESH:-}" ]; then
-  step "clean install" bash $here/fulltest.sh
-  step "pool install" bash $here/lbpooltest.sh
-fi
 step "database guard" env SKIP_DEPLOY=${SKIP_DEPLOY:-} bash $here/lbdbtest.sh
 step "templates" env SKIP_DEPLOY=1 bash $here/lbtemplatetest.sh
 
@@ -51,7 +53,8 @@ MAC=52:54:00:00:03:01
 row() { sql "select $1 from worker_nodes where current_mac = '$MAC'"; }
 ID=$(row node_id)
 [ -n "$ID" ] || { echo "FAIL no worker row for $MAC"; exit 1; }
-WIP=$(row "hw_facts ->> 'ip'")
+# The address of the running node. hw_facts holds the address of the discovery boot, which can differ.
+WIP=$(vm 1 "sudo k3s kubectl get nodes -l appliance/node-id=$ID -o jsonpath='{.items[0].status.addresses[?(@.type==\"InternalIP\")].address}'")
 check "the app" "$(api -o /dev/null -w '%{http_code}' -X POST -d '{"name": "lbgone", "pool": null}' $U/api/apps)" 201
 SVC=$'apiVersion: v1\nkind: Namespace\nmetadata: {name: lbgone}\n---\napiVersion: v1\nkind: Service\nmetadata: {name: gone, namespace: lbgone}\nspec:\n  type: LoadBalancer\n  selector: {app: none}\n  ports: [{name: p9400, port: 9400, targetPort: 8080}]\n'
 api -o /dev/null -X PUT -d "$(python3 -c "import json,sys; print(json.dumps({'content': sys.argv[1]}))" "$SVC")" $U/api/apps/lbgone/manifests/1-all
@@ -75,7 +78,7 @@ wait_until 1500 "the worker is known again" "[ -n \"\$(row node_id)\" ]"
 ID=$(row node_id)
 if [ "$(row 'pre_config is not null')" != t ]; then
   wait_until 900 "the worker reports its address" "[ -n \"\$(row \"hw_facts ->> 'ip'\")\" ]"
-  check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"os": "alpine", "mounts": []}' $U/api/nodes/$ID/pre-config)" 200
+  check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"mounts": []}' $U/api/nodes/$ID/pre-config)" 200
   check "reboot to the leased address" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/nodes/$ID/reboot)" 200
 fi
 wait_until 1800 "the worker is active and Ready" "[ \"\$(row \"status || ' ' || coalesce(k8s_ready::text, '')\")\" = 'active true' ]"

@@ -36,7 +36,7 @@ configured() { [ "$(row "status || ' ' || coalesce(k8s_ready::text, '')")" = 'ac
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 fi
 check "login" "$(login)" 200
 sql "delete from worker_ssh_keys" >/dev/null
@@ -53,7 +53,7 @@ fi
 # A configured worker is powered off by its removal. A worker in discovery, or one whose boot failed, keeps running
 # and has no lease once its row is gone, so a worker that is still up is powered off here before the new boot.
 WPID=$(cat testenv/.state/worker.pid 2>/dev/null)
-if [ -n "$WPID" ] && ps -p "$WPID" -o command= | grep -q qemu-system-x86_64; then kill "$WPID"; sleep 5; fi
+if [ -n "$WPID" ] && ps -p "$WPID" -o command= | grep -q qemu-system-; then kill "$WPID"; sleep 5; fi
 WORKER_DISK=3 $T worker
 wait_until 1500 "the worker is known" "[ -n \"\$(row node_id)\" ]"
 wait_until 900 "sshd is ready and the tools are installed" "[ \"\$(fact ssh,state)\" = ready ] && [ \"\$(fact ssh,tools)\" = true ]"
@@ -93,7 +93,9 @@ for try in 1 2 3; do
   echo "try $try: $(echo "$SETUP" | tail -3)"; sleep 20
 done
 check "the setup ran" "$(echo "$SETUP" | grep -x 'setup done')" "setup done"
-wait_until 150 "10 entries are reported" "[ \"\$(row \"jsonb_array_length(hw_facts -> 'disks')\")\" = 10 ]"
+# An aarch64 test worker also has the FAT disk of its iPXE binary, a disk with no serial. Its entries are not counted.
+TESTDISKS="(select count(*) from jsonb_array_elements(hw_facts -> 'disks') d where not exists (select 1 from jsonb_array_elements(hw_facts -> 'disks') e where e ->> 'kind' = 'disk' and e ->> 'serial' is null and e ->> 'name' in (d ->> 'name', d ->> 'parent')))"
+wait_until 150 "10 entries are reported" "[ \"\$(row \"$TESTDISKS\")\" = 10 ]"
 
 echo "=== the facts"
 check "vda is a disk with a partition table" "$(dev vda kind) $(dev vda ptable) $(dev vda serial)" "disk true TESTDISK1"

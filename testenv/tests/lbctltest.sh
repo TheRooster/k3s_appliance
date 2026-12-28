@@ -51,7 +51,7 @@ cleanup() {
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 check "admin1 re-run" "$(rerun 1)" changed=0
 fi
 check "login" "$(login)" 200

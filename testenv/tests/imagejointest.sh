@@ -4,11 +4,11 @@
 # and the deprovision. Stops at the first failure.
 # IMG is a recipe's output directory, ARCH its architecture (aarch64 or x86_64), ROOT the name of its root file.
 # IMG=builtin uploads nothing, and the pool keeps the default pool's image, built-in Alpine.
-# Example: IMG=testenv/.state/images/rocky9-arm64 testenv/tests/imagejointest.sh
+# Example: IMG=testenv/.state/images/rocky9-aarch64 testenv/tests/imagejointest.sh
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 sql() { su_sql 1 "$1"; }
-IMG=${IMG:-$S/images/debian13-arm64} ARCH=${ARCH:-aarch64} ROOT=${ROOT:-root.squashfs}
+IMG=${IMG:-$S/images/debian13-$HOST_ARCH}; export ARCH=${ARCH:-$HOST_ARCH}; ROOT=${ROOT:-root.squashfs}
 NAME=jointest POOL=imgpool CHUNK=$((8 * 1024 * 1024))
 MAC=52:54:00:00:05:01 W=3
 [ "$IMG" = builtin ] || for f in vmlinuz initrd $ROOT kernel-args; do [ -f "$IMG/$f" ] || { echo "FAIL no $IMG/$f"; exit 1; }; done
@@ -32,8 +32,7 @@ upload() {
 
 echo "=== deploy"
 copy_repo 1
-# An x86_64 worker needs x86_64 Alpine for its discovery boot.
-d=$(vm 1 "cd ~/repo && sudo ALPINE_ARCHES='x86_64 aarch64' ALPINE_KERNEL_ARGS='console=ttyS0 console=ttyAMA0' bash installer/install.sh --non-interactive 2>&1 | grep -o 'changed=[0-9]*  *unreachable=0  *failed=0'" | awk '{print $1}')
+d=$(vm 1 "cd ~/repo && sudo $(install_env) bash installer/install.sh --non-interactive 2>&1 | grep -o 'changed=[0-9]*  *unreachable=0  *failed=0'" | awk '{print $1}')
 echo "admin1: $d"; [ -n "$d" ] || { echo "FAIL install run"; exit 1; }
 check "one template stored" "$(sql "select string_agg(app_version, ',') from config_templates where app_name = 'bootstrap-script'")" default
 check "library files" "$(vm 1 'ls /opt/k8s-appliance/bootstrap' | tr '\n' ' ')" "common_ops.py openrc_ops.py systemd_ops.py "
@@ -76,6 +75,11 @@ check "create pool" "$(code -X POST -d "$body" $U/api/pools)" 201
 check "new pool on the default image" "$(sql "select image_id from node_pools where name = '$POOL'")" "$ALPINE"
 check "pool list shows the image" "$(api $U/api/pools | python3 -c "import json,sys; print([p['image']['name'] for p in json.load(sys.stdin)['pools'] if p['name'] == '$POOL'][0])")" alpine
 check "no OS column" "$(sql "select count(*) from information_schema.columns where table_name = 'node_pools' and column_name = 'os'")" 0
+# A pool gets a version only when every live admin node holds a copy.
+if [ "$IMG" != builtin ]; then
+  N=$(sql "select count(*) from admin_nodes")
+  wait_until 600 "every admin node holds the image" "[ \"\$(sql \"select count(*) from image_copies where image_id = $ID\")\" = $N ]"
+fi
 [ "$IMG" = builtin ] || check "assign" "$(code -X PUT -d "{\"image_id\": $ID}" $U/api/pools/$POOL/image)" 200
 
 echo "=== discovery"

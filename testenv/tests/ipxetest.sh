@@ -9,7 +9,7 @@ MAC=52:54:00:00:03:01; FAKE=52:54:00:00:03:09; A3=10.10.0.3
 lease() { sql "delete from lease4 where address = '$A3'::inet - '0.0.0.0'::inet; insert into lease4 (address, hwaddr, valid_lifetime, expire, subnet_id, state)
   values ('$A3'::inet - '0.0.0.0'::inet, decode('${1//:/}', 'hex'), 600, now() + interval '10 minutes', (select min(subnet_id) from lease4), 0)" >/dev/null; }
 unlease() { sql "delete from lease4 where address = '$A3'::inet - '0.0.0.0'::inet" >/dev/null; }
-ipxe() { vm 2 "curl -s -w '\n%{http_code}' --max-time 10 'http://$A3/ipxe/node?mac=$MAC&arch=x86_64'"; }
+ipxe() { vm 2 "curl -s -w '\n%{http_code}' --max-time 10 'http://$A3/ipxe/node?mac=$MAC&arch=$IPXE_ARCH'"; }
 fetch() { vm 2 "curl -s -o /dev/null -w '%{http_code}' --max-time 20 http://$A3/bootstrap/$1"; }
 ntokens() { sql "select count(*) from jsonb_object_keys((select data -> 'tokens' from config_data where app_name = 'nginx' and scope = 'global'))"; }
 ID=$(sql "select node_id from worker_nodes where current_mac = '$MAC' and pre_config is not null")
@@ -17,7 +17,7 @@ ID=$(sql "select node_id from worker_nodes where current_mac = '$MAC' and pre_co
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2 3 4; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 fi
 unlease
 before=$(ntokens)
@@ -46,11 +46,15 @@ unlease
 
 echo "=== real worker reboot"
 since=$(date -u '+%Y-%m-%d %H:%M:%S')
-echo system_reset | nc -U -w 2 testenv/.state/worker.mon >/dev/null 2>&1
-wait_until 300 "worker not Ready" "[ \"\$(sql \"select coalesce(k8s_ready::text, 'null') from worker_nodes where node_id = '$ID'\")\" != true ]"
+# An HVF worker is back in about 60 s, before k3s marks it not Ready. A new fetch of the bootstrap script in the
+# serial log shows the new boot.
+boots() { grep -ac 'fetched http://.*/bootstrap/' $S/worker.log; }
+b0=$(boots)
+echo system_reset | nc -U -w 2 $S/worker.mon >/dev/null 2>&1
+wait_until 600 "worker booted again" "[ \"\$(boots)\" -gt $b0 ]"
 wait_until 1200 "worker Ready again" "[ \"\$(sql \"select k8s_ready from worker_nodes where node_id = '$ID'\")\" = t ]"
-ok=0; for n in 1 2 3 4; do vm $n "sudo awk '/GET \/bootstrap\/.* 200 /' /var/log/nginx/access.log" | grep -v "^$A3 " | grep -q . && ok=1; done
+ok=0; for n in $(admins); do vm $n "sudo awk '/GET \/bootstrap\/.* 200 /' /var/log/nginx/access.log" | grep -v "^$A3 " | grep -q . && ok=1; done
 check "the worker fetched its script from its own address" "$ok" 1
 check "no token left" "$(ntokens)" 0
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 echo DONE

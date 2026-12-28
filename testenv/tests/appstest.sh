@@ -34,14 +34,14 @@ cleanup() {
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 check "admin1 re-run" "$(rerun 1)" changed=0
 fi
 check "login" "$(login)" 200
 cleanup
 
 echo "=== apps"
-check "migration head" "$(sql 'select version_num from alembic_version')" 0028
+check "migration head" "$(sql 'select version_num from alembic_version')" "$MIG_HEAD"
 check "pool for the test" "$(call POST /api/pools '{"name": "mtest", "labels": {"t": "1"}}')" 201
 check "create the app" "$(call POST /api/apps '{"name": "site", "pool": "mtest"}')" 201
 check "the app is idle" "$(get GET /api/apps | field "[(a['state'], a['pool'], a['manifests']) for a in d['apps']]")" "[('idle', 'mtest', [])]"

@@ -30,8 +30,8 @@ half_joined() {
 break_nginx() { vm 4 'echo "this is not nginx config;" | sudo tee /etc/nginx/conf.d/zz-d4-broken.conf >/dev/null'; }
 
 echo "=== deploy"
-for n in 1 2 3 4; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
-check "migration 0007" "$(su_sql 1 'select version_num from alembic_version')" 0007
+deploy
+check "migration head" "$(su_sql 1 'select version_num from alembic_version')" "$MIG_HEAD"
 
 echo "=== remove admin4, failed join, live cleanup"
 check "remove admin4" "$(remove admin4 '{"force": false}' 1)" done
@@ -64,5 +64,5 @@ echo "=== admin4 wiped, joins cleanly"
 wipe 4
 check "join admin4" "$(join 4 1)" done
 whole 1 4
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 echo DONE

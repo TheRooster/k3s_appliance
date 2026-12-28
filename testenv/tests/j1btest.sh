@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # J1b acceptance: admin1 installed, admin2 without an install. The wrapper runs on admin2 in check mode
-# and is refused where it must be. The real join is jointest.sh, which fulltest.sh runs next.
+# and is refused where it must be. The real join is jointest.sh, which suite.sh runs next.
 set -u
 . "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; U=https://192.168.105.250:8443; C=/tmp/j1bcookie

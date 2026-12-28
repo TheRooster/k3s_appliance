@@ -11,11 +11,11 @@ E='sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki
 
 if [ "${STAGE:-}" != down ]; then
 echo "=== clean rebuild, join admin2 and admin3"
-[ -n "${SKIP_BOOTSTRAP:-}" ] || $D/bootstrap.sh || exit 1
+# suite.sh starts admin1 and admin2 from clean disks and installs admin1 before this test.
 # SKIP_BOOTSTRAP resumes with admin2 joined already: its checks count 2 members, so they stay out.
 [ -n "${SKIP_BOOTSTRAP:-}" ] || JOIN_ADMIN=2 $D/jointest.sh | grep -E "FAIL|DONE" || exit 1
 ADMIN=3 ADMIN_MEM=3072 $T up | tail -1
-$D/update.sh >/dev/null || exit 1
+deploy >/dev/null
 JOIN_ADMIN=3 $D/jointest.sh | grep -E "FAIL|DONE" || exit 1
 K=$(cakey 1)
 check "ca.key on admin2 identical" "$(cakey 2)" "$K"
@@ -29,8 +29,8 @@ echo quit | nc -U -w 2 $S/admin.mon >/dev/null 2>&1
 wait_until 120 "admin1 stopped" "! kill -0 \$(cat $S/admin.pid)"
 rm -f $S/admin.pid
 fi
-# deploy N: copy the repo to admin N and run install.sh there.
-deploy() { COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . \
+# deploy_one N: copy the repo to admin N and run install.sh there.
+deploy_one() { COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . \
   | vm "$1" 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'; rerun "$1"; }
 # join4: issue a join on the external VIP, run the wrapper on admin4, confirm, print the final state.
 join4() {
@@ -57,7 +57,7 @@ if [ "${STAGE:-}" != join ]; then
 echo "=== admin1 down: a join is refused"
 wait_until 120 "external VIP on admin2" "vm 2 'ip -o -4 addr show | grep -q \" 192.168.105.250/\"'"
 wait_until 120 "internal VIP answers" "vm 2 'ping -c1 -W1 10.10.0.1'"
-for n in 2 3; do d=$(deploy $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+for n in 2 3; do d=$(deploy_one $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
 check "admin2 re-run with admin1 down" "$(rerun 2)" changed=0
 ADMIN=4 ADMIN_MEM=3072 $T up | tail -1
 COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . | vm 4 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'
@@ -68,7 +68,7 @@ check "no learner added" "$(members | grep -c 10.10.0.5)" 0
 echo "=== admin1 back"
 $T up | tail -1
 wait_until 600 "admin1 etcd healthy" "vm 1 \"$E --endpoints https://10.10.0.2:2379 endpoint health\""
-a1=$(deploy 1); echo "admin1 deploy: $a1"; [ -n "$a1" ] || { echo "FAIL admin1 deploy"; exit 1; }
+a1=$(deploy_one 1); echo "admin1 deploy: $a1"; [ -n "$a1" ] || { echo "FAIL admin1 deploy"; exit 1; }
 check "admin1 re-run" "$(rerun 1)" changed=0
 fi
 
@@ -88,5 +88,5 @@ wait_until 300 "admin4 k3s Ready" "[ \"\$(vm 2 'sudo k3s kubectl get node admin4
 wait_until 300 "three replicas streaming" "[ \"\$(su_sql 2 \"select count(*) from pg_stat_replication where state = 'streaming'\")\" = 3 ]"
 vm 1 'sudo systemctl start keepalived'
 wait_until 120 "external VIP back on admin1" "vm 1 'ip -o -4 addr show | grep -q \" 192.168.105.250/\"'"
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 echo DONE

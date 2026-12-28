@@ -6,7 +6,7 @@ set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; S=testenv/.state; U=https://192.168.105.250:8443; C=/tmp/d2cookie
 su_sql() { printf '%s\n' "$2" | vm "$1" "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d kea'"; }
-deploy() { COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . \
+deploy_one() { COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . \
   | vm "$1" 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'; rerun "$1"; }
 E='sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/server.crt --key /etc/etcd/pki/server.key'
 leader() { vm "$1" 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print([m["Member"] for m in json.load(sys.stdin) if m["Role"]=="Leader"][0])'; }
@@ -17,7 +17,7 @@ remove() {
   local r op st end=$((SECONDS + 2700))
   r=$(api -X POST -d '{"force": false}' $U/api/admin-nodes/$1/remove)
   op=$(echo "$r" | python3 -c 'import json,sys; print(json.load(sys.stdin)["op_id"])') || { echo "FAIL request: $r" >&2; exit 1; }
-  echo "op $op for $1, run by $(echo "$r" | python3 -c 'import json,sys; print(json.load(sys.stdin)["controller"])')" >&2
+  echo "op $op for $1" >&2
   until st=$(su_sql "$2" "select state from node_ops where op_id = $op"); [ "$st" = done ] || [ "$st" = failed ]; do
     [ $SECONDS -lt $end ] || { echo "FAIL timeout: op $op" >&2; exit 1; }; sleep 15
   done
@@ -40,15 +40,15 @@ removed_checks() {
 
 if [ -z "${STAGE:-}" ]; then
 echo "=== deploy"
-for n in 1 2 3 4; do d=$(deploy $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+for n in $(admins); do d=$(deploy_one $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+rerun_all
 
 echo "=== remove admin4"
 check "remove admin4" "$(remove admin4 1)" done
 removed_checks admin4 10.10.0.5 1
 check "three voting etcd members" "$(vm 1 "$E --endpoints https://10.10.0.2:2379 member list" | grep -c ', false$')" 3
 check "three Patroni members" "$(vm 1 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" 3
-check "three k3s nodes" "$(vm 1 'sudo k3s kubectl get nodes --no-headers' | wc -l | tr -d ' ')" 3
+check "three k3s nodes" "$(vm 1 'sudo k3s kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers' | wc -l | tr -d ' ')" 3
 wait_until 120 "reconcilers ok on three nodes" "[ \"\$(su_sql 1 \"select count(*) from config_apply_status where status = 'ok'\")\" = 12 ]"
 for n in 1 2 3; do check "admin$n re-run" "$(rerun $n)" changed=0; done
 

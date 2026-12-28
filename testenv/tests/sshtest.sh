@@ -22,7 +22,7 @@ keybody() { python3 -c "import json,sys; print(json.dumps({'label': 'sshtest', '
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 fi
 check "login" "$(login)" 200
 sql "delete from worker_ssh_keys" >/dev/null
@@ -80,7 +80,7 @@ sql "delete from worker_ssh_keys" >/dev/null
 
 echo "=== configure the worker again"
 ID=$(row node_id)
-check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"os": "alpine", "mounts": []}' $U/api/nodes/$ID/pre-config)" 200
+check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"mounts": []}' $U/api/nodes/$ID/pre-config)" 200
 check "reboot" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/nodes/$ID/reboot)" 200
 wait_until 1800 "the worker is active and Ready" "[ \"\$(row \"status || ' ' || coalesce(k8s_ready::text, '')\")\" = 'active true' ]"
 echo "=== SSHTEST END"

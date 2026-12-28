@@ -20,7 +20,7 @@ has() { sql "select count(*) from worker_nodes where current_mac = '$1'"; }
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2 3 4; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 fi
 cleanup
 check "a lease exists to copy the subnet from" "$(sql 'select count(*) > 0 from lease4')" t
@@ -36,7 +36,7 @@ check "discovery summary" "$(echo "$J" | python3 -c 'import json,sys; d = json.l
 echo "=== stale rows"
 row 02:d0:00:00:00:01 NULL "25 hours"
 row 02:d0:00:00:00:02 NULL "25 hours"
-row 02:d0:00:00:00:03 "'{\"os\": \"alpine\", \"mounts\": []}'" "25 hours"
+row 02:d0:00:00:00:03 "'{\"mounts\": []}'" "25 hours"
 row 02:d0:00:00:00:04 NULL "23 hours"
 sql "insert into worker_node_mac_history (node_id, mac, associated_at) select node_id, current_mac, now() from worker_nodes where current_mac = '02:d0:00:00:00:01'" >/dev/null
 lease 02:d0:00:00:00:02
@@ -46,7 +46,7 @@ check "stale row with a lease kept" "$(has 02:d0:00:00:00:02)" 1
 check "stale row with a pre-config kept" "$(has 02:d0:00:00:00:03)" 1
 check "row seen 23 hours ago kept" "$(has 02:d0:00:00:00:04)" 1
 check "active worker kept" "$(has 52:54:00:00:03:01)" 1
-check "cleanup logged" "$(for n in 1 2 3 4; do vm $n "sudo journalctl -u k8s-node-sync --since '-5 min' --no-pager"; done | grep -q 'stale discovered node(s): 02:d0:00:00:00:01' && echo yes)" yes
+check "cleanup logged" "$(for n in $(admins); do vm $n "sudo journalctl -u k8s-node-sync --since '-5 min' --no-pager"; done | grep -q 'stale discovered node(s): 02:d0:00:00:00:01' && echo yes)" yes
 cleanup
 
 echo "=== cap of 256 waiting nodes"
@@ -57,7 +57,7 @@ check "256 waiting" "$(sql "select count(*) from worker_nodes where status = 'pr
 lease 02:d0:00:00:09:99
 check "new MAC refused at the cap" "$(post /inventory/discover '{"mac": "02:d0:00:00:09:99"}')" 429
 check "no row for it" "$(has 02:d0:00:00:09:99)" 0
-check "refusal logged" "$(for n in 1 2 3 4; do vm $n "sudo journalctl -u k8s-admin-backend --since '-5 min' --no-pager"; done | grep -q 'discovery of 02:d0:00:00:09:99 refused: 256' && echo yes)" yes
+check "refusal logged" "$(for n in $(admins); do vm $n "sudo journalctl -u k8s-admin-backend --since '-5 min' --no-pager"; done | grep -q 'discovery of 02:d0:00:00:09:99 refused: 256' && echo yes)" yes
 check "UI says discovery is full" "$(nodes | python3 -c 'import json,sys; d = json.load(sys.stdin)["discovery"]; print(d["pending"] >= d["max_pending"])')" True
 lease 02:d0:00:00:00:05
 check "known MAC still refreshes at the cap" "$(post /inventory/discover '{"mac": "02:d0:00:00:00:05"}')" 200
@@ -66,5 +66,5 @@ lease 02:d0:00:00:09:99
 check "new MAC accepted below the cap" "$(post /inventory/discover '{"mac": "02:d0:00:00:09:99"}')" 201
 cleanup
 check "test rows gone" "$(sql "select count(*) from worker_nodes where current_mac::text like '02:d0:%'")" 0
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 echo DONE

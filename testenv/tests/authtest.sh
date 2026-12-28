@@ -10,7 +10,7 @@ me() { code -b "$1" $U/api/me; }
 login_to() { code -c "$1" -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"${2:-$TEST_ADMIN_PASSWORD}\"}" $U/api/login; }
 # token: ask admin2's internal nginx for the worker's iPXE script, print the bootstrap token in it.
 # The nginx-reconciler writes the token into the map a moment later, so wait for it.
-token() { local k; k=$(vm 2 "curl -s --max-time 10 'http://10.10.0.3/ipxe/node?mac=52:54:00:00:03:01&arch=x86_64'" | grep -o '/bootstrap/[A-Za-z0-9_-]*' | head -1 | cut -d/ -f3)
+token() { local k; k=$(vm 2 "curl -s --max-time 10 'http://10.10.0.3/ipxe/node?mac=52:54:00:00:03:01&arch=$IPXE_ARCH'" | grep -o '/bootstrap/[A-Za-z0-9_-]*' | head -1 | cut -d/ -f3)
   [ -n "$k" ] && wait_until 60 "token in the admin2 map" "vm 2 'sudo grep -q $k /etc/k8s-appliance/managed/nginx-bootstrap-tokens.map'" >&2; echo "$k"; }
 fetch() { vm 2 "curl -s -o /dev/null -w '%{http_code}' --max-time 20 http://10.10.0.3/bootstrap/$1"; }
 age() { sql "update config_data set data = jsonb_set(data, '{issued,$1}', to_jsonb(extract(epoch from now()) - $2)) where app_name = 'nginx' and scope = 'global'" >/dev/null; }
@@ -27,9 +27,9 @@ print(SecureCookieSessionInterface().get_signing_serializer(app).dumps({\\\"user
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2 3 4; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 fi
-check "migration 0012" "$(sql 'select version_num from alembic_version')" 0012
+check "migration head" "$(sql 'select version_num from alembic_version')" "$MIG_HEAD"
 sql "delete from login_failures" >/dev/null
 check "worker has a pre-config" "$(sql "select pre_config is not null from worker_nodes where current_mac = '52:54:00:00:03:01'")" t
 
@@ -86,5 +86,5 @@ check "other username unaffected" "$(code -H 'Content-Type: application/json' -d
 sql "update login_failures set at = now() - interval '16 minutes' where username = 'admin'" >/dev/null
 check "login after 15 minutes" "$(login_to /tmp/auth-x)" 200
 sql "delete from login_failures" >/dev/null
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 echo DONE

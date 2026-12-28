@@ -17,16 +17,21 @@ avcs() { vm "$1" "sudo grep -c 'avc:  denied' /var/log/audit/audit.log"; }
 
 if [ -z "${SKIP_WORKER:-}" ]; then
 echo "=== worker on the cluster"
-echo quit | nc -U -w 2 $S/worker.mon >/dev/null 2>&1; sleep 3; rm -f $S/worker.pid
-WORKER_MAC=$MAC $T worker
-wait_until 900 "worker discovered" "[ -n \"\$(row node_id)\" ]"
-ID=$(row node_id)
 check "login" "$(login)" 200
-check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"os": "alpine", "mounts": []}' $U/api/nodes/$ID/pre-config)" 200
-check "reboot" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/nodes/$ID/reboot)" 200
-wait_until 1500 "worker Ready" "[ \"\$(row 'k8s_ready::text')\" = true ]"
+# A resumed run finds the worker of the run before it active. The reboot API queues a drain for an active worker.
+if [ "$(row "status || '|' || k8s_ready")" = 'active|true' ]; then
+  ID=$(row node_id); echo "worker $ID is active from an earlier run"
+else
+  echo quit | nc -U -w 2 $S/worker.mon >/dev/null 2>&1; sleep 3; rm -f $S/worker.pid
+  WORKER_MAC=$MAC $T worker
+  wait_until 900 "worker discovered" "[ -n \"\$(row node_id)\" ]"
+  ID=$(row node_id)
+  check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"mounts": []}' $U/api/nodes/$ID/pre-config)" 200
+  check "reboot" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/nodes/$ID/reboot)" 200
+  wait_until 1500 "worker Ready" "[ \"\$(row 'k8s_ready::text')\" = true ]"
+fi
 check "worker status" "$(row status)" active
-check "k3s sees the worker" "$(vm $A "$K get node node-${ID:0:8} --no-headers" | awk '{print $2}')" Ready
+check "k3s sees the worker" "$(vm $A "$K get nodes -l appliance/node-id=$ID --no-headers" | awk '{print $2}')" Ready
 fi
 
 echo "=== a join request from another distribution is refused"
@@ -38,7 +43,9 @@ tok=$(echo "$cmd" | cut -d"'" -f2)
 addr=$(echo "$cmd" | sed -E 's/.*--address ([^/ ]+).*/\1/')
 [ -n "$tok" ] && [ -n "$addr" ] || { echo "FAIL could not read token or address from: $cmd"; exit 1; }
 # join.sh puts the reserved address on the internal NIC. Ubuntu leaves that NIC down until then.
-nic=$(vm $B "ip -o link | awk -F': ' '\$2 != \"lo\" { print \$2 }' | grep -vx \"\$(ip route show default | awk '{ print \$5 }')\" | head -1")
+# The external NIC is the one toward the host. The internal NIC can hold a second default route from a Kea lease.
+nic=$(vm $B "ip -o link | awk -F': ' '\$2 != \"lo\" { print \$2 }' | grep -vx \"\$(ip -o route get 192.168.105.1 | sed -E 's/.* dev ([^ ]+).*/\1/')\" | head -1")
+[ -n "$nic" ] || { echo "FAIL no internal NIC on admin$B"; exit 1; }
 vm $B "sudo ip link set $nic up; ip -4 -o addr show $nic | grep -q ' $addr/' || sudo ip addr add $addr/24 dev $nic"
 body=$(python3 -c 'import json,sys; print(json.dumps({"token": sys.argv[1], "hostname": "admin%s" % sys.argv[4], "address": sys.argv[2], "internal_iface": sys.argv[6], "ssh_host_key": sys.argv[3], "os": sys.argv[5], "check": True}))' "$tok" "$addr" "$(vm $B 'cat /etc/ssh/ssh_host_ed25519_key.pub')" $B "$OTHER" "$nic")
 r=$(printf '%s' "$body" | vm $B "curl -s -w ' %{http_code}' -H 'Content-Type: application/json' --data-binary @- http://$(ip_of $A $A)/admin-join/request")

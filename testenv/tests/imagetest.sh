@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Worker image life cycle (specs/worker-images-plan.md, step 9) on 3 admin nodes: upload 2 versions, assign version 1
-# to a pool, boot an arm64 worker into it, move the pool to version 2 and reboot the worker from the API, roll back to
+# to a pool, boot a worker of ARCH into it, move the pool to version 2 and reboot the worker from the API, roll back to
 # version 1, then power off the admin node that holds the internal VIP and power cycle the worker. Joins admin2 and
 # admin3 when they are not admin nodes yet (up to 45 min each). Needs admin1 installed. Stops at the first failure.
-# IMG is a recipe output directory for aarch64. Example: testenv/tests/imagetest.sh
+# IMG is a recipe output directory for ARCH (default the host architecture). Example: testenv/tests/imagetest.sh
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
+export ARCH=${ARCH:-$HOST_ARCH}
 VIA=1   # the admin node the test reaches the database and k3s through; it moves during the failover
 sql() { su_sql $VIA "$1"; }
 kc() { vm $VIA "sudo k3s kubectl $*"; }
-IMG=${IMG:-$S/images/debian13-arm64} NAME=imagetest POOL=imagepool CHUNK=$((8 * 1024 * 1024))
+IMG=${IMG:-$S/images/debian13-$HOST_ARCH} NAME=imagetest POOL=imagepool CHUNK=$((8 * 1024 * 1024))
 MAC=52:54:00:00:06:01 W=4
 for f in vmlinuz initrd root.squashfs kernel-args; do [ -f "$IMG/$f" ] || { echo "FAIL no $IMG/$f"; exit 1; }; done
 code() { api -o /dev/null -w '%{http_code}' "$@"; }
@@ -22,7 +23,7 @@ upload() {
   while [ $off -lt "$total" ]; do
     st=$(dd if="$file" bs=$CHUNK skip=$((off / CHUNK)) count=1 2>/dev/null | curl -sk --max-time 120 -b $C -c $C \
       -H 'Sec-Fetch-Site: same-origin' -H 'Content-Type: application/octet-stream' --data-binary @- -X PUT \
-      -o /dev/null -w '%{http_code}' "$U/api/images/$id/files/aarch64/$role?offset=$off")
+      -o /dev/null -w '%{http_code}' "$U/api/images/$id/files/$ARCH/$role?offset=$off")
     [ "$st" = 200 ] || { echo "$st"; return; }
     off=$((off + CHUNK)); [ $off -gt "$total" ] && off=$total
   done
@@ -40,7 +41,7 @@ def f(n):
     return {"name": n, "size": os.path.getsize(p), "sha256": hashlib.sha256(open(p, "rb").read()).hexdigest()}
 args = open(os.path.join(img, "kernel-args")).read().strip() + " imagetest=" + tag
 print(json.dumps({"name": name, "kernel_args": args,
-                  "arches": {"aarch64": {"files": {"kernel": f("vmlinuz"), "initrd": f("initrd"), "root": f("root.squashfs")}}}}))
+                  "arches": {os.environ["ARCH"]: {"files": {"kernel": f("vmlinuz"), "initrd": f("initrd"), "root": f("root.squashfs")}}}}))
 EOF
 )
   id=$(echo "$r" | json '["id"]') || { echo "FAIL create: $r" >&2; exit 1; }
@@ -86,8 +87,7 @@ vip_holder() { local n; for n in 1 2 3; do
 
 echo "=== 3 admin nodes"
 copy_repo 1
-# An arm64 worker needs arm64 Alpine for its discovery boot.
-d=$(vm 1 "cd ~/repo && sudo ALPINE_ARCHES='x86_64 aarch64' ALPINE_KERNEL_ARGS='console=ttyS0 console=ttyAMA0' bash installer/install.sh --non-interactive 2>&1 | grep -o 'changed=[0-9]*  *unreachable=0  *failed=0'" | awk '{print $1}')
+d=$(vm 1 "cd ~/repo && sudo $(install_env) bash installer/install.sh --non-interactive 2>&1 | grep -o 'changed=[0-9]*  *unreachable=0  *failed=0'" | awk '{print $1}')
 echo "admin1: $d"; [ -n "$d" ] || { echo "FAIL install run"; exit 1; }
 for n in 2 3; do
   if [ "$(sql "select count(*) from admin_nodes where node_id = 'admin$n'")" = 1 ]; then echo "admin$n already joined"
@@ -115,14 +115,17 @@ wait_until 900 "every admin node holds version 2" "[ \"\$(copies $V2)\" = admin1
 echo "=== assign version 1, boot a worker into the pool"
 check "create pool" "$(code -X POST -d "{\"name\": \"$POOL\"}" $U/api/pools)" 201
 check "assign version 1" "$(code -X PUT -d "{\"image_id\": $V1}" $U/api/pools/$POOL/image)" 200
-WORKER=$W WORKER_ARCH=aarch64 WORKER_MAC=$MAC WORKER_EFI_APP=$S/ipxe-arm64.efi WORKER_MEM=${WORKER_MEM:-2048} $T worker
+WORKER=$W WORKER_ARCH=$ARCH WORKER_MAC=$MAC WORKER_MEM=${WORKER_MEM:-2048} $T worker
 wait_until 900 "node discovered" "[ -n \"\$(row node_id)\" ]"
 NODE=$(row node_id)
 # macOS bash 3.2 brace-expands a JSON body with a comma inside "$(...)", so the body goes in a variable first.
 body="{\"pool\": \"$POOL\", \"mounts\": []}"
+IP0=$(row "hw_facts ->> 'ip'")
 check "pre-config" "$(code -X PUT -d "$body" $U/api/nodes/$NODE/pre-config)" 200
+check "the discovery address is reserved" "$(reserved $MAC)" "$IP0"
 check "reboot into the pool" "$(code -X POST $U/api/nodes/$NODE/reboot)" 200
 wait_until 1500 "worker Ready" "[ \"\$(row 'k8s_ready::text')\" = true ]"
+check "the worker runs at its reserved address" "$(node_ip $NODE)" "$IP0"
 K8S=$(row label)
 check "booted version 1" "$(row boot_image_id)" "$V1"
 check "kernel command line of version 1" "$(booted)" imagetest=1
@@ -147,12 +150,18 @@ check "kernel command line of version 1" "$(booted)" imagetest=1
 
 echo "=== failover: power off the internal VIP holder, power cycle the worker"
 H=$(vip_holder); [ -n "$H" ] || { echo "FAIL no admin node holds 10.10.0.1"; exit 1; }
-HIP=$(ip_of $H $VIA); VIA=$(( H % 3 + 1 ))
+VIA=$(( H % 3 + 1 )); HIP=$(ip_of $H $VIA)
 echo "admin$H ($HIP) holds the internal VIP; the test goes through admin$VIA"
 kill_vm $H
 wait_until 300 "internal VIP moved" "h=\$(vip_holder); [ -n \"\$h\" ] && [ \"\$h\" != $H ]"
 wait_until 300 "database answers" "[ \"\$(sql 'select 1')\" = 1 ]"
 wait_until 300 "backend answers" "[ \"\$(login)\" = 200 ]"
+# The failover checks of the old failtest.sh: a survivor leads Patroni, etcd keeps quorum, the database takes writes.
+leader=$(vm $VIA 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print([m["Member"] for m in json.load(sys.stdin) if m["Role"]=="Leader"][0])')
+check "Patroni leader is a survivor" "$([ -n "$leader" ] && [ "$leader" != admin$H ] && echo yes)" yes
+# Right after the power off, a survivor's etcd can still be electing a leader.
+wait_until 120 "etcd quorum, 2 of 3 healthy" "[ \"\$(vm $VIA \"$E --endpoints https://$(ip_of $VIA $VIA):2379 endpoint health --cluster 2>&1\" | grep -c 'is healthy')\" = 2 ]"
+check "database writable through the VIP" "$(vm $VIA 'sudo bash -c ". /etc/k8s-appliance/backend.env; psql -w \"\$ADMIN_DSN\" -tAc \"select pg_is_in_recovery()\""')" f
 B0=$(boot_id)
 echo system_reset | nc -U -w 2 $S/worker$W.mon >/dev/null
 wait_until 1500 "worker back with a new boot" back
@@ -168,12 +177,15 @@ ADMIN=$H ADMIN_MEM=$([ $H = 1 ] && echo 4096 || echo 3072) $T up | tail -1
 wait_until 900 "3 etcd members healthy" "[ \"\$(vm $VIA \"$E --endpoints https://\$(ip_of $VIA $VIA):2379 endpoint health --cluster 2>&1\" | grep -c 'is healthy')\" = 3 ]"
 wait_until 900 "3 Patroni members running" "[ \"\$(vm $VIA 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print(sum(1 for m in json.load(sys.stdin) if m[\"State\"] in (\"running\", \"streaming\")))')\" = 3 ]"
 wait_until 600 "admin$H k3s Ready" "[ \"\$(kc get node admin$H --no-headers | awk '{print \$2}')\" = Ready ]"
+wait_until 600 "admin$H streams as a replica" "echo \"\$(vm $H 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print([m[\"Role\"] + \" \" + m[\"State\"] for m in json.load(sys.stdin) if m[\"Member\"] == \"admin$H\"][0])')\" | grep -Eq '^(Replica|Sync Standby) (running|streaming)$'"
+rerun_all
 
 echo "=== clean up"
 check "login" "$(login)" 200
 op=$(api -X POST $U/api/nodes/$NODE/deprovision | json '["op_id"]')
 wait_until 900 "removal finished" "st=\$(sql \"select state from node_ops where op_id = $op\"); [ \"\$st\" = done ] || [ \"\$st\" = failed ]"
 check "removal done" "$(sql "select state from node_ops where op_id = $op")" done
+check "the reservation is gone" "$(reserved $MAC)" ""
 offw
 check "delete version 2" "$(code -X DELETE $U/api/images/$V2)" 204
 check "pool back to the default image" "$(code -X PUT -d "{\"image_id\": $(sql "select image_id from node_pools where name = 'kube'")}" $U/api/pools/$POOL/image)" 200

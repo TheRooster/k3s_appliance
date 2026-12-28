@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Real join of admin N (default 2) into the cluster of admin1 (join path plan J2 to J6).
-# Needs: admin1 installed, admin N running with the repo in ~/repo and no install.
+# Needs: admin1 installed, admin N running with no install. The repo is copied to admin N.
 # Stops at the first failed check. Every wait has a limit.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
@@ -28,6 +28,8 @@ CMD=$(api -X POST $U/api/admin-nodes/join | python3 -c 'import json,sys; print(j
 ID=$(psql1 "select max(join_id) from admin_join_tokens")
 check "reserved address" "$(echo "$CMD" | grep -o -- "--address [0-9./]*")" "--address $ADDR/24"
 
+# The join runs the installer from the joiner's copy of the repo.
+copy_repo $N
 printf '%s\n' "cd /home/admin/repo && $CMD > /tmp/join.out 2>&1" | aN 'cat > /tmp/join-cmd.sh'
 aN 'sudo rm -f /tmp/join.out; sudo systemctl reset-failed join-test 2>/dev/null; sudo systemd-run --quiet --unit join-test --collect bash /tmp/join-cmd.sh'
 end=$((SECONDS + 60))

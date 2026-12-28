@@ -250,9 +250,13 @@ cmd_worker() {
     "$QEMU" "${common[@]}" \
       -drive if=pflash,format=raw,readonly=on,file="$FW_CODE" \
       -drive if=pflash,format=raw,file="$STATE/$WORKER_NAME-vars.fd" \
-      -drive if=none,id=efi,format=raw,readonly=on,file="fat:$efi" -device virtio-blk-pci,drive=efi \
       ${disk[@]+"${disk[@]}"} \
-      -device virtio-net-pci,netdev=int,mac="$mac",romfile=
+      -device virtio-net-pci,netdev=int,mac="$mac",romfile= \
+      -device virtio-gpu-pci \
+      -drive if=none,id=efi,format=raw,readonly=on,file="fat:$efi" -device virtio-blk-pci,drive=efi,bootindex=0
+    # The FAT disk comes after the data disks, so Linux names them vda, vdb, ... as on an x86_64 worker. bootindex
+    # keeps it first for the firmware. virtio-gpu-pci is the PCI display adapter (class 0300) that q35 gives an
+    # x86_64 worker, for the GPU facts.
     echo "$WORKER_NAME started (aarch64 on $ACCEL, iPXE from a FAT disk, serial log: $STATE/$WORKER_NAME.log)"
   elif [ "${WORKER_FW:-bios}" = efi ]; then
     uefi_fw x86_64

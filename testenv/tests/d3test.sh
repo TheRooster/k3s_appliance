@@ -17,7 +17,7 @@ whole 2 2
 echo "=== rejoin admin1 and admin4"
 for n in 1 4; do copy_repo $n; check "join admin$n" "$(join $n 2)" done; done
 whole 2 4
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 fi
 
 if [ -z "${STAGE:-}" ] || [ "$STAGE" = c ]; then
@@ -38,13 +38,13 @@ whole 2 4
 fi
 
 echo "=== the external VIP holder dies, forced removal from the node that took the VIP"
-H=""; for n in 1 2 3 4; do [ "$(vm $n 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" = 1 ] && H=$n; done
+H=""; for n in $(admins); do [ "$(vm $n 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" = 1 ] && H=$n; done
 [ -n "$H" ] || { echo "FAIL no external VIP holder"; exit 1; }
 echo "external VIP on admin$H"
 kill_vm $H
 G=""; end=$((SECONDS + 120))
 until [ -n "$G" ]; do
-  for n in 1 2 3 4; do [ $n = $H ] && continue; [ "$(vm $n 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" = 1 ] && G=$n; done
+  for n in $(admins); do [ $n = $H ] && continue; [ "$(vm $n 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" = 1 ] && G=$n; done
   [ $SECONDS -lt $end ] || { echo "FAIL external VIP did not move"; exit 1; }; sleep 5
 done
 echo "PASS external VIP moved to admin$G"
@@ -57,5 +57,5 @@ wipe $H
 check "join admin$H from admin$G" "$(join $H $G)" done
 check "controller of that join" "$(su_sql $G "select controller from admin_join_tokens order by join_id desc limit 1")" admin$G
 whole $G 4
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 echo DONE

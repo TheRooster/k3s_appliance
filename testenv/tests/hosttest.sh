@@ -25,13 +25,13 @@ cleanup() { sql "delete from worker_node_mac_history where node_id in (select no
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 check "admin1 re-run" "$(rerun 1)" changed=0
 fi
 cleanup
 
 echo "=== migration and pages"
-check "migration head" "$(sql 'select version_num from alembic_version')" 0013
+check "migration head" "$(sql 'select version_num from alembic_version')" "$MIG_HEAD"
 check "default pool" "$(sql "select name from node_pools")" kube
 for p in /ui/ /ui/apps/ /ui/pools/ /ui/nodes/ /ui/images/ /ui/node/ /ui/admin/ /ui/ui.css /ui/common.js /ui/dashboard.js /ui/pools.js /ui/nodes.js /ui/images.js /ui/node.js /ui/preconfig.js /ui/admin.js; do
   check "GET $p" "$(curl -sk -o /dev/null -w '%{http_code}' $U$p)" 200
@@ -101,7 +101,7 @@ check "name after the removed rows" "$(label $C3)" kube-$((N + 3))
 
 echo "=== a row configured before hostnames, removed without a boot"
 D=$(fake 02:f2:00:00:00:04)
-sql "update worker_nodes set pre_config = '{\"os\": \"alpine\", \"mounts\": []}' where node_id = '$D'" >/dev/null
+sql "update worker_nodes set pre_config = '{\"mounts\": []}' where node_id = '$D'" >/dev/null
 check "no label" "$(label $D)" NULL
 OP=$(remove_worker $D)
 check "operation keeps node-<id>" "$(sql "select target_name from node_ops where op_id = $OP")" node-${D:0:8}

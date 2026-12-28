@@ -40,7 +40,7 @@ check "first join fails" "$(run_join $ID | tail -1)" failed
 psql1 "select message from admin_join_tokens where join_id=$ID" | head -3
 check "voting members healthy" "$(a1 "$E --endpoints https://10.10.0.2:2379,https://10.10.0.3:2379,https://10.10.0.4:2379 endpoint health 2>&1" | grep -c 'is healthy')" 3
 check "admin4 is a learner" "$(a1 "$E --endpoints https://10.10.0.2:2379 member list" | grep -c '10.10.0.5:2380.*true$')" 1
-check "k3s API works" "$(a1 'sudo k3s kubectl get nodes --no-headers | wc -l' | tr -d ' ')" 3
+check "k3s API works" "$(a1 'sudo k3s kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers | wc -l' | tr -d ' ')" 3
 check "admin_nodes has 3 rows" "$(psql1 'select count(*) from admin_nodes')" 3
 check "admin1 re-run with a learner left over" "$(a1 'cd ~/repo && sudo bash installer/install.sh --non-interactive 2>&1 | grep -o "changed=[0-9]*  *unreachable=0  *failed=0"' | awk '{print $1}')" changed=0
 

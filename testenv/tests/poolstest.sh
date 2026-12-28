@@ -23,15 +23,17 @@ cleanup() {
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 check "admin1 re-run" "$(rerun 1)" changed=0
 fi
-cleanup
 check "login" "$(login)" 200
+cleanup
+# The pools of a run that stopped early.
+for pool in rack other bulk; do code -X DELETE $U/api/pools/$pool >/dev/null; done
 sql "delete from node_ops where kind = 'relabel_worker'" >/dev/null
 
 echo "=== migration and pool API"
-check "migration head" "$(sql 'select version_num from alembic_version')" 0014
+check "migration head" "$(sql 'select version_num from alembic_version')" "$MIG_HEAD"
 check "default pool has no rules" "$(sql "select rules::text from node_pools where name = 'kube'")" '{}'
 check "reserved label refused" "$(call POST /api/pools '{"name": "bad", "labels": {"kubernetes.io/role": "x"}}')" 400
 check "unknown rule refused" "$(call POST /api/pools '{"name": "bad", "rules": {"colour": "red"}}')" 400
@@ -42,6 +44,12 @@ check "edit unknown pool" "$(call PUT /api/pools/nope '{}')" 404
 check "default pool cannot be deleted" "$(call DELETE /api/pools/kube '')" 409
 
 echo "=== a worker with a data disk"
+# A worker from an earlier test is deprovisioned through the API (drain, power off, rows and k3s node deleted).
+OLD=$(row node_id)
+[ -z "$OLD" ] || [ "$(row status)" != active ] || deprovision "$OLD"
+off_worker ""
+# A data disk from an earlier run holds a file system. The test needs a blank one.
+rm -f $S/worker-data*.qcow2
 sql "delete from worker_node_mac_history where node_id in (select node_id from worker_nodes where current_mac = '$MAC');
      delete from worker_nodes where current_mac = '$MAC'" >/dev/null
 WORKER_DISK=1 $T worker
@@ -49,9 +57,11 @@ wait_until 1500 "worker known" "[ -n \"\$(row node_id)\" ]"
 ID=$(row node_id)
 wait_until 900 "worker IP reported" "[ -n \"\$(row \"hw_facts ->> 'ip'\")\" ]"
 check "model reported" "$(row "hw_facts ->> 'model'" | cut -c1-4)" QEMU
-check "disk identified by serial" "$(row "hw_facts -> 'disks' -> 0 ->> 'serial'")" TESTDISK1
-check "disk size" "$(row "hw_facts -> 'disks' -> 0 ->> 'size_bytes'")" 1073741824
-check "disk type reported" "$(row "hw_facts -> 'disks' -> 0 ? 'rotational'")" t
+# An aarch64 test worker also has the FAT disk of its iPXE binary, so the data disk is found by its serial.
+D1="(select d from jsonb_array_elements(hw_facts -> 'disks') d where d ->> 'serial' = 'TESTDISK1')"
+check "disk identified by serial" "$(row "$D1 ->> 'serial'")" TESTDISK1
+check "disk size" "$(row "$D1 ->> 'size_bytes'")" 1073741824
+check "disk type reported" "$(row "$D1 ? 'rotational'")" t
 check "display adapter reported" "$(row "hw_facts -> 'gpus' -> 0 ->> 'slot'" | cut -c1-5)" 0000:
 check "a virtual adapter is not discrete" "$(row "hw_facts -> 'gpus' -> 0 ->> 'discrete'")" false
 matches() { get GET /api/nodes | field "[n['pool_matches'] for n in d['nodes'] if n['node_id'] == '$ID'][0]"; }
@@ -65,9 +75,9 @@ check "a node without a discrete GPU does not match" "$(matches)" "['rack']"
 check "rule: GPU make" "$(call PUT /api/pools/other '{"rules": {"gpu_contains": "nvidia"}}')" 200
 check "no NVIDIA card here" "$(matches)" "['rack']"
 check "suggested mount" "$(get GET "/api/nodes/$ID/suggest-mounts?pool=rack" '' | field "d['mounts'][0]['disk'] + ' ' + d['mounts'][0]['mountpoint'] + ' ' + d['mounts'][0]['fstype']")" "serial:TESTDISK1 /data ext4"
-check "a device name is refused" "$(call PUT /api/nodes/$ID/pre-config '{"os": "alpine", "pool": "rack", "mounts": [{"disk": "vda", "mountpoint": "/data"}]}')" 400
-check "unknown pool refused" "$(call PUT /api/nodes/$ID/pre-config '{"os": "alpine", "pool": "nope", "mounts": []}')" 400
-check "pre-config in pool rack" "$(call PUT /api/nodes/$ID/pre-config '{"os": "alpine", "pool": "rack", "mounts": [{"disk": "serial:TESTDISK1", "mountpoint": "/data", "fstype": "ext4"}]}')" 200
+check "a device name is refused" "$(call PUT /api/nodes/$ID/pre-config '{"pool": "rack", "mounts": [{"disk": "vda", "mountpoint": "/data"}]}')" 400
+check "unknown pool refused" "$(call PUT /api/nodes/$ID/pre-config '{"pool": "nope", "mounts": []}')" 400
+check "pre-config in pool rack" "$(call PUT /api/nodes/$ID/pre-config '{"pool": "rack", "mounts": [{"disk": "serial:TESTDISK1", "mountpoint": "/data", "fstype": "ext4"}]}')" 200
 check "hostname from the pool" "$(sql "select label from worker_nodes where node_id = '$ID'")" rack-1
 check "pool stored" "$(sql "select pool from worker_nodes where node_id = '$ID'")" rack
 check "delete refused while the pool has nodes" "$(call DELETE /api/pools/rack '')" 409
@@ -91,7 +101,7 @@ check "removed label" "$(lab rack-1 tier)" -
 check "applied labels follow" "$(sql "select labels_applied::text from worker_nodes where node_id = '$ID'")" '{"rack": "a1", "zone": "z1"}'
 
 echo "=== moving the worker to another pool relabels it and keeps its name"
-check "move to kube" "$(call PUT /api/nodes/$ID/pre-config '{"os": "alpine", "pool": "kube", "mounts": [{"disk": "serial:TESTDISK1", "mountpoint": "/data", "fstype": "ext4"}]}')" 200
+check "move to kube" "$(call PUT /api/nodes/$ID/pre-config '{"pool": "kube", "mounts": [{"disk": "serial:TESTDISK1", "mountpoint": "/data", "fstype": "ext4"}]}')" 200
 check "name kept" "$(sql "select label from worker_nodes where node_id = '$ID'")" rack-1
 OP=$(last_op); wait_op "$OP"
 check "pool label" "$(lab rack-1 appliance/pool)" kube
@@ -106,7 +116,7 @@ check "pool with a template" "$(call POST /api/pools '{"name": "bulk", "rules": 
 N1=$(fake 02:f3:00:00:00:01 '{"disks": [{"name": "sda", "size_bytes": 53687091200, "rotational": false, "serial": "S1"}]}')
 N2=$(fake 02:f3:00:00:00:02 '{"disks": [{"name": "sda", "size_bytes": 53687091200, "rotational": true, "serial": "S2"}]}')
 N3=$(fake 02:f3:00:00:00:03 '{"disks": []}')
-sql "update worker_nodes set pre_config = '{\"os\": \"alpine\", \"mounts\": []}' where node_id = '$N3'" >/dev/null
+sql "update worker_nodes set pre_config = '{\"mounts\": []}' where node_id = '$N3'" >/dev/null
 R=$(get POST /api/nodes/assign "{\"node_ids\": [\"$N1\", \"$N2\", \"$N3\", \"not-an-id\"], \"pool\": \"bulk\"}")
 check "assigned count" "$(echo "$R" | field "[r['assigned'] for r in d['results']]")" "[True, False, False, False]"
 check "assigned name" "$(echo "$R" | field "d['results'][0]['hostname']")" bulk-1
@@ -115,12 +125,12 @@ check "configured already" "$(echo "$R" | field "d['results'][2]['reason']")" "t
 check "suggested mount stored" "$(sql "select pre_config -> 'mounts' -> 0 ->> 'disk' from worker_nodes where node_id = '$N1'")" serial:S1
 BODY="{\"node_ids\": [\"$N1\"], \"pool\": \"nope\"}"
 check "unknown pool for bulk" "$(call POST /api/nodes/assign "$BODY")" 400
-check "rename on a pool change" "$(call PUT /api/nodes/$N1/pre-config '{"os": "alpine", "pool": "rack", "mounts": []}')" 200
+check "rename on a pool change" "$(call PUT /api/nodes/$N1/pre-config '{"pool": "rack", "mounts": []}')" 200
 check "name from the new pool" "$(sql "select label from worker_nodes where node_id = '$N1'")" rack-2
-check "typed name survives a pool change" "$(call PUT /api/nodes/$N1/pre-config '{"os": "alpine", "pool": "bulk", "hostname": "special", "mounts": []}')" 200
+check "typed name survives a pool change" "$(call PUT /api/nodes/$N1/pre-config '{"pool": "bulk", "hostname": "special", "mounts": []}')" 200
 check "a configured row is not renamed" "$(sql "select label from worker_nodes where node_id = '$N3'")" ""
 check "typed name stored" "$(sql "select label from worker_nodes where node_id = '$N1'")" special
-check "typed name stays on the next pool change" "$(call PUT /api/nodes/$N1/pre-config '{"os": "alpine", "pool": "rack", "mounts": []}')" 200
+check "typed name stays on the next pool change" "$(call PUT /api/nodes/$N1/pre-config '{"pool": "rack", "mounts": []}')" 200
 check "name unchanged" "$(sql "select label from worker_nodes where node_id = '$N1'")" special
 cleanup
 

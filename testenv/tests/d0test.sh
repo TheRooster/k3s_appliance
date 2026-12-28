@@ -8,8 +8,8 @@ T=testenv/testenv.sh; a1() { $T ssh "$@" 2>/dev/null; }
 su_sql() { printf '%s\n' "$1" | a1 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d kea'"; }
 be_sql() { printf '%s\n' "$1" | a1 "sudo bash -c '. /etc/k8s-appliance/backend.env; psql -w -tA \"\$ADMIN_DSN\"' 2>&1"; }
 
-$D/update.sh || exit 1
-check "migration 0006" "$(su_sql 'select version_num from alembic_version')" 0006
+deploy
+check "migration head" "$(su_sql 'select version_num from alembic_version')" "$MIG_HEAD"
 ME=$(a1 'cat /etc/k8s-appliance/node-id')
 
 # Controller "nobody" is no node, so no service takes these rows.
@@ -33,9 +33,10 @@ until [ "$(su_sql "select state from node_ops where op_id = $OID")" = failed ]; 
   [ $SECONDS -lt $end ] || { echo "FAIL timeout: op $OID"; exit 1; }; sleep 10
 done
 check "join ended failed" "$(su_sql "select state from admin_join_tokens where join_id = $JID")" failed
-check "op without handler failed" "$(su_sql "select message from node_ops where op_id = $OID")" "operation remove_worker is not implemented"
-order=$(a1 "sudo journalctl -u k8s-admin-join --since '$since' --no-pager -o cat" | grep -oE "join $JID: d0ghost|join $JID: failed|op $OID: failed" | tr '\n' ',')
-check "order: join ran, join ended, then op" "$order" "join $JID: d0ghost,join $JID: failed,op $OID: failed,"
+# Every kind has a handler since D1. The target d0-order is no node id, so the handler fails at once.
+check "op on a target that is no node failed" "$(su_sql "select message from node_ops where op_id = $OID")" "join service error: badly formed hexadecimal UUID string"
+order=$(a1 "sudo journalctl -u k8s-admin-join --since '$since' --no-pager -o cat" | grep -oE "join $JID: d0ghost|join $JID: failed|op $OID: service error" | tr '\n' ',')
+check "order: join ran, join ended, then op" "$order" "join $JID: d0ghost,join $JID: failed,op $OID: service error,"
 check "op claimed after the join ended" "$(su_sql "select (select updated_at from node_ops where op_id = $OID) >= (select updated_at from admin_join_tokens where join_id = $JID)")" t
 check "admin1 re-run" "$(a1 'cd ~/repo && sudo bash installer/install.sh --non-interactive 2>&1 | grep -o "changed=[0-9]*  *unreachable=0  *failed=0"' | awk '{print $1}')" changed=0
 echo DONE

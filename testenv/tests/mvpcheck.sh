@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MVP plan acceptance checks (specs/mvp-project-plan.md) that run against the live 4-node cluster
+# MVP plan acceptance checks (specs/mvp-project-plan.md) that run against the live cluster and its active worker
 # without changing it for good. Each check names its task. Stops at the first failure.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
@@ -31,12 +31,12 @@ cleanup() {
 trap cleanup EXIT
 
 echo "=== Task 1, 2: migrations"
-check "T2 schema at head" "$(sql "select version_num from alembic_version")" 0010
+check "T2 schema at head" "$(sql "select version_num from alembic_version")" "$MIG_HEAD"
 check "T2 re-run is a no-op" "$(rerun 2)" changed=0
 check "T2 kea schema version" "$(vm 2 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) kea-admin db-version pgsql -u postgres -p \$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) -h 10.10.0.1 -n kea'" | tail -1 | grep -c '^[0-9][0-9]*\.[0-9]')" 1
 
 echo "=== Task 3: etcd"
-for n in 1 2 3 4; do check "T3 etcd active on admin$n" "$(vm $n 'systemctl is-active etcd')" active; done
+for n in $(admins); do check "T3 etcd active on admin$n" "$(vm $n 'systemctl is-active etcd')" active; done
 check "T3 every member healthy" "$(vm 2 "$E --endpoints https://$ip2:2379 endpoint health --cluster 2>&1" | grep -c 'is healthy')" 4
 check "T3 member list" "$(vm 2 "$E --endpoints https://$ip2:2379 member list" | grep -c started)" 4
 
@@ -51,7 +51,7 @@ sleep 5
 wait_until 120 "T4 Patroni restarted Postgres on $r" "all_running && local_psql"
 
 echo "=== Task 5, 6, 7: Kea, TFTP, internal nginx"
-for n in 1 2 3 4; do check "T5 Kea DHCPv4 active on admin$n" "$(vm $n 'systemctl list-units --no-legend "kea-dhcp4*" "isc-kea-dhcp4*"' | awk '{print $3, $4}')" "active running"; done
+for n in $(admins); do check "T5 Kea DHCPv4 active on admin$n" "$(vm $n 'systemctl list-units --no-legend "kea-dhcp4*" "isc-kea-dhcp4*"' | awk '{print $3, $4}')" "active running"; done
 check "T5 worker lease in the lease table" "$(sql "select count(*) from lease4 where hwaddr = decode('525400000301', 'hex') and state = 0")" 1
 f=$(vm 2 'sudo find /srv/tftp -maxdepth 1 -type f -name "*.kpxe" | head -1'); echo "tftp file: $f"
 # From admin2 itself: another admin node's firewall drops the TFTP data, which comes from a new port.
@@ -64,17 +64,17 @@ check "T7 unknown token refused" "$(vm 1 "curl -s -o /dev/null -w '%{http_code}'
 echo "=== Task 8: iptables"
 check "T8 rendered rules pass --test" "$(vm 2 'sudo iptables-restore --test --noflush /etc/k8s-appliance/iptables.rules && echo ok')" ok
 check "T8 masquerade for the internal CIDR" "$(vm 2 'sudo iptables -t nat -S' | grep -c 'APPL.*10.10.0.0/24.*MASQUERADE')" 1
-check "T8 worker reached the internet through NAT (k3s from get.k3s.io)" "$(vm 2 'sudo k3s kubectl get node node-b314cd51 --no-headers' | awk '{print $2}')" Ready
+check "T8 worker reached the internet through NAT (k3s from get.k3s.io)" "$(vm 2 "sudo k3s kubectl get nodes -l appliance/node-id=$(node_of $WMAC) --no-headers" | awk '{print $2}')" Ready
 
 echo "=== Task 9: keepalived"
-for n in 1 2 3 4; do check "T9 keepalived active on admin$n" "$(vm $n 'systemctl is-active keepalived')" active; done
-holders=0; for n in 1 2 3 4; do holders=$((holders + $(vm $n 'ip -o -4 addr' | grep -c ' 10.10.0.1/'))); done
+for n in $(admins); do check "T9 keepalived active on admin$n" "$(vm $n 'systemctl is-active keepalived')" active; done
+holders=0; for n in $(admins); do holders=$((holders + $(vm $n 'ip -o -4 addr' | grep -c ' 10.10.0.1/'))); done
 check "T9 internal VIP on exactly one node" "$holders" 1
 check "T9 Postgres at the VIP" "$(vm 2 "timeout 5 bash -c '</dev/tcp/10.10.0.1/5432' && echo open")" open
 check "T9 admin UI at the external VIP" "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 $U/ui/)" 200
 
 echo "=== Task 10: k3s"
-check "T10 admin nodes Ready control-plane" "$(vm 2 'sudo k3s kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers' | awk '$2 == "Ready"' | wc -l | tr -d ' ')" 4
+check "T10 admin nodes Ready control-plane" "$(vm 2 'sudo k3s kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers' | awk '$2 == "Ready"' | wc -l | tr -d ' ')" "$(admins | wc -l | tr -d ' ')"
 check "T10 NoSchedule taint on admin2" "$(vm 2 "sudo k3s kubectl get node admin2 -o jsonpath='{.spec.taints[*].effect}'" | grep -c NoSchedule)" 1
 pod() { printf '%s' "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"$1\",\"namespace\":\"default\"},\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"admin2\"},$2\"containers\":[{\"name\":\"c\",\"image\":\"docker.io/library/busybox:stable\",\"command\":[\"sleep\",\"600\"]}]}}" | vm 2 'sudo k3s kubectl apply -f -' >/dev/null; }
 pod mvp-plain ""
@@ -113,10 +113,10 @@ check "T12 backend from outside" "$(curl -sk --max-time 10 $U/api/me | grep -c '
 echo "=== Task 13: auth, failover"
 check "T13 bad password refused" "$(api -o /dev/null -w '%{http_code}' -d '{"username":"admin","password":"wrong-password"}' $U/api/login)" 401
 check "T13 good password" "$(login)" 200
-started=$(for n in 1 2 3 4; do vm $n 'systemctl show -p ActiveEnterTimestampMonotonic --value k8s-admin-backend'; done | tr '\n' ' ')
+started=$(for n in $(admins); do vm $n 'systemctl show -p ActiveEnterTimestampMonotonic --value k8s-admin-backend'; done | tr '\n' ' ')
 old=$(leader); echo "switchover away from $old"
 vm 2 "$P switchover --force" >/dev/null 2>&1
 wait_until 120 "T13 new Patroni leader" "[ \"\$(leader)\" != $old ]"
 wait_until 120 "T13 backend answers after the failover" "[ \"\$(api -o /dev/null -w '%{http_code}' $U/api/nodes)\" = 200 ]"
-check "T13 no backend restart" "$(for n in 1 2 3 4; do vm $n 'systemctl show -p ActiveEnterTimestampMonotonic --value k8s-admin-backend'; done | tr '\n' ' ')" "$started"
+check "T13 no backend restart" "$(for n in $(admins); do vm $n 'systemctl show -p ActiveEnterTimestampMonotonic --value k8s-admin-backend'; done | tr '\n' ' ')" "$started"
 echo "ALL PASS"

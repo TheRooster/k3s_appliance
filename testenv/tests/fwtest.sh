@@ -22,13 +22,18 @@ ORIG="22, 2379, 2380, 5432, 8008, 10250"
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2 3 4; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 fi
 check "unit name" "$(vm 2 'systemctl is-active iptables-reconciler')" active
-for n in 1 2 3 4; do
+for n in $(admins); do
   wait_until 120 "admin$n recorded its kernel rules" "vm $n 'sudo test -s $SD/kernel'"
   check "admin$n saved the rules before its apply" "$(vm $n "sudo test -s $SD/pre.rules && echo yes")" yes
 done
+# A run that stopped at a failure leaves its last write. Put the original ports back first.
+if [ "$(sql "select data -> 'internal_admin_tcp_ports' from config_data where app_name = 'iptables' and scope = 'admin2'")" != "[$ORIG]" ]; then
+  check "restore the original ports" "$(ports "$ORIG")" True
+  wait_until 120 "original ports applied" "[ \"\$(applied)\" = \"\$(want)\" ] && [ \"\$(status)\" = ok ]"
+fi
 check "current data" "$(sql "select data -> 'internal_admin_tcp_ports' from config_data where app_name = 'iptables' and scope = 'admin2'")" "[22, 2379, 2380, 5432, 8008, 10250]"
 
 echo "=== harmless change"
@@ -51,7 +56,7 @@ check "message says the rules were restored" "$(echo "$m" | grep -c 'restored th
 check "etcd rule live again" "$(rule 'dport 2379')" 1
 check "port 9999 rule still live" "$(rule 'dport 9999')" 1
 check "rejected hash stored" "$(vm 2 "sudo cat $SD/rejected")" "$(want)"
-check "etcd healthy" "$(vm 2 "$E --endpoints https://10.10.0.3:2379 endpoint health --cluster 2>&1" | grep -c 'is healthy')" 4
+check "etcd healthy" "$(vm 2 "$E --endpoints https://10.10.0.3:2379 endpoint health --cluster 2>&1" | grep -c 'is healthy')" "$(admins | wc -l | tr -d ' ')"
 sql "select pg_notify('config_changed', '{\"app\": \"iptables\", \"scope\": \"admin2\"}')" >/dev/null
 sleep 5
 check "same config skipped" "$(journal "$t" | grep -c 'skipped, rolled back earlier')" 1
@@ -83,5 +88,5 @@ sql "select pg_notify('config_changed', '{\"app\": \"iptables\", \"scope\": \"ad
 wait_until 60 "icmp rule back" "[ \"\$(rule icmp)\" = 1 ]"
 check "logged as drift" "$(journal "$t" | grep -c 'applied again, the live rules had changed')" 1
 check "status ok" "$(status)" ok
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 echo DONE

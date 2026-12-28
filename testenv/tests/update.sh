@@ -3,7 +3,7 @@
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh
-for n in 1 2 3 4; do
+for n in $(admins); do
   ADMIN=$n $T status >/dev/null 2>&1
   [ -f "testenv/.state/$([ $n = 1 ] && echo admin || echo admin$n).pid" ] || continue
   COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . | ADMIN=$n $T ssh 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo' 2>/dev/null

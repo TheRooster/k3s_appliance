@@ -15,18 +15,23 @@ deprov() { api -X POST $U/api/nodes/$1/deprovision | python3 -c 'import json,sys
 op_state() { su_sql "select state from node_ops where op_id = $1"; }
 wait_op() { local end=$((SECONDS + $2)); until [ "$(op_state $1)" = done ] || [ "$(op_state $1)" = failed ]; do
   [ $SECONDS -lt $end ] || { echo "FAIL timeout: op $1"; exit 1; }; sleep 10; done; op_state $1; }
-# boot_active: start the worker VM, pre-config it, wait for active and Ready. Prints the node id.
+# boot_active: use the worker when an earlier test left it active and Ready (the suite runs disktest first). Else
+# start the worker VM, pre-config it, wait for active and Ready. Prints the node id.
 boot_active() {
+  local id; id=$(node_of)
+  if [ -n "$id" ] && [ "$(su_sql "select status || '|' || k8s_ready from worker_nodes where node_id='$id'")" = 'active|true' ]; then
+    echo "$id"; return
+  fi
   WORKER_MAC=$MAC $T worker >/dev/null
   wait_until 900 "worker discovered" '[ -n "$(node_of)" ]' >&2
-  local id; id=$(node_of)
-  check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"os":"alpine","mounts":[]}' $U/api/nodes/$id/pre-config)" 200 >&2
+  id=$(node_of)
+  check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"mounts":[]}' $U/api/nodes/$id/pre-config)" 200 >&2
   check "reboot" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/nodes/$id/reboot)" 200 >&2
   wait_until 1200 "worker active and Ready" "[ \"\$(su_sql \"select status || '|' || k8s_ready from worker_nodes where node_id='$id'\")\" = 'active|true' ]" >&2
   echo "$id"
 }
 
-$D/update.sh || exit 1
+deploy
 check "login" "$(api -o /dev/null -w '%{http_code}' -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" $U/api/login)" 200
 check "unknown node" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/nodes/00000000-0000-0000-0000-000000000000/deprovision)" 404
 
@@ -82,7 +87,7 @@ echo system_reset | nc -U -w 2 $S/worker.mon >/dev/null 2>&1
 wait_until 900 "discovered after reset" '[ -n "$(node_of)" ]'
 ID3=$(node_of)
 [ "$ID3" != "$ID2" ] && [ "$ID3" != "$ID" ] && echo "PASS third UUID ($ID3)" || { echo "FAIL reused UUID $ID3"; exit 1; }
-check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"os":"alpine","mounts":[]}' $U/api/nodes/$ID3/pre-config)" 200
+check "pre-config" "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"mounts":[]}' $U/api/nodes/$ID3/pre-config)" 200
 check "reboot" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/nodes/$ID3/reboot)" 200
 wait_until 1200 "new node active and Ready" "[ \"\$(su_sql \"select status || '|' || k8s_ready from worker_nodes where node_id='$ID3'\")\" = 'active|true' ]"
 check "admin1 re-run" "$(a1 'cd ~/repo && sudo bash installer/install.sh --non-interactive 2>&1 | grep -o "changed=[0-9]*  *unreachable=0  *failed=0"' | awk '{print $1}')" changed=0

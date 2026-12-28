@@ -51,7 +51,7 @@ cleanup() {
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 check "admin1 re-run" "$(rerun 1)" changed=0
 fi
 check "login" "$(login)" 200
@@ -92,7 +92,9 @@ BIP=$(svcip busy)
 wait_until 180 "admin2 reports the listener" "[ \"\$(sql \"select count(*) from config_apply_status where app_name = 'haproxy' and node_id = 'admin2' and status = 'error' and error_message like '%does not listen on%$BIP:9500%'\")\" = 1 ]"
 check "admin1 has applied the config" "$(sql "select status from config_apply_status where app_name = 'haproxy' and node_id = 'admin1'")" ok
 check "admin1 listens on it" "$(vm 1 "sudo ss -ltnp | grep -c '$BIP:9500.*haproxy'")" 1
-check "admin2 keeps the old file" "$(vm 2 "sudo grep -c '$BIP:9500' /etc/haproxy/haproxy.cfg")" 0
+# The reconciler tries the new file again on each pass and puts the old one back, so the new file shows for a
+# moment during a pass.
+wait_until 30 "admin2 keeps the old file" "[ \"\$(vm 2 \"sudo grep -c '$BIP:9500' /etc/haproxy/haproxy.cfg\")\" = 0 ]"
 wait_until 90 "the Service carries the reason" "[ \"\$(lbstate busy)\" = 'active ListenerMissing' ]"
 check "the message names the node and port" "$(sql "select message like '%admin2%$BIP:9500%' from lb_services where name = 'busy'")" t
 wait_until 60 "an Event gives the reason" "[ \"\$(kc 'get events --field-selector involvedObject.name=busy,reason=ListenerMissing -o name' | wc -l | tr -d ' ')\" = 1 ]"

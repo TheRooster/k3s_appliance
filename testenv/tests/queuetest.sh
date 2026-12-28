@@ -17,11 +17,11 @@ trap cleanup EXIT
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2 3 4; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 fi
 check "lease columns" "$(sql "select count(*) from information_schema.columns where column_name = 'lease_until'")" 2
 check "nothing running" "$(sql "select (select count(*) from node_ops where state in ('requested', 'running')) + (select count(*) from admin_join_tokens where state = 'running')")" 0
-for n in 1 2 3 4; do check "admin$n join service" "$(vm $n 'systemctl is-active k8s-admin-join')" active; done
+for n in $(admins); do check "admin$n join service" "$(vm $n 'systemctl is-active k8s-admin-join')" active; done
 
 echo "=== any node takes a requested op"
 id=$(add remove_admin nosuch)
@@ -96,5 +96,5 @@ svc start "1 2 3 4"
 sql "delete from node_ops where created_by = 'queuetest'" >/dev/null
 
 echo "=== idempotent"
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 echo "ALL PASS"

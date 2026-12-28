@@ -15,18 +15,18 @@ try:
 except ValueError as exc:
     print(exc)\"'"; }
 ORIG="22, 2379, 2380, 5432, 8008, 10250"
-W=b314cd51-680f-4ee4-a1bf-eaa86e33ae89
+W=$(node_of $WMAC); [ -n "$W" ] || { echo "FAIL no worker with MAC $WMAC"; exit 1; }
 wstatus() { sql "select status from worker_nodes where node_id = '$W'"; }
 wready() { sql "select coalesce(k8s_ready::text, 'null') from worker_nodes where node_id = '$W'"; }
 cleanup() {
   sql "delete from config_templates where app_version = '0.0-stale'; delete from config_rendered where app_version = '0.0-stale';
        delete from config_apply_status where node_id = 'ghost'" >/dev/null
-  for n in 1 2 3 4; do vm $n 'sudo rm -rf /etc/systemd/system/k8s-node-sync.service.d/test.conf; sudo systemctl daemon-reload; sudo systemctl restart k8s-node-sync'; done
+  for n in $(admins); do vm $n 'sudo rm -rf /etc/systemd/system/k8s-node-sync.service.d/test.conf; sudo systemctl daemon-reload; sudo systemctl restart k8s-node-sync'; done
 }
 
 if [ -z "${SKIP_DEPLOY:-}" ]; then
 echo "=== deploy"
-for n in 1 2 3 4; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+deploy
 fi
 
 echo "=== item 1: stale template"
@@ -48,7 +48,7 @@ sql "delete from config_templates where app_version = '0.0-stale'" >/dev/null
 wait_until 90 "admin2 back to the old ports" "[ \"\$(vm 2 'sudo iptables -S APPL-INPUT' | grep -c 'dport 9998')\" = 0 ]"
 
 echo "=== item 2: lost and back"
-for n in 1 2 3 4; do vm $n 'sudo mkdir -p /etc/systemd/system/k8s-node-sync.service.d
+for n in $(admins); do vm $n 'sudo mkdir -p /etc/systemd/system/k8s-node-sync.service.d
   printf "[Service]\nEnvironment=LOST_AFTER=30\n" | sudo tee /etc/systemd/system/k8s-node-sync.service.d/test.conf >/dev/null
   sudo systemctl daemon-reload; sudo systemctl restart k8s-node-sync'; done
 check "worker active" "$(wstatus)" active
@@ -57,11 +57,11 @@ t=$(date -u '+%Y-%m-%d %H:%M:%S')
 echo quit | nc -U -w 2 $S/worker.mon >/dev/null 2>&1; sleep 3; rm -f $S/worker.pid
 wait_until 180 "worker not Ready" "[ \"\$(wready)\" = false ]"
 wait_until 120 "worker lost" "[ \"\$(wstatus)\" = lost ]"
-check "lost logged" "$(for n in 1 2 3 4; do vm $n "sudo journalctl -u k8s-node-sync --since '$t' --no-pager"; done | grep -c "now lost: $W")" 1
+check "lost logged" "$(for n in $(admins); do vm $n "sudo journalctl -u k8s-node-sync --since '$t' --no-pager"; done | grep -c "now lost: $W")" 1
 $T worker
 wait_until 1200 "worker Ready again" "[ \"\$(wready)\" = true ]"
 wait_until 120 "worker active again" "[ \"\$(wstatus)\" = active ]"
 cleanup
 echo "=== idempotent"
-for n in 1 2 3 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+rerun_all
 echo "ALL PASS"

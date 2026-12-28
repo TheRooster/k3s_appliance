@@ -87,24 +87,24 @@ the last build, so the VM stages start with the memory free.
 
 ### `suite.sh`
 
-One command, `testenv/suite.sh`, with `--from STAGE` and `--only TEST`. Each test writes its log to
-`.state/suite/NN-name.log`. The summary lists PASS, FAIL and SKIP per test with its time.
+One command, `testenv/suite.sh`, with `--from STAGE`, `--only STAGE` and `--list`. Each test writes its log to
+`.state/suite/NN-name.log`. The suite prints PASS, FAIL or SKIP per test with its time, and lists the skips at the end.
 
 | Stage | Cluster | Tests |
 |---|---|---|
-| 1 | no VMs | `make lint`, `make test` |
+| 1 | no VMs | `make test` (`make lint` fails on findings already in the committed tree) |
 | 2 | images | `build-images.sh` (skipped when the outputs are newer than the recipes) |
-| 3 | admin1, clean install; admin2 running without an install | j1 and j1b (they need admin2 unjoined), tui, d0, sshkeys, upload, lbtemplate |
-| 4 | admin2 joins | join, lbdb, lbpool, disco, queue, fw, switch, imagesync |
-| 5 | one worker of the host architecture | ipxe, lease, status, auth, pools, host, apps, lbctl, lblistener, lbview, ssh, disk, imagejoin per image, d1 last |
-| 6 | foreign or firmware workers | efi, distro, lts, the mixed check |
-| 7 | admin3 joins | image (upload, rollout, rollback, failover; failtest merges into it) |
-| 8 | admin4 joins, then destructive | j3fail, mvpcheck (4 nodes), d2, d3, d4, d1b |
+| 3 | admin1 clean install from a config file; admin2 running without an install | tui, d0, upload, j1, removal and wipe of admin2, j1b, join of admin2 |
+| 4 | 2 admin nodes, no worker | lbpool (installs the pool), disco, queue, fw, switch |
+| 5 | one worker of the host architecture | ipxe, auth, lease, status, pools, host, apps, lb (runs lbdb, lbtemplate, lbctl, lblistener, lbview), sshkeys, ssh, disk, imagejoin for built-in Alpine and each built image, d1 last |
+| 6 | firmware and flavor | efi (needs x86_64), lts |
+| 7 | admin3 joins inside imagesync | imagesync (`JOIN_ADMIN=3`), switch to admin3, image (failtest merged in), mvpcheck with the worker (3 admins and a worker fit in 16 GB) |
+| 8 | admin4 joins inside j3fail, then destructive | j3fail, d2, d3, d4, then admin1 and admin2 from clean disks for d1b |
+| 9 | Rocky 9 admin1 and admin2 from clean disks | distro |
 
-Most scripts written before 2026-12-14 use admin2, so stage 4 joins it early. Step 3 confirms the cluster each
-script needs, and the table moves scripts where their needs differ.
-
-Before stage 7 the suite checks free memory. 3 admin nodes and a worker need about 12.3 GB.
+Most scripts written before 2026-12-14 post from admin2, so stage 3 joins it. Stage 7 needs about 12.3 GB of VM
+memory (3 admin nodes and a worker), stage 8 about 13.3 GB (4 admin nodes). The suite warns when Docker Desktop runs
+on the Mac.
 
 ## Steps
 
@@ -141,6 +141,8 @@ Before stage 7 the suite checks free memory. 3 admin nodes and a worker need abo
   hinted packages installed and `doctor` found AAVMF and OVMF. In a privileged container, `host-setup.sh up` and
   `down` worked, an arm64 worker reached iPXE over the bridge helper, and an admin VM booted on TCG in 58 s, got its
   static address, answered SSH and resolved names through dnsmasq and NAT.
+- x86_64 admin path, in a privileged amd64 container: the Debian amd64 image downloaded and verified, booted with
+  SeaBIOS on q35 under TCG in 155 s, and the NICs came up as `enp0s1` and `enp0s2`.
 - Not checked yet: a real Linux machine with KVM, Fedora and Arch firmware paths on disk, and firewalld.
 
 ## Risks
