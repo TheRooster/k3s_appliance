@@ -1,4 +1,13 @@
 ---
+# On a first install Patroni starts later in this role and bootstraps the cluster. A restart then cancels the
+# bootstrap before it creates the replication user, so the restart handler runs only for a Patroni that runs already.
+- name: Read whether Patroni runs already
+  ansible.builtin.service_facts:
+
+- name: Remember whether Patroni ran before this run
+  ansible.builtin.set_fact:
+    patroni_was_active: "{{ (ansible_facts.services['patroni.service'] | default({})).get('state') == 'running' }}"
+
 # The venv sees the system psycopg2, so pip builds nothing. The unit runs Patroni as postgres,
 # like the Debian package does.
 - name: Create /opt/patroni
@@ -7,19 +16,20 @@
     state: directory
     mode: "0755"
 
+# py-consul installs its own requirements.txt at the venv root, so this file takes another name.
 - name: Copy the Patroni requirements with their checksums
   ansible.builtin.copy:
     src: "{{ patroni_pip }}"
-    dest: /opt/patroni/requirements.txt
+    dest: /opt/patroni/patroni-requirements.txt
     mode: "0644"
 
 - name: Install Patroni in /opt/patroni
   ansible.builtin.shell: |
     set -e
-    [ -x /opt/patroni/bin/patroni ] && cmp -s /opt/patroni/requirements.txt /opt/patroni/.requirement && exit 0
+    [ -x /opt/patroni/bin/patroni ] && cmp -s /opt/patroni/patroni-requirements.txt /opt/patroni/.requirement && exit 0
     python3 -m venv --system-site-packages /opt/patroni
-    /opt/patroni/bin/pip install -q --require-hashes -r /opt/patroni/requirements.txt
-    cp /opt/patroni/requirements.txt /opt/patroni/.requirement
+    /opt/patroni/bin/pip install -q --require-hashes -r /opt/patroni/patroni-requirements.txt
+    cp /opt/patroni/patroni-requirements.txt /opt/patroni/.requirement
     restorecon -RF /opt/patroni 2>/dev/null || true
     echo changed
   register: patroni_pip_install

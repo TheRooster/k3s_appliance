@@ -202,6 +202,9 @@ def forget_admin(conn, me, op_id, nodes, target):
     return "%s removed. Remaining admin nodes: %s" % (target, ", ".join(n[0] for n in remaining))
 
 
+FORCE_K3S_TRIES, FORCE_K3S_WAIT = 6, 10
+
+
 def force_remove_admin(conn, me, op_id, nodes, row):
     """Forced removal of a dead admin node (deprovision plan D3). Nothing runs on the target: the
     operator confirmed it is powered off. It leaves etcd and k3s, then steps 7 and 8 run. Patroni
@@ -225,8 +228,16 @@ def force_remove_admin(conn, me, op_id, nodes, row):
         set_op(conn, op_id, progress="removing %s from etcd" % target)
         etcdctl(my_ip, "member", "remove", "%x" % member["ID"])
     set_op(conn, op_id, progress="deleting k3s node %s" % target)
-    kubectl("delete", "node", target, "--ignore-not-found")
-    kubectl("delete", "secret", "-n", "kube-system", "%s.node-password.k3s" % target, "--ignore-not-found")
+    # Right after the member leaves etcd, the k3s API can fail requests for a few seconds.
+    for args in (("node", target), ("secret", "-n", "kube-system", "%s.node-password.k3s" % target)):
+        for attempt in range(FORCE_K3S_TRIES):
+            try:
+                kubectl("delete", *args, "--ignore-not-found")
+                break
+            except OpFailed:
+                if attempt == FORCE_K3S_TRIES - 1:
+                    raise
+                time.sleep(FORCE_K3S_WAIT)
     message = forget_admin(conn, me, op_id, nodes, target)
     note = "" if not others_down else " Other etcd members are down too: %s." % ", ".join(others_down)
     return message + ". Wipe %s before it is used again.%s" % (target, note)

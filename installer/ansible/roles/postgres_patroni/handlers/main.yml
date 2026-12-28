@@ -6,10 +6,12 @@
     name: patroni
     state: reloaded
 
-# New code or a new unit runs only after a restart. One node at a time.
+# New code or a new unit runs only after a restart. One node at a time. A Patroni that this run starts for the first
+# time runs the new code already (tasks/pip.yml).
 - name: Restart patroni process
   ansible.builtin.systemd:
     name: patroni
     state: restarted
     daemon_reload: true
   throttle: 1
+  when: patroni_was_active | default(true) | bool
