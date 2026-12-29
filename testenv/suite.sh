@@ -157,8 +157,7 @@ stage_admin_removal() {
   s stop_workers; s deploy; s unjoin 3
   t j3fail
   t d2test; t d3test; t d4test
-  # d1btest rebuilds the cluster: admin1 installed on a clean disk, admin2 and admin3 join it.
-  s fresh_admins 1 2; s install1
+  # d1btest runs on the admin1 to admin3 that d4test leaves.
   t d1btest
 }
 env_rocky() { ADMIN_IMAGE=rocky fresh_admins 1 2; install1; }

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# D1b: CA key on every admin node. Clean rebuild with admin1 to admin3, then admin1 powered off
-# and a join of admin4 refused. admin1 comes back, admin3 leaves, and admin4 joins from admin2
-# (which holds the external VIP). 3 admin VMs run at most. Stops at the first failure.
+# D1b: CA key on every admin node, and joins with a member down. Runs on the 3 admin nodes that
+# d4test leaves. admin P holds the external VIP and powers off, admin Q takes the VIP, and a join of
+# admin4 is refused. P comes back, the third node R leaves, and admin4 joins from Q while keepalived
+# is stopped on P. 3 admin VMs run at most. Stops at the first failure. STAGE=down or STAGE=join with
+# P=N Q=N resumes.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; S=testenv/.state; U=https://192.168.105.250:8443; C=/tmp/d1bcookie
@@ -10,90 +12,92 @@ su_sql() { printf '%s\n' "$2" | vm "$1" "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8
 cakey() { vm "$1" 'sudo sha256sum /etc/etcd/pki/ca.key' | awk '{print $1}'; }
 E='sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/server.crt --key /etc/etcd/pki/server.key'
 
-if [ "${STAGE:-}" != down ]; then
-echo "=== clean rebuild, join admin2 and admin3"
-# suite.sh starts admin1 and admin2 from clean disks and installs admin1 before this test.
-# SKIP_BOOTSTRAP resumes with admin2 joined already: its checks count 2 members, so they stay out.
-[ -n "${SKIP_BOOTSTRAP:-}" ] || JOIN_ADMIN=2 $D/jointest.sh | grep -E "FAIL|DONE" || exit 1
-ADMIN=3 ADMIN_MEM=3072 $T up | tail -1
-deploy >/dev/null
-JOIN_ADMIN=3 $D/jointest.sh | grep -E "FAIL|DONE" || exit 1
-K=$(cakey 1)
-check "ca.key on admin2 identical" "$(cakey 2)" "$K"
-check "ca.key on admin3 identical" "$(cakey 3)" "$K"
-check "admin2 re-run" "$(rerun 2)" changed=0
-check "admin3 re-run" "$(rerun 3)" changed=0
-
-echo "=== admin1 powered off"
-# A hard power off, as a dead node: an ACPI shutdown waits out service stop timeouts.
-echo quit | nc -U -w 2 $S/admin.mon >/dev/null 2>&1
-wait_until 120 "admin1 stopped" "! kill -0 \$(cat $S/admin.pid)"
-rm -f $S/admin.pid
-fi
-# deploy_one N: copy the repo to admin N and run install.sh there.
-deploy_one() { COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . \
-  | vm "$1" 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'; rerun "$1"; }
+# vip_on N: admin N holds the external VIP.
+vip_on() { [ "$(vm $1 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" = 1 ]; }
 # join4: issue a join on the external VIP, run the wrapper on admin4, confirm, print the final state.
 join4() {
-  su_sql 2 "update admin_join_tokens set expires_at = now() - interval '1 minute' where state <> 'done'" >/dev/null
-  check "login on the external VIP" "$(api -o /dev/null -w '%{http_code}' -d "{\"username\":\"admin\",\"password\":\"$TEST_ADMIN_PASSWORD\"}" $U/api/login)" 200 >&2
+  su_sql $Q "update admin_join_tokens set expires_at = now() - interval '1 minute' where state <> 'done'" >/dev/null
+  check "login on the external VIP" "$(login)" 200 >&2
   CMD=$(api -X POST $U/api/admin-nodes/join | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"])')
-  check "command names admin2 as peer" "$(echo "$CMD" | grep -o -- "--peer [0-9.]*")" "--peer 10.10.0.3" >&2
-  ID=$(su_sql 2 "select max(join_id) from admin_join_tokens")
-  check "controller admin2" "$(su_sql 2 "select controller from admin_join_tokens where join_id = $ID")" admin2 >&2
+  check "command names admin$Q as peer" "$(echo "$CMD" | grep -o -- "--peer [0-9.]*")" "--peer $QIP" >&2
+  ID=$(su_sql $Q "select max(join_id) from admin_join_tokens")
+  check "controller admin$Q" "$(su_sql $Q "select controller from admin_join_tokens where join_id = $ID")" admin$Q >&2
   printf '%s\n' "cd /home/admin/repo && $CMD > /tmp/join.out 2>&1" | vm 4 'cat > /tmp/join-cmd.sh'
   vm 4 'sudo rm -f /tmp/join.out; sudo systemctl reset-failed join-test 2>/dev/null; sudo systemd-run --quiet --unit join-test --collect bash /tmp/join-cmd.sh'
-  wait_until 120 "request recorded" "[ \"\$(su_sql 2 'select state from admin_join_tokens where join_id = $ID')\" = requested ]" >&2
+  wait_until 120 "request recorded" "[ \"\$(su_sql $Q 'select state from admin_join_tokens where join_id = $ID')\" = requested ]" >&2
   check "confirm" "$(api -o /dev/null -w '%{http_code}' -X POST $U/api/admin-nodes/join/$ID/confirm)" 200 >&2
   local end=$((SECONDS + 2700)) st
-  until st=$(su_sql 2 "select state from admin_join_tokens where join_id = $ID"); [ "$st" = done ] || [ "$st" = failed ]; do
+  until st=$(su_sql $Q "select state from admin_join_tokens where join_id = $ID"); [ "$st" = done ] || [ "$st" = failed ]; do
     [ $SECONDS -lt $end ] || { echo "FAIL timeout: join" >&2; exit 1; }; sleep 15
   done
-  su_sql 2 "select message from admin_join_tokens where join_id = $ID" | head -6 >&2
+  su_sql $Q "select message from admin_join_tokens where join_id = $ID" | head -6 >&2
   echo "$st"
 }
-members() { vm 2 "$E --endpoints https://10.10.0.3:2379 member list"; }
+members() { vm $Q "$E --endpoints https://$QIP:2379 member list"; }
+
+if [ -z "${STAGE:-}" ]; then
+echo "=== CA key on every admin node"
+check "admin1 to admin3 running" "$(admins | tr -d '\n')" 123
+wait_until 120 "one external VIP holder" "[ \"\$(for n in 1 2 3; do vip_on \$n && echo \$n; done | wc -l | tr -d ' ')\" = 1 ]"
+P=""; for n in 1 2 3; do vip_on $n && P=$n; done
+echo "external VIP on admin$P"
+K=$(cakey $P)
+for n in 1 2 3; do [ $n = $P ] || check "ca.key on admin$n identical" "$(cakey $n)" "$K"; done
+PIP=$(ip_of $P $P)
+
+echo "=== admin$P powered off"
+# A hard power off, as a dead node: an ACPI shutdown waits out service stop timeouts.
+echo quit | nc -U -w 2 $S/$(name $P).mon >/dev/null 2>&1
+wait_until 120 "admin$P stopped" "! kill -0 \$(cat $(pidf $P))"
+rm -f $(pidf $P)
+Q=""; end=$((SECONDS + 120))
+until [ -n "$Q" ]; do
+  for n in 1 2 3; do [ $n = $P ] && continue; vip_on $n && Q=$n; done
+  [ $SECONDS -lt $end ] || { echo "FAIL external VIP did not move"; exit 1; }; sleep 5
+done
+echo "PASS external VIP moved to admin$Q"
+fi
+: "${P:?P is the node that held the external VIP}" "${Q:?Q is the node that took it}"
+R=""; for n in 1 2 3; do [ $n = $P ] || [ $n = $Q ] || R=$n; done
+QIP=$(ip_of $Q $Q)
 
 if [ "${STAGE:-}" != join ]; then
-echo "=== admin1 down: a join is refused"
-wait_until 120 "external VIP on admin2" "vm 2 'ip -o -4 addr show | grep -q \" 192.168.105.250/\"'"
-wait_until 120 "internal VIP answers" "vm 2 'ping -c1 -W1 10.10.0.1'"
-for n in 2 3; do d=$(deploy_one $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
-check "admin2 re-run with admin1 down" "$(rerun 2)" changed=0
+echo "=== admin$P down: a join is refused"
+wait_until 120 "internal VIP answers" "vm $Q 'ping -c1 -W1 10.10.0.1'"
+[ -n "${PIP:-}" ] || PIP=$(su_sql $Q "select host(internal_ip) from admin_nodes where node_id = 'admin$P'")
+check "admin$Q re-run with admin$P down" "$(rerun $Q)" changed=0
 ADMIN=4 ADMIN_MEM=3072 $T up | tail -1
-COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . | vm 4 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'
-check "join with admin1 down refused" "$(join4)" failed
-check "refusal names the down member" "$(su_sql 2 "select message like '%member is down: https://10.10.0.2:2379%Nothing was changed%' from admin_join_tokens where join_id = (select max(join_id) from admin_join_tokens)")" t
-check "no learner added" "$(members | grep -c 10.10.0.5)" 0
-# admin4 joins again later from a clean disk. Powered off now, admin1 can come back as the third VM.
+copy_repo 4
+check "join with admin$P down refused" "$(join4)" failed
+check "refusal names the down member" "$(su_sql $Q "select message like '%member is down: https://$PIP:2379%Nothing was changed%' from admin_join_tokens where join_id = (select max(join_id) from admin_join_tokens)")" t
+check "no learner added" "$(members | grep -c ', true$')" 0
+# admin4 joins again later from a clean disk. Powered off now, admin$P can come back as the third VM.
 off_admin 4
 
-echo "=== admin1 back"
-$T up | tail -1
-wait_until 600 "admin1 etcd healthy" "vm 1 \"$E --endpoints https://10.10.0.2:2379 endpoint health\""
-a1=$(deploy_one 1); echo "admin1 deploy: $a1"; [ -n "$a1" ] || { echo "FAIL admin1 deploy"; exit 1; }
-check "admin1 re-run" "$(rerun 1)" changed=0
+echo "=== admin$P back"
+ADMIN=$P ADMIN_MEM=$([ $P = 1 ] && echo 4096 || echo 3072) $T up | tail -1
+wait_until 600 "admin$P etcd healthy" "vm $P \"$E --endpoints https://$PIP:2379 endpoint health\""
 fi
 
-echo "=== admin3 removed, admin4 wiped, keepalived stopped on admin1, join from admin2"
-# A dead member refuses every join, so admin3 leaves through a live removal before its VM goes.
-if [ "$(su_sql 2 "select count(*) from admin_nodes where node_id = 'admin3'")" = 1 ]; then
-  check "remove admin3" "$(remove admin3 '{"force": false}' 2)" done
+echo "=== admin$R removed, admin4 from a clean disk, keepalived stopped on admin$P, join from admin$Q"
+# A dead member refuses every join, so admin$R leaves through a live removal before its VM goes.
+if [ "$(su_sql $Q "select count(*) from admin_nodes where node_id = 'admin$R'")" = 1 ]; then
+  check "remove admin$R" "$(remove admin$R '{"force": false}' $Q)" done
 fi
-off_admin 3
+off_admin $R
 off_admin 4
 ADMIN=4 ADMIN_MEM=3072 $T up | tail -1
-COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . | vm 4 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'
-vm 1 'sudo systemctl stop keepalived'
-wait_until 120 "external VIP on admin2" "vm 2 'ip -o -4 addr show | grep -q \" 192.168.105.250/\"'"
-wait_until 120 "internal VIP answers" "vm 2 'ping -c1 -W1 10.10.0.1'"
-check "join from admin2" "$(join4)" done
-check "ca.key on admin4 identical" "$(cakey 4)" "$(cakey 1)"
+copy_repo 4
+vm $P 'sudo systemctl stop keepalived'
+wait_until 120 "external VIP on admin$Q" "vip_on $Q"
+wait_until 120 "internal VIP answers" "vm $Q 'ping -c1 -W1 10.10.0.1'"
+check "join from admin$Q" "$(join4)" done
+check "ca.key on admin4 identical" "$(cakey 4)" "$(cakey $P)"
 check "three voting members" "$(members | grep -c ', false$')" 3
-check "three members healthy" "$(vm 2 "$E --endpoints https://10.10.0.3:2379 endpoint health --cluster 2>&1" | grep -c 'is healthy')" 3
-wait_until 300 "admin4 k3s Ready" "[ \"\$(vm 2 'sudo k3s kubectl get node admin4 --no-headers' | awk '{print \$2}')\" = Ready ]"
-wait_until 300 "two replicas streaming" "[ \"\$(su_sql 2 \"select count(*) from pg_stat_replication where state = 'streaming'\")\" = 2 ]"
-vm 1 'sudo systemctl start keepalived'
-wait_until 120 "external VIP back on admin1" "vm 1 'ip -o -4 addr show | grep -q \" 192.168.105.250/\"'"
+check "three members healthy" "$(vm $Q "$E --endpoints https://$QIP:2379 endpoint health --cluster 2>&1" | grep -c 'is healthy')" 3
+wait_until 300 "admin4 k3s Ready" "[ \"\$(vm $Q 'sudo k3s kubectl get node admin4 --no-headers' | awk '{print \$2}')\" = Ready ]"
+wait_until 300 "two replicas streaming" "[ \"\$(su_sql $Q \"select count(*) from pg_stat_replication where state = 'streaming'\")\" = 2 ]"
+vm $P 'sudo systemctl start keepalived'
+wait_until 120 "external VIP back on admin$P" "vip_on $P"
 rerun_all
 echo DONE

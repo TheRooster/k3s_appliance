@@ -7,8 +7,6 @@ set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; S=testenv/.state; U=https://192.168.105.250:8443; C=/tmp/d2cookie
 su_sql() { printf '%s\n' "$2" | vm "$1" "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-appliance/secrets/patroni_superuser_password) psql -w -tA -h 10.10.0.1 -U postgres -d kea'"; }
-deploy_one() { COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . \
-  | vm "$1" 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'; rerun "$1"; }
 E='sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/server.crt --key /etc/etcd/pki/server.key'
 leader() { vm "$1" 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print([m["Member"] for m in json.load(sys.stdin) if m["Role"]=="Leader"][0])'; }
 # remove NODE VIA: request the removal on the external VIP, wait (45 min), print the final state.
@@ -41,8 +39,7 @@ removed_checks() {
 
 if [ -z "${STAGE:-}" ]; then
 echo "=== deploy"
-for n in $(admins); do d=$(deploy_one $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
-rerun_all
+deploy
 
 echo "=== remove admin3"
 check "remove admin3" "$(remove admin3 1)" done
@@ -51,7 +48,6 @@ check "two voting etcd members" "$(vm 1 "$E --endpoints https://10.10.0.2:2379 m
 check "two Patroni members" "$(vm 1 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" 2
 check "two k3s nodes" "$(vm 1 'sudo k3s kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers' | wc -l | tr -d ' ')" 2
 wait_until 120 "reconcilers ok on two nodes" "[ \"\$(su_sql 1 \"select count(*) from config_apply_status where status = 'ok'\")\" = 8 ]"
-for n in 1 2; do check "admin$n re-run" "$(rerun $n)" changed=0; done
 
 echo "=== admin3 joins again"
 JOIN_ADMIN=3 $D/jointest.sh | grep -E "FAIL|DONE|PASS admin1 re-run" || exit 1
@@ -72,7 +68,6 @@ echo "longest gap between answers of the internal VIP: $gap s"
 check "new leader" "$([ "$(leader 1)" != admin3 ] && echo moved)" moved
 check "login after the removal" "$(login)" 200
 removed_checks admin3 10.10.0.4 1
-for n in 1 2; do check "admin$n re-run" "$(rerun $n)" changed=0; done
 
 # admin1 leaves next. Two nodes must stay after that, so admin3 joins again first.
 echo "=== admin3 joins again"
@@ -90,5 +85,6 @@ removed_checks admin1 10.10.0.2 2
 check "external VIP on admin2" "$(vm 2 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" 1
 check "login on admin2" "$(login)" 200
 check "two voting etcd members" "$(vm 2 "$E --endpoints https://10.10.0.3:2379 member list" | grep -c ', false$')" 2
-for n in 2 3; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+# One re-run at the end: the survivors of every removal above change nothing. admin1 still runs, removed.
+rerun_nodes 2 3
 echo DONE

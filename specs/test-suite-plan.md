@@ -99,7 +99,7 @@ One command, `testenv/suite.sh`, with `--from STAGE`, `--only STAGE` and `--list
 | 5 | one worker of the host architecture | ipxe, auth, lease, status, pools, host, apps, lb (runs lbdb, lbtemplate, lbctl, lblistener, lbview), sshkeys, ssh, disk, imagejoin for built-in Alpine and each built image, d1 last |
 | 6 | firmware and flavor | efi (needs x86_64), lts |
 | 7 | admin3 joins inside imagesync | imagesync (`JOIN_ADMIN=3`), switch to admin3, image (failtest merged in), mvpcheck with the worker (3 admins and a worker fit in 16 GB) |
-| 8 | admin3 removed and joined again inside j3fail, then destructive, 3 admin VMs at most | j3fail, d2, d3, d4, then admin1 and admin2 from clean disks for d1b |
+| 8 | admin3 removed and joined again inside j3fail, then destructive, 3 admin VMs at most | j3fail, d2, d3, d4, then d1b on the cluster d4 leaves. Each test re-runs install.sh once at its end, on all nodes at the same time |
 | 9 | Rocky 9 admin1 and admin2 from clean disks | distro |
 
 Most scripts written before 2026-12-14 post from admin2, so stage 3 joins it. Stage 7 needs about 12.3 GB of VM

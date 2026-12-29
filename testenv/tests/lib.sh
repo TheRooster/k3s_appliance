@@ -102,8 +102,16 @@ deploy() {
   local n d
   for n in $(admins); do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
 }
+# rerun_nodes N...: admin N... re-run install.sh at the same time, and each changes nothing.
+rerun_nodes() {
+  local n d; d=$(mktemp -d)
+  for n in "$@"; do rerun "$n" > "$d/$n" & done
+  wait
+  for n in "$@"; do check "admin$n re-run" "$(cat "$d/$n")" changed=0; done
+  rm -rf "$d"
+}
 # rerun_all: every running admin node re-runs install.sh and changes nothing.
-rerun_all() { local n; for n in $(admins); do check "admin$n re-run" "$(rerun $n)" changed=0; done; }
+rerun_all() { rerun_nodes $(admins); }
 code() { api -o /dev/null -w '%{http_code}' "$@"; }
 json() { python3 -c "import json,sys; print(json.load(sys.stdin)$1)"; }
 sha() { sha_sum 256 "$1"; }

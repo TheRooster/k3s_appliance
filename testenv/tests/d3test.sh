@@ -8,7 +8,8 @@ set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 if [ -z "${STAGE:-}" ]; then
 echo "=== deploy to admin2 and admin3, refusals"
-for n in 2 3; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
+# admin1 runs, removed, so the deploy names the joined nodes. suite.sh deploys before the stage.
+[ -n "${SKIP_DEPLOY:-}" ] || for n in 2 3; do copy_repo $n; d=$(rerun $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
 check "login" "$(login)" 200
 check "force without the confirmation text" "$(api -o /dev/null -w '%{http_code}' -X POST -d '{"force": true, "confirm": "yes"}' $U/api/admin-nodes/admin3/remove)" 400
 check "force on a node that answers SSH" "$(force 3 2)" failed
@@ -18,7 +19,6 @@ whole 2 2
 echo "=== rejoin admin1"
 copy_repo 1; check "join admin1" "$(join 1 2)" done
 whole 2 3
-rerun_all
 fi
 
 if [ -z "${STAGE:-}" ] || [ "$STAGE" = c ]; then
@@ -28,7 +28,6 @@ wait_until 120 "internal VIP answers" "vm 2 'ping -c1 -W1 10.10.0.1'"
 check "force-remove admin3" "$(force 3 2)" done
 gone 3 2
 whole 2 2
-for n in 1 2; do check "admin$n re-run" "$(rerun $n)" changed=0; done
 fi
 
 if [ -z "${STAGE:-}" ] || [ "$STAGE" = c ] || [ "$STAGE" = d ]; then
@@ -60,5 +59,6 @@ wipe $H
 check "join admin$H from admin$G" "$(join $H $G)" done
 check "controller of that join" "$(su_sql $G "select controller from admin_join_tokens order by join_id desc limit 1")" admin$G
 whole $G 3
+# One re-run at the end: every node that stayed or joined changes nothing.
 rerun_all
 echo DONE

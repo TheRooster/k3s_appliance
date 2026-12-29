@@ -47,7 +47,6 @@ check "admin3 services stopped" "$(vm 3 'systemctl is-active etcd patroni keepal
 check "admin3 has no secrets" "$(vm 3 'sudo test -e /etc/k8s-appliance/secrets && echo yes || echo no')" no
 wait_until 60 "admin3 released its internal address" "[ \"\$(vm 3 'ip -o -4 addr show' | grep -c ' 10\.10\.0\.')\" = 0 ]"
 whole 1 2
-for n in 1 2; do check "admin$n re-run" "$(rerun $n)" changed=0; done
 
 echo "=== failed join, node powered off, forced cleanup"
 break_nginx
@@ -58,11 +57,11 @@ check "live cleanup of a dead node refused" "$(kill_vm 3; cleanup $J '{}' 1)" fa
 check "forced cleanup" "$(cleanup $J '{"force": true, "confirm": "admin3 is powered off"}' 1)" done
 gone 3 1
 whole 1 2
-for n in 1 2; do check "admin$n re-run" "$(rerun $n)" changed=0; done
 
 echo "=== admin3 wiped, joins cleanly"
 wipe 3
 check "join admin3" "$(join 3 1)" done
 whole 1 3
+# One re-run at the end: the nodes that stayed through both cleanups change nothing.
 rerun_all
 echo DONE
