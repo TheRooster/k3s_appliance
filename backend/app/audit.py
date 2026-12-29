@@ -32,7 +32,8 @@ ACTIONS = {
     "admin_nodes.remove_admin_node": "remove admin node", "admin_nodes.issue_join": "issue admin join command",
     "admin_nodes.confirm_join": "confirm admin join", "admin_nodes.cleanup_join": "clean up failed admin join",
     "apps.create_app": "create app", "apps.delete_app": "delete app", "apps.deploy_app": "deploy app",
-    "apps.put_manifest": "save manifest", "apps.delete_manifest": "delete manifest", "apps.set_order": "order manifests",
+    "apps.put_manifest": "save manifest", "apps.delete_manifest": "delete manifest",
+    "apps.set_order": "order manifests",
     "nodes.deprovision": "deprovision worker", "nodes.set_pre_config": "save worker pre-config",
     "nodes.reboot": "reboot worker", "nodes.assign_pool": "assign workers to a pool",
     "pools.create_pool": "create pool", "pools.edit_pool": "edit pool", "pools.delete_pool": "delete pool",
@@ -89,7 +90,8 @@ def list_audit():
     q = (request.args.get("q") or "").strip()[:100]
     where, args = [], []
     if before is not None:
-        where.append("audit_id < %s"); args.append(before)
+        where.append("audit_id < %s")
+        args.append(before)
     if q:
         where.append("(username ILIKE %s OR action ILIKE %s OR object ILIKE %s)")
         args += ["%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"] * 3

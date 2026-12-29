@@ -2,7 +2,6 @@
 from datetime import datetime, timezone
 
 import pytest
-
 from app import audit, auth, create_app
 
 HEADERS = {"X-Appliance-Proxy": "s3cret", "Sec-Fetch-Site": "same-origin"}
