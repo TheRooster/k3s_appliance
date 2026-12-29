@@ -27,8 +27,9 @@ check "backup directory only root reads" "$(vm 1 "sudo stat -c %a $B $D")" "$(pr
 check "etcd snapshot readable" "$(vm 1 "sudo ETCDCTL_API=3 etcdctl snapshot status $D/etcd.db -w json 2>/dev/null || sudo etcdutl snapshot status $D/etcd.db -w json" | grep -c totalKey)" 1
 check "secrets in the config archive" "$(vm 1 "sudo tar -tzf $D/config.tar.gz" | grep -c 'etc/k8s-appliance/secrets/patroni_superuser_password$')" 1
 check "k3s token in the config archive" "$(vm 1 "sudo tar -tzf $D/config.tar.gz" | grep -c 'var/lib/rancher/k3s/server/token$')" 1
-wait_until 120 "k8s-node-sync reports the backup" "[ \"\$(su_sql 1 \"select state from admin_services where node_id = 'admin1' and service = 'backup'\")\" = ok ]"
-check "report names the directory" "$(su_sql 1 "select detail->>'dir' from admin_services where node_id = 'admin1' and service = 'backup'")" "$D"
+# The report names the new directory, so an ok report of an earlier run does not pass.
+wait_until 120 "k8s-node-sync reports the backup" "[ \"\$(su_sql 1 \"select detail->>'dir' from admin_services where node_id = 'admin1' and service = 'backup'\")\" = $D ]"
+check "report state" "$(su_sql 1 "select state from admin_services where node_id = 'admin1' and service = 'backup'")" ok
 
 echo "=== only BACKUP_KEEP backups stay"
 for n in 1 2 3; do sleep 1; check "run $n with BACKUP_KEEP=2" "$(backup BACKUP_KEEP=2)" 0; done
