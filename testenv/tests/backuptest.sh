@@ -53,7 +53,8 @@ vm 1 "sudo systemctl stop $CLIENTS $KEA"
 check "pg_restore" "$(vm 1 "sudo bash -c 'set -a; . /etc/k8s-appliance/backup.env; \$PG_BIN/pg_restore --clean --if-exists --single-transaction -d kea $D/postgres/kea.dump && echo restored'" | tail -1)" restored
 vm 1 "sudo systemctl start $CLIENTS $KEA"
 check "pool back" "$(su_sql 1 "select count(*) from node_pools where name = 'backuptest'")" 1
-check "login after the restore" "$(login)" 200
+# The backend starts listening a few seconds after systemctl start returns.
+wait_until 60 "login after the restore" "[ \"\$(login)\" = 200 ]"
 
 echo "=== restore etcd on a cluster with one admin node"
 k "delete configmap backuptest -n default" >/dev/null
@@ -70,7 +71,7 @@ vm 1 "sudo bash -c '
 wait_until 300 "admin1 Ready after the restore" "vm 1 'sudo k3s kubectl get node admin1 --no-headers' | grep -qw Ready"
 check "configmap back" "$(k 'get configmap backuptest -n default -o jsonpath={.data.a}')" b
 wait_until 120 "Postgres answers after the restore" "[ \"\$(su_sql 1 'select 1')\" = 1 ]"
-check "login after the etcd restore" "$(login)" 200
+wait_until 60 "login after the etcd restore" "[ \"\$(login)\" = 200 ]"
 k "delete configmap backuptest -n default" >/dev/null
 su_sql 1 "delete from node_pools where name = 'backuptest'" >/dev/null
 vm 1 "sudo rm -rf /var/lib/etcd/default.before-restore"
