@@ -3,6 +3,9 @@ global_defs {
     # keepalived 2.2.7 ends its own config test (-t) when the script user is not root.
     script_user root
     enable_script_security
+    # The holder of an address sends a gratuitous ARP for it every 60 s, not only when it takes it. A switch or host
+    # that missed the first one, or kept the MAC of a node that held the address before, learns the holder again.
+    vrrp_garp_master_refresh 60
 }
 {% for i in instances if i.track_url is defined %}
 vrrp_script chk_{{ i.name }} {
