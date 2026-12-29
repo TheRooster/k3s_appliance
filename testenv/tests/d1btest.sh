@@ -12,6 +12,8 @@ su_sql() { printf '%s\n' "$2" | vm "$1" "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8
 cakey() { vm "$1" 'sudo sha256sum /etc/etcd/pki/ca.key' | awk '{print $1}'; }
 E='sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/server.crt --key /etc/etcd/pki/server.key'
 
+# leader N: the Patroni leader, as admin N sees it.
+leader() { vm "$1" 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print([m["Member"] for m in json.load(sys.stdin) if m["Role"]=="Leader"][0])'; }
 # vip_on N: admin N holds the external VIP.
 vip_on() { [ "$(vm $1 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" = 1 ]; }
 # join4: issue a join on the external VIP, run the wrapper on admin4, confirm, print the final state.
@@ -59,6 +61,8 @@ echo "PASS external VIP moved to admin$Q"
 fi
 : "${P:?P is the node that held the external VIP}" "${Q:?Q is the node that took it}"
 R=""; for n in 1 2 3; do [ $n = $P ] || [ $n = $Q ] || R=$n; done
+# The database answers through the internal VIP, which moves while the Patroni leader changes.
+wait_until 120 "address of admin$Q" "[ -n \"\$(ip_of $Q $Q)\" ]"
 QIP=$(ip_of $Q $Q)
 
 if [ "${STAGE:-}" != join ]; then
@@ -88,6 +92,9 @@ off_admin $R
 off_admin 4
 ADMIN=4 ADMIN_MEM=3072 $T up | tail -1
 copy_repo 4
+# The internal VIP follows the Patroni leader, so the leader must not be the node whose keepalived stops.
+[ "$(leader $Q)" = admin$Q ] || vm $Q "sudo patronictl -c /etc/patroni/config.yml switchover --leader $(leader $Q) --candidate admin$Q --force" | tail -1
+wait_until 120 "admin$Q leads Patroni" "[ \"\$(leader $Q)\" = admin$Q ]"
 vm $P 'sudo systemctl stop keepalived'
 wait_until 120 "external VIP on admin$Q" "vip_on $Q"
 wait_until 120 "internal VIP answers" "vm $Q 'ping -c1 -W1 10.10.0.1'"
