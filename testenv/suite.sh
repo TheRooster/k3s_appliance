@@ -37,16 +37,19 @@ while [ $# -gt 0 ]; do
 done
 mkdir -p "$LOGS"
 
-# t NAME [VAR=VALUE...]: run testenv/tests/NAME.sh with the stage's deploy already done.
+# stamp: put the time in front of every line.
+stamp() { local l; while IFS= read -r l; do printf '%s %s\n' "$(date +%H:%M:%S)" "$l"; done; }
+# t NAME [VAR=VALUE...]: run testenv/tests/NAME.sh with the stage's deploy already done. Each log line starts with
+# its time.
 t() {
   local name=$1 log rc t0=$SECONDS; shift
   if [ -n "$RESUME" ]; then [ "$name" = "$RESUME" ] || [ "$name $*" = "$RESUME" ] || return 0; RESUME=""; fi
   log="$LOGS/$(printf '%02d' "$STAGE")-$name${1:+-${1//[^A-Za-z0-9]/_}}.log"
-  env SKIP_DEPLOY=1 "$@" bash "$D/$name.sh" > "$log" 2>&1; rc=$?
+  env SKIP_DEPLOY=1 "$@" bash "$D/$name.sh" 2>&1 | stamp > "$log"; rc=$?
   case $rc in
     0) echo "PASS $name $* ($((SECONDS - t0)) s)" ;;
-    77) echo "SKIP $name $*: $(grep -m1 '^SKIP' "$log")"; SKIPS+=("$name $*") ;;
-    *) echo "FAIL $name $* (exit $rc), log $log"; grep -m3 '^FAIL' "$log"; exit 1 ;;
+    77) echo "SKIP $name $*: $(grep -m1 -E '^[0-9:]+ SKIP' "$log" | cut -d' ' -f2-)"; SKIPS+=("$name $*") ;;
+    *) echo "FAIL $name $* (exit $rc), log $log"; grep -m3 -E '^[0-9:]+ FAIL' "$log"; exit 1 ;;
   esac
 }
 # tw NAME [VAR=VALUE...]: t with an active worker first, also when --resume starts at NAME.
@@ -174,7 +177,7 @@ for s in "${STAGES[@]}"; do
   STAGE=${s%% *} n=${s#* }
   [ "$STAGE" -ge "$FROM" ] || continue
   [ -z "$ONLY" ] || [ "$STAGE" = "$ONLY" ] || continue
-  echo "=== stage $STAGE: $n"
+  echo "=== stage $STAGE: $n ($(date +%H:%M:%S))"
   t0=$SECONDS
   "stage_${n//-/_}" || { echo "=== stage $STAGE failed"; exit 1; }
   echo "=== stage $STAGE done in $(( (SECONDS - t0) / 60 )) min"
