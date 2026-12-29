@@ -149,6 +149,13 @@
   notify: Restart admin join
   no_log: true
 
+# The join service of any admin node can take an operation from the shared queue and run ansible-playbook. A node
+# that joined got its install from the controller over SSH, so install.sh never installed ansible-core there.
+- name: Install ansible-core for the join service
+  ansible.builtin.package:
+    name: ansible-core
+    state: present
+
 # Root: it runs ansible-playbook on this node and over SSH on the others.
 - name: Install the admin join unit
   ansible.builtin.copy:
