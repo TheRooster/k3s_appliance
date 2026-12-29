@@ -22,3 +22,4 @@
     rm -rf {{ sync_dest }}.old
   when: common_sync_diff.rc != 0
   notify: "{{ sync_notify }}"
+  changed_when: true

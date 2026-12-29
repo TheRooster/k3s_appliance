@@ -141,7 +141,7 @@ def parse_discovery(body):
         try:
             facts["ip"] = str(ipaddress.ip_address(body["ip"]))
         except ValueError:
-            raise Invalid("ip is not an IP address")
+            raise Invalid("ip is not an IP address") from None
     for field, kind in (("memory_bytes", int), ("cpu_cores", int), ("cpu_mhz", (int, float))):
         value = _number(body, field, kind)
         if value is not None:

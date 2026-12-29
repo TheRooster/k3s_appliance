@@ -336,7 +336,7 @@ def reboot_target(address, cidr, port):
         ip = ipaddress.ip_address(address)
         net = ipaddress.ip_network(cidr)
     except (ValueError, TypeError):
-        raise Invalid("node has no current DHCP lease")
+        raise Invalid("node has no current DHCP lease") from None
     # The addresses below the pool belong to the admin nodes and the VIP.
     if ip not in net or int(ip) < int(net.network_address) + leases.POOL_FIRST:
         raise Invalid("leased IP %s is outside the worker address pool" % ip)

@@ -8,7 +8,7 @@ Usage as a command: python3 -m reconciler.iptables_apply FILE
 import re
 import sys
 
-from reconciler.apps import find_bin, run, _result
+from reconciler.apps import _result, find_bin, run
 
 MAX_DUPLICATES = 100
 HOOK = re.compile(r"^-A (\S+) -j (APPL-\S+)$")

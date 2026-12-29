@@ -40,6 +40,7 @@ blk() {
   o="$(blkid "$1" 2>/dev/null)"
   B_UUID=""; B_TYPE=""; B_PARTUUID=""; B_PTTYPE=""
   for f in UUID TYPE PARTUUID PTTYPE; do
+    # shellcheck disable=SC2034  # eval below reads v.
     v="$(echo "$o" | sed -n "s/.* $f=\"\([^\"]*\)\".*/\1/p" | head -n 1 | tr -d '\n' | tr -c 'A-Za-z0-9._-' '_')"
     eval "B_$f=\$v"
   done
@@ -95,6 +96,7 @@ collect_disks() {
 }
 
 # The hardware model from the firmware tables, when there are any (virtual machines and servers have them).
+# shellcheck disable=SC1003  # tr deletes double quotes and backslashes.
 MODEL="$(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | tr '\n' ' ' | tr -cd ' -~' | tr -d '"\\' | sed 's/ *$//')"
 
 # PCI display adapters (class 03xx): slot and ids. The admin node names them and decides which are discrete.

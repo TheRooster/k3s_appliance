@@ -37,13 +37,15 @@ esac
 VDE_SOCK="$STATE/internal.vde"
 # ADMIN=1 keeps the original state names (admin.qcow2, admin.pid) so existing state still works.
 ADMIN="${ADMIN:-1}"
-case "$ADMIN" in 1) VM=admin ;; [2-9]) VM="admin$ADMIN" ;; *) echo "ADMIN must be 1 to 9" >&2; exit 2 ;; esac
+case "$ADMIN" in 1) VM="admin" ;; [2-9]) VM="admin$ADMIN" ;; *) echo "ADMIN must be 1 to 9" >&2; exit 2 ;; esac
 WORKER_NAME="worker${WORKER:-}"
 VMNET_SOCK="${VMNET_SOCK:-/opt/homebrew/var/run/socket_vmnet}"
 VMNET_CLIENT="${VMNET_CLIENT:-/opt/homebrew/opt/socket_vmnet/bin/socket_vmnet_client}"
 EXT_NET=192.168.105   # socket_vmnet default and the Linux bridge: gateway and DNS .1
 ADMIN_IP="$EXT_NET.$((10 + ADMIN))"
-EXTERNAL_VIP="$EXT_NET.250"   # shared external address for the install config, high to avoid DHCP leases
+# shellcheck disable=SC2034  # The shared external address of the install configs, high to avoid DHCP leases. The
+# tests write it into their configs as text.
+EXTERNAL_VIP="$EXT_NET.250"
 ADMIN_MEM="${ADMIN_MEM:-4096}" ADMIN_CPUS=2 ADMIN_DISK=20G WORKER_MEM="${WORKER_MEM:-2048}" WORKER_CPUS=2
 
 # vde_up: start the internal switch once. Every VM connects to it.
@@ -237,7 +239,7 @@ cmd_worker() {
     for i in $(seq "$WORKER_DISK"); do
       img="$STATE/$WORKER_NAME-data.qcow2"; [ "$i" = 1 ] || img="$STATE/$WORKER_NAME-data$i.qcow2"
       [ -f "$img" ] || qemu-img create -q -f qcow2 "$img" 1G
-      disk+=(-drive if=none,id=data$i,format=qcow2,file="$img" -device virtio-blk-pci,drive=data$i,serial=TESTDISK$i)
+      disk+=(-drive "if=none,id=data$i,format=qcow2,file=$img" -device "virtio-blk-pci,drive=data$i,serial=TESTDISK$i")
     done
   fi
   if [ "$arch" = aarch64 ]; then
@@ -310,6 +312,7 @@ cmd_doctor() {
   [ "$miss" = 0 ] || { install_hint; return 1; }
 }
 
+# shellcheck disable=SC2029  # ssh runs its command on the VM, as one string.
 case "${1:-}" in
   up) cmd_up ;;
   worker) cmd_worker ;;

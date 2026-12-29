@@ -187,6 +187,7 @@
   loop: "{{ reconcilers_cmp.results | rejectattr('rc', 'equalto', 0) | list }}"
   loop_control:
     label: "{{ item.item.app }}"
+  changed_when: true
 
 - name: Record the seeded templates
   ansible.builtin.copy:

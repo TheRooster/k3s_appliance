@@ -75,7 +75,7 @@ def rejected():
 def kernel_hash():
     """Hash of the live APPL- rules and hooks, counters removed."""
     out = run([find_bin("iptables-save")]).stdout
-    lines = [COUNTERS.sub("", l) for l in out.splitlines() if l.startswith("*") or "APPL-" in l]
+    lines = [COUNTERS.sub("", line) for line in out.splitlines() if line.startswith("*") or "APPL-" in line]
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 

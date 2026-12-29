@@ -1,0 +1,5 @@
+# The test scripts build command lines for ssh and the VMs, and pass lists of node numbers unquoted on purpose
+# (SC2086, SC2016, SC2046). lib.sh sets variables for the scripts that source it (SC2034). check takes the
+# expected word "done" as an argument (SC1010). "A && PASS || FAIL" lines print one of the two (SC2015).
+# wait_until runs its condition with eval (SC2294).
+disable=SC2086,SC2016,SC2046,SC2034,SC1010,SC2015,SC2294

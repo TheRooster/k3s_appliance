@@ -2,7 +2,6 @@ import datetime
 import ipaddress
 
 import pytest
-
 from app import nodes
 
 

@@ -76,8 +76,8 @@ def reconcile(conn, spec, node):
         # This config cut the node off once. Wait for different data.
         have = status_row(conn, spec.name, node)
         if have is None or have[1] != "error":
-            set_status(conn, spec.name, node, version, "error", message="config %s was rolled back, waiting for a change "
-                       "of the data" % want[:12])
+            set_status(conn, spec.name, node, version, "error",
+                       message="config %s was rolled back, waiting for a change of the data" % want[:12])
         return "skipped, rolled back earlier"
     if live is not None and digest(live) == want:
         drift = spec.drifted()

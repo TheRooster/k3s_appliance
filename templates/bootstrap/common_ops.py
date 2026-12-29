@@ -365,7 +365,7 @@ def write_fstab(mounts):
                 lines = f.read().splitlines()
         except FileNotFoundError:
             lines = []
-        kept = [l for l in lines if len(l.split()) < 2 or l.split()[1] != point or l.lstrip().startswith("#")]
+        kept = [ln for ln in lines if len(ln.split()) < 2 or ln.split()[1] != point or ln.lstrip().startswith("#")]
         _write_if_changed(FSTAB, "\n".join(kept + [line]) + "\n")
         if not DRY:
             os.makedirs(point, exist_ok=True)

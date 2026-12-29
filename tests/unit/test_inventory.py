@@ -1,5 +1,4 @@
 import pytest
-
 from app import inventory
 
 MAC = "52:54:00:00:03:01"

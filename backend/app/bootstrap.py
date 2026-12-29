@@ -81,7 +81,7 @@ def _library(lib_dir):
             with open(os.path.join(lib_dir, name)) as f:
                 parts.append(f.read().rstrip("\n"))
     except OSError:
-        raise Unavailable("the operation library is incomplete in %s" % lib_dir)
+        raise Unavailable("the operation library is incomplete in %s" % lib_dir) from None
     return "\n\n\n".join(parts) + "\n\n\n"
 
 
@@ -109,7 +109,7 @@ def render_script(node_id, settings, lib_dir, complete_url):
     except Unavailable:
         raise
     except Exception as exc:
-        raise Unavailable("template does not render: %s" % exc)
+        raise Unavailable("template does not render: %s" % exc) from exc
     # The node boots with these labels, so a later pool change knows which ones to remove.
     with db, db.cursor() as cur:
         cur.execute("UPDATE worker_nodes SET labels_applied = %s WHERE node_id = %s", (Json(pool_labels), node_id))

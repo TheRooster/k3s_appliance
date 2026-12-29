@@ -50,7 +50,8 @@ def test_a_reseed_keeps_the_keys_of_the_load_balancer_controller():
     assert keep_controller_keys("haproxy", None, {"bind_port": 8081}) == {"bind_port": 8081}
     assert keep_controller_keys("haproxy", {"bind_port": 1}, {"bind_port": 8081}) == {"bind_port": 8081}
     ports = [{"address": "10.0.0.5", "port": 9000}]
-    assert keep_controller_keys("iptables", {"lb_tcp_ports": ports, "a": 1}, {"a": 2}) == {"a": 2, "lb_tcp_ports": ports}
+    kept = keep_controller_keys("iptables", {"lb_tcp_ports": ports, "a": 1}, {"a": 2})
+    assert kept == {"a": 2, "lb_tcp_ports": ports}
     assert keep_controller_keys("keepalived", {"lb": 1}, {"a": 2}) == {"a": 2}
     assert keep_controller_keys("haproxy", old, {"lb": "new"}) == {"lb": "new"}
 

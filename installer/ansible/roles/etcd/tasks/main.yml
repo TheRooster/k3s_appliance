@@ -93,6 +93,7 @@
     chdir: "{{ etcd_pki }}"
   delegate_to: "{{ controller_host }}"
   when: not is_controller and not etcd_server_crt.stat.exists
+  changed_when: true
 
 - name: Copy the certificates from the controller
   ansible.builtin.include_role:
@@ -205,7 +206,8 @@
 
 # The package starts etcd with default settings at install time. That data dir holds a member
 # with the wrong name and URLs, so it goes once, before the first start with our config.
-- name: Remove the data dir of the package default member
+# A shell with systemctl: the stop and the delete run together, once, which creates guards.
+- name: Remove the data dir of the package default member  # noqa: command-instead-of-module
   ansible.builtin.shell: |
     systemctl stop etcd
     rm -rf {{ etcd_data_dir | quote }}

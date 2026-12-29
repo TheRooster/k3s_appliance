@@ -46,7 +46,7 @@ def _refresh(cur, app, scope):
             text = render(template, row[0])
         except Exception as exc:
             if in_use:
-                raise ValueError("%s %s does not render for scope %s: %s" % (app, version, scope, exc))
+                raise ValueError("%s %s does not render for scope %s: %s" % (app, version, scope, exc)) from exc
             cur.execute("DELETE FROM config_rendered WHERE app_name = %s AND app_version = %s AND scope = %s",
                         (app, version, scope))
             continue

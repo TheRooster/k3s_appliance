@@ -1,5 +1,4 @@
 import pytest
-
 from app import pools
 
 GIB = 2 ** 30

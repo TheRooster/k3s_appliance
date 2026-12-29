@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Runtime detection helpers, sourced by install.sh and migrations/migrate.sh.
 # Nothing here assumes a CPU architecture, a Postgres major version or a binary location.
 

@@ -11,3 +11,7 @@ pythonpath = [".", "backend"]
 [tool.ruff.lint]
 # Errors, likely bugs and import order. The code formats strings with % on purpose.
 select = ["E", "F", "W", "B", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+# A migration that ran stays as it is, long SQL lines included.
+"migrations/versions/*" = ["E501"]

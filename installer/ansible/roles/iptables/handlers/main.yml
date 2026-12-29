@@ -4,3 +4,4 @@
   environment:
     PYTHONPATH: "{{ repo_dir }}"
     PYTHONDONTWRITEBYTECODE: "1"
+  changed_when: true

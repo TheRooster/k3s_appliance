@@ -1,5 +1,4 @@
 import pytest
-
 from app import inventory, pci, pools
 
 IDS = """# comment
@@ -69,8 +68,10 @@ def test_discovery_keeps_gpus_and_limits_them_to_8(ids):
         inventory.parse_discovery({"mac": "52:54:00:00:03:01", "gpus": [gpu] * 9})
 
 
-T4 = {"gpus": [{"discrete": True, "make": "NVIDIA Corporation", "model": "Tesla T4", "vendor_id": "10de", "device_id": "1eb8"}]}
-IGPU = {"gpus": [{"discrete": False, "make": "Intel Corporation", "model": "UHD Graphics 630", "vendor_id": "8086", "device_id": "3e92"}]}
+T4 = {"gpus": [{"discrete": True, "make": "NVIDIA Corporation", "model": "Tesla T4", "vendor_id": "10de",
+                 "device_id": "1eb8"}]}
+IGPU = {"gpus": [{"discrete": False, "make": "Intel Corporation", "model": "UHD Graphics 630", "vendor_id": "8086",
+                   "device_id": "3e92"}]}
 MAC = "00:22:72:aa:bb:01"
 
 
@@ -83,13 +84,15 @@ def test_discrete_gpu_rule_true_needs_one_and_false_needs_none():
     assert not pools.pool_matches({"discrete_gpu": False}, MAC, "", T4)
 
 
-@pytest.mark.parametrize("text,hit", [("nvidia", True), ("TESLA T4", True), ("10de", True), ("1eb8", True), ("radeon", False)])
+@pytest.mark.parametrize("text,hit", [("nvidia", True), ("TESLA T4", True), ("10de", True), ("1eb8", True),
+                                      ("radeon", False)])
 def test_gpu_contains_checks_make_model_and_ids(text, hit):
     assert pools.pool_matches({"gpu_contains": text}, MAC, "", T4) is hit
 
 
 def test_gpu_rules_parse():
-    assert pools.parse_rules({"discrete_gpu": True, "gpu_contains": "nvidia"}) == {"discrete_gpu": True, "gpu_contains": "nvidia"}
+    rules = {"discrete_gpu": True, "gpu_contains": "nvidia"}
+    assert pools.parse_rules(rules) == rules
     for bad in ({"discrete_gpu": "yes"}, {"discrete_gpu": 1}, {"gpu_contains": ""}):
         with pytest.raises(pools.Invalid):
             pools.parse_rules(bad)

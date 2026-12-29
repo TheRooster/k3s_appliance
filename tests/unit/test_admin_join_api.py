@@ -2,7 +2,6 @@ import base64
 import datetime
 
 import pytest
-
 from app import admin_join
 
 KEY = "ssh-ed25519 " + base64.b64encode(b"k" * 51).decode()

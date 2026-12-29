@@ -2,3 +2,18 @@
 # remove_admin.yml takes its target as an extra var.
 extra_vars:
   remove_target: lint-placeholder
+skip_list:
+  # The roles share group_vars, the install inputs and facts such as pg_bin_dir and internal_ip by design.
+  - var-naming[no-role-prefix]
+  # common/tasks/secret.yml sets secret_<name> for the name it gets.
+  - var-naming[no-jinja]
+  # The loop item or the input in the middle of a name reads as the sentence it is.
+  - name[template]
+  # Most pipes end in grep -q or head, which close the pipe early. With pipefail, the SIGPIPE of the writer fails the
+  # task. Each task checks its output instead.
+  - risky-shell-pipe
+warn_list:
+  # Jinja in folded scalars stays on one line: a line break adds a space to the output.
+  - yaml[line-length]
+  # The etcd unit settings trim whitespace around each block on purpose.
+  - jinja[spacing]

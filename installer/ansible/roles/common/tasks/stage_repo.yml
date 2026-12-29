@@ -25,6 +25,7 @@
   block:
     - name: Create an empty directory beside {{ repo_dir }}
       ansible.builtin.shell: rm -rf {{ repo_dir | quote }}.new && install -d -m 0755 {{ repo_dir | quote }}.new
+      changed_when: true
 
     - name: Unpack the repository
       ansible.builtin.unarchive:
@@ -44,3 +45,4 @@
         [ ! -d {{ repo_dir | quote }} ] || mv {{ repo_dir | quote }} {{ repo_dir | quote }}.old
         mv {{ repo_dir | quote }}.new {{ repo_dir | quote }}
         rm -rf {{ repo_dir | quote }}.old
+      changed_when: true

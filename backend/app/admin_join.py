@@ -218,8 +218,8 @@ def issue_join():
         join_id, expires = cur.fetchone()
     prefix = ipaddress.ip_network(cfg["INTERNAL_CIDR"]).prefixlen
     # echo is a shell builtin, so the token shows in no process list.
-    command = ("echo '%s' | sudo bash installer/install.sh --mode join --peer %s --address %s/%d --pubkey '%s' --token -"
-               % (token, cfg["INTERNAL_IP"], address, prefix, _pubkey()))
+    command = ("echo '%s' | sudo bash installer/install.sh --mode join --peer %s --address %s/%d --pubkey '%s' "
+               "--token -" % (token, cfg["INTERNAL_IP"], address, prefix, _pubkey()))
     return jsonify(join_id=join_id, address=address, expires_at=expires.isoformat(), command=command), 201
 
 
@@ -261,7 +261,7 @@ def parse_request(body):
         fingerprint(host_key)
         address = str(ipaddress.ip_address(address))
     except (ValueError, TypeError):
-        raise Invalid("address or ssh_host_key is malformed")
+        raise Invalid("address or ssh_host_key is malformed") from None
     return token, hostname, address, iface, host_key
 
 

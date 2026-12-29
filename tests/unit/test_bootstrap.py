@@ -2,7 +2,6 @@ import ast
 import pathlib
 
 import pytest
-
 from app import bootstrap
 
 NODE = "0b7c6f2e-1111-2222-3333-444455556666"

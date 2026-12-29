@@ -4,15 +4,19 @@
     networkctl reload
     networkctl reconfigure {{ internal_iface | quote }}
   failed_when: false
+  changed_when: true
 
 - name: Apply netplan
   ansible.builtin.command: netplan apply
+  changed_when: true
 
 - name: Bring up the internal interface
   ansible.builtin.command: ifup {{ internal_iface | quote }}
   failed_when: false
+  changed_when: true
 
 - name: Activate the NetworkManager connection
   ansible.builtin.shell: |
     nmcli connection reload
     nmcli connection up k8s-appliance-internal
+  changed_when: true

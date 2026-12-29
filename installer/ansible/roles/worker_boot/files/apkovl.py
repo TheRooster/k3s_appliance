@@ -23,10 +23,15 @@ with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz, tarfile.open(fileobj=
         tar.addfile(info, io.BytesIO(data) if data is not None else None)
     for d in ("etc", "etc/apk", "etc/local.d", "etc/runlevels", "etc/runlevels/default", "usr", "usr/local",
               "usr/local/sbin"):
-        i = tarfile.TarInfo(d); i.type = tarfile.DIRTYPE; i.mode = 0o755; add(i)
+        i = tarfile.TarInfo(d)
+        i.type = tarfile.DIRTYPE
+        i.mode = 0o755
+        add(i)
     # Without this marker, Alpine's init skips its default boot services whenever an apkovl is
     # present. That includes modloop, so no kernel module (nf_tables, br_netfilter) would load.
-    i = tarfile.TarInfo("etc/.default_boot_services"); i.mode = 0o644; add(i, b"")
+    i = tarfile.TarInfo("etc/.default_boot_services")
+    i.mode = 0o644
+    add(i, b"")
     for name, dest in (("k8s-appliance.start", "etc/local.d/"), ("k8s-appliance-hook", "usr/local/sbin/")):
         body = open(os.path.join(hook, name), "rb").read()
         i = tarfile.TarInfo(dest + name)
@@ -38,8 +43,11 @@ with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz, tarfile.open(fileobj=
     i.mode = 0o644
     i.size = len(world)
     add(i, world)
-    i = tarfile.TarInfo("etc/runlevels/default/local"); i.type = tarfile.SYMTYPE
-    i.linkname = "/etc/init.d/local"; i.mode = 0o777; add(i)
+    i = tarfile.TarInfo("etc/runlevels/default/local")
+    i.type = tarfile.SYMTYPE
+    i.linkname = "/etc/init.d/local"
+    i.mode = 0o777
+    add(i)
 data = buf.getvalue()
 try:
     if open(out, "rb").read() == data:

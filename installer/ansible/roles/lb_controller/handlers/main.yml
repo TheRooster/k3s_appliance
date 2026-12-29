@@ -2,10 +2,13 @@
 # The service runs the reconciler package, so a new copy of it restarts the service too. On a first install that
 # copy lands before this role writes the unit, so a missing unit is skipped here and started by this role's tasks.
 # A node that rejoins after a removal still has the unit but no environment file yet, so that case is skipped too.
-- name: Restart lb controller
+# A shell with systemctl: the restart depends on the state of the unit, which the systemd module
+# cannot test.
+- name: Restart lb controller  # noqa: command-instead-of-module
   ansible.builtin.shell: |
     systemctl daemon-reload
     systemctl cat k8s-lb-controller >/dev/null 2>&1 || exit 0
     [ -f {{ appliance_etc_dir }}/lb-controller.env ] || exit 0
     systemctl restart k8s-lb-controller
   listen: Restart reconcilers
+  changed_when: true

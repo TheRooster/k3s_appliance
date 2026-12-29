@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Join path (design doc 4.3, join path plan J1b). Sourced by install.sh for --mode join.
 # Uses from install.sh: die, say, STATE_DIR, CHECK_ONLY, INTERNAL_IFACE, the JOIN_* flags, lib.sh.
 #
@@ -91,6 +92,7 @@ PY
     added=1
   fi
   if [ "$CHECK_ONLY" -eq 1 ] && [ "$added" -eq 1 ]; then
+    # shellcheck disable=SC2064  # The trap removes the address added here, so it expands now.
     trap "ip addr del '$addr/$prefix' dev '$INTERNAL_IFACE' 2>/dev/null" EXIT
   fi
 

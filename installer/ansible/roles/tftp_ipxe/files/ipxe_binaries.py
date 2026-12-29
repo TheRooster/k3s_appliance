@@ -3,7 +3,13 @@ the DHCP option 93 map (value -> file name). The admin node and its workers can 
 architecture, so each binary is classified by its own content (PE machine field).
 Usage: ipxe_binaries.py TFTP_ROOT MAP_FILE SOURCE_DIR... Prints "changed" or "unchanged".
 """
-import filecmp, glob, json, os, shutil, struct, sys
+import filecmp
+import glob
+import json
+import os
+import shutil
+import struct
+import sys
 
 root, map_path, *src_dirs = sys.argv[1:]
 
