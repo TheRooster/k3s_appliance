@@ -7,6 +7,10 @@
   ansible.builtin.package:
     name: "{{ packages.reconcilers }}"
     state: present
+  register: reconcilers_install
+  until: reconcilers_install is succeeded
+  retries: 5
+  delay: 15
 
 - name: Find nologin, systemctl, nginx and ss
   ansible.builtin.shell: |

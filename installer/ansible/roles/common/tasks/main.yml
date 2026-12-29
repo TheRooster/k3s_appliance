@@ -56,6 +56,10 @@
     cache_valid_time: 3600
   changed_when: false
   when: not is_controller and pkg_manager == 'apt'
+  register: common_apt_refresh
+  until: common_apt_refresh is succeeded
+  retries: 5
+  delay: 15
 
 - name: Derive the internal addresses from {{ internal_cidr }}
   ansible.builtin.script:

@@ -35,6 +35,9 @@
   register: patroni_pip_install
   changed_when: "'changed' in patroni_pip_install.stdout"
   notify: Restart patroni process
+  until: patroni_pip_install is succeeded
+  retries: 5
+  delay: 15
 
 - name: Link the Patroni commands
   ansible.builtin.file:

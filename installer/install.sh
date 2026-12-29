@@ -111,9 +111,11 @@ for k in "${!FLAG[@]}"; do printf -v "$k" '%s' "${FLAG[$k]}"; done
 if command -v apt-get >/dev/null 2>&1; then PKG=apt
 elif command -v dnf >/dev/null 2>&1; then PKG=dnf
 else die "this release installs with apt-get (Debian, Ubuntu) or dnf (Rocky, RHEL and the like)"; fi
-# pkg_refresh: refresh the package index. pkg_install PACKAGE...: install quietly.
-pkg_refresh() { if [ "$PKG" = apt ]; then DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null; else dnf -q -y makecache >/dev/null; fi; }
-pkg_install() { if [ "$PKG" = apt ]; then DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq "$@" >/dev/null; else dnf -q -y install "$@" >/dev/null; fi; }
+# pkg_refresh: refresh the package index. pkg_install PACKAGE...: install quietly. Each tries 5 times, 15 s apart,
+# so a short DNS or mirror outage does not stop the install. The Ansible download tasks use the same numbers.
+pkg_try() { local n; for n in 1 2 3 4 5; do "$@" && return 0; [ $n = 5 ] || { say "try $n of 5 failed, again in 15 s: $*" >&2; sleep 15; }; done; return 1; }
+pkg_refresh() { if [ "$PKG" = apt ]; then pkg_try env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null; else pkg_try dnf -q -y makecache >/dev/null; fi; }
+pkg_install() { if [ "$PKG" = apt ]; then pkg_try env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq "$@" >/dev/null; else pkg_try dnf -q -y install "$@" >/dev/null; fi; }
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 # The play writes found binary paths into units and accounts, and a join run on this node comes
 # over SSH with systemd's PATH. The same PATH here keeps those paths equal (EL9 sudo puts /sbin

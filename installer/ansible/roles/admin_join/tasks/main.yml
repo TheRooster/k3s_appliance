@@ -155,6 +155,10 @@
   ansible.builtin.package:
     name: ansible-core
     state: present
+  register: admin_join_install
+  until: admin_join_install is succeeded
+  retries: 5
+  delay: 15
 
 # Root: it runs ansible-playbook on this node and over SSH on the others.
 - name: Install the admin join unit

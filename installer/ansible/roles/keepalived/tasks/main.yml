@@ -12,6 +12,10 @@
   ansible.builtin.package:
     name: "{{ packages.keepalived }}"
     state: present
+  register: keepalived_install
+  until: keepalived_install is succeeded
+  retries: 5
+  delay: 15
 
 - name: Find the keepalived and curl binaries
   ansible.builtin.shell: |

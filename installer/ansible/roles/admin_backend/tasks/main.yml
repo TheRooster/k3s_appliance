@@ -6,6 +6,10 @@
   ansible.builtin.package:
     name: "{{ packages.admin_backend }}"
     state: present
+  register: admin_backend_install
+  until: admin_backend_install is succeeded
+  retries: 5
+  delay: 15
 
 - name: Find nologin, gunicorn and k3s version
   ansible.builtin.shell: |

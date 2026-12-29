@@ -53,7 +53,8 @@
          if is_controller else ('http://' ~ hostvars[controller_host].internal_ip ~ '/ipxe/alpine/' ~ item.0 ~ '/') }}
   register: worker_boot_download
   until: worker_boot_download is succeeded
-  retries: 3
+  retries: 5
+  delay: 15
   when: not ansible_check_mode
 
 # The backend read this before built-in Alpine became an image version.

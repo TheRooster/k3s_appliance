@@ -7,6 +7,10 @@
   ansible.builtin.package:
     name: "{{ packages.nginx_internal }}"
     state: present
+  register: nginx_internal_install
+  until: nginx_internal_install is succeeded
+  retries: 5
+  delay: 15
 
 # The packaged default site listens on every address, which includes the external NIC.
 - name: Read the default site link

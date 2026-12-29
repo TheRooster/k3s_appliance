@@ -91,6 +91,10 @@
     dest: /root/install-k3s.sh
     mode: "0700"
   when: not ansible_check_mode
+  register: k3s_server_installer_download
+  until: k3s_server_installer_download is succeeded
+  retries: 5
+  delay: 15
 
 - name: Install k3s without starting it
   ansible.builtin.command: sh /root/install-k3s.sh
@@ -101,6 +105,10 @@
     k3s_release: >-
       {{ {'INSTALL_K3S_VERSION': k3s_version} if k3s_version is defined else {'INSTALL_K3S_CHANNEL': k3s_channel} }}
   notify: Restart k3s
+  register: k3s_server_install
+  until: k3s_server_install is succeeded
+  retries: 5
+  delay: 15
 
 - name: Create the k3s unit drop-in directory
   ansible.builtin.file:

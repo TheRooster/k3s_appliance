@@ -5,6 +5,10 @@
   ansible.builtin.package:
     name: "{{ packages.postgres_patroni }}"
     state: present
+  register: postgres_patroni_install
+  until: postgres_patroni_install is succeeded
+  retries: 5
+  delay: 15
 
 # Where the distribution packages no Patroni (EL9), a venv from PyPI and a unit stand in for it.
 - name: Install Patroni from PyPI

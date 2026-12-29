@@ -7,6 +7,10 @@
   ansible.builtin.package:
     name: "{{ packages.kea }}"
     state: present
+  register: kea_install
+  until: kea_install is succeeded
+  retries: 5
+  delay: 15
 
 - name: Find the Kea binary, account and unit
   ansible.builtin.shell: |

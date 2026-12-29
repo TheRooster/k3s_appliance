@@ -8,6 +8,10 @@
   ansible.builtin.package:
     name: "{{ packages.etcd }}"
     state: present
+  register: etcd_install
+  until: etcd_install is succeeded
+  retries: 5
+  delay: 15
 
 # Where the distribution packages no etcd (EL9), the release binaries and a unit stand in for
 # the package: same account, data dir and /etc/default/etcd, so the rest of the role is shared.

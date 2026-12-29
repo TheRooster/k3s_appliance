@@ -5,6 +5,10 @@
   ansible.builtin.package:
     name: "{{ packages.app_db }}"
     state: present
+  register: app_db_install
+  until: app_db_install is succeeded
+  retries: 5
+  delay: 15
 
 # Every statement here goes to the Patroni leader through the internal VIP, once per play.
 - name: Wait for the Postgres leader to accept connections

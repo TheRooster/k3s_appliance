@@ -38,7 +38,8 @@
     etcd_tarball: "etcd-{{ etcd_release }}-linux-{{ etcd_arch }}.tar.gz"
   register: etcd_download
   until: etcd_download is succeeded
-  retries: 3
+  retries: 5
+  delay: 15
 
 - name: Install the etcd {{ etcd_release }} binaries
   ansible.builtin.shell: |

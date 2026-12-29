@@ -5,6 +5,10 @@
   ansible.builtin.dnf:
     name: [epel-release, dnf-plugins-core]
     state: present
+  register: common_epel_install
+  until: common_epel_install is succeeded
+  retries: 5
+  delay: 15
 
 - name: Enable CRB
   ansible.builtin.shell: |
@@ -29,6 +33,10 @@
     key: "{{ isc_kea_gpg_key }}"
     fingerprint: "{{ isc_kea_gpg_fingerprint }}"
     state: present
+  register: common_kea_key
+  until: common_kea_key is succeeded
+  retries: 5
+  delay: 15
 
 - name: Add ISC's Kea repo
   ansible.builtin.yum_repository:
@@ -43,3 +51,7 @@
   ansible.builtin.dnf:
     name: [policycoreutils-python-utils, python3-libselinux]
     state: present
+  register: common_selinux_install
+  until: common_selinux_install is succeeded
+  retries: 5
+  delay: 15

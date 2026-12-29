@@ -5,6 +5,10 @@
   ansible.builtin.package:
     name: "{{ packages.tftp_ipxe }}"
     state: present
+  register: tftp_ipxe_install
+  until: tftp_ipxe_install is succeeded
+  retries: 5
+  delay: 15
 
 # Keep the account and directory the package chose.
 # tftpd-hpa (Debian) names its root in /etc/default. tftp-server (EL9) serves /var/lib/tftpboot.
@@ -37,6 +41,10 @@
     dest: "{{ ipxe_download_dir }}/ipxeboot-{{ ipxe_release }}.tar.gz"
     mode: "0644"
     checksum: "sha256:{{ ipxe_release_sha256 }}"
+  register: tftp_ipxe_download
+  until: tftp_ipxe_download is succeeded
+  retries: 5
+  delay: 15
 
 - name: Extract the arm64 iPXE binary
   ansible.builtin.shell: |

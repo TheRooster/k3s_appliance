@@ -12,6 +12,10 @@
   ansible.builtin.package:
     name: "{{ packages.iptables }}"
     state: present
+  register: iptables_install
+  until: iptables_install is succeeded
+  retries: 5
+  delay: 15
 
 - name: Find iptables-restore and the sshd ports
   ansible.builtin.shell: |

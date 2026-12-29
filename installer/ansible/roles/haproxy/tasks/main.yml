@@ -5,6 +5,10 @@
   ansible.builtin.package:
     name: "{{ packages.haproxy }}"
     state: present
+  register: haproxy_install
+  until: haproxy_install is succeeded
+  retries: 5
+  delay: 15
 
 - name: Find the haproxy binary
   ansible.builtin.shell: PATH="$PATH:/usr/sbin:/sbin" command -v haproxy
