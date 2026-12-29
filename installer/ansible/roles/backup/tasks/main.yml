@@ -1,0 +1,72 @@
+---
+# A daily backup on every admin node (docs/backup-restore.md): an etcd snapshot, a dump of every Postgres
+# database, and the config and secrets a restore needs. Optional backup_keep (default 7) and backup_time
+# (a systemd OnCalendar value, default 02:30 with up to 30 minutes of random delay).
+- name: Create the backup state directory
+  ansible.builtin.file:
+    path: "{{ backup_status_file | dirname }}"
+    state: directory
+    mode: "0755"
+
+- name: Install the backup script
+  ansible.builtin.copy:
+    src: k8s-appliance-backup
+    dest: /usr/local/sbin/k8s-appliance-backup
+    mode: "0755"
+
+- name: Write the backup environment
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/backup.env"
+    content: |
+      BACKUP_DIR={{ backup_dir }}
+      BACKUP_KEEP={{ backup_keep | default(7) }}
+      STATUS_FILE={{ backup_status_file }}
+      ETCD_ENDPOINT=https://{{ internal_ip }}:2379
+      PG_BIN={{ pg_bin_dir }}
+      PGHOST={{ internal_vip }}
+      PGUSER=postgres
+      PGPASSWORD={{ secret_patroni_superuser_password }}
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    mode: "0600"
+  no_log: true
+
+- name: Install the backup unit and timer
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/{{ item.name }}
+    content: "{{ item.content }}"
+    mode: "0644"
+  loop:
+    - name: k8s-appliance-backup.service
+      content: |
+        [Unit]
+        Description=K8S Appliance backup of etcd, Postgres and config
+        After=etcd.service patroni.service
+        Wants=network-online.target
+
+        [Service]
+        Type=oneshot
+        EnvironmentFile={{ appliance_etc_dir }}/backup.env
+        ExecStart=/usr/local/sbin/k8s-appliance-backup
+        Nice=10
+        IOSchedulingClass=idle
+    - name: k8s-appliance-backup.timer
+      content: |
+        [Unit]
+        Description=Daily K8S Appliance backup
+
+        [Timer]
+        OnCalendar={{ backup_time | default('*-*-* 02:30:00') }}
+        RandomizedDelaySec=30min
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Enable the backup timer
+  ansible.builtin.systemd:
+    name: k8s-appliance-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true

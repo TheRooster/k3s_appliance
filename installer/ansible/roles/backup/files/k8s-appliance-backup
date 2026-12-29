@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# One backup of this admin node, run by k8s-appliance-backup.timer (docs/backup-restore.md).
+# Writes BACKUP_DIR/<UTC time>/ with:
+#   etcd.db             a snapshot of the etcd member on this node: the k3s datastore
+#   postgres/<db>.dump  pg_dump -Fc of each database of the Patroni leader, through the internal VIP
+#   postgres/globals.sql.gz  the roles and their password hashes (pg_dumpall --globals-only)
+#   config.tar.gz       /etc/k8s-appliance (secrets included), the etcd PKI and the k3s tokens
+# The directory is built as <time>.partial and renamed when every file checked out. Only BACKUP_KEEP backups stay.
+# The result goes to STATUS_FILE as one line of JSON, which k8s-node-sync reports for the dashboard. It holds no
+# secret, so it is readable by every account. Needs BACKUP_DIR, BACKUP_KEEP, STATUS_FILE, ETCD_ENDPOINT, PG_BIN
+# and the PG* variables of libpq, from /etc/k8s-appliance/backup.env.
+set -euo pipefail
+umask 077
+export ETCDCTL_API=3 ETCDCTL_CACERT=/etc/etcd/pki/ca.crt ETCDCTL_CERT=/etc/etcd/pki/server.crt \
+  ETCDCTL_KEY=/etc/etcd/pki/server.key ETCDCTL_ENDPOINTS=$ETCD_ENDPOINT
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+work=$BACKUP_DIR/$stamp.partial
+step=start
+
+# status STATE [KEY VALUE]...: replace the status file in one rename.
+status() {
+  python3 - "$STATUS_FILE" "$@" <<'PY'
+import json, os, sys, time
+path, state, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
+doc = {"state": state, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+doc.update(zip(rest[::2], rest[1::2]))
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(doc, f)
+    f.write("\n")
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)
+PY
+}
+
+failed() {
+  local err
+  err=$(tail -c 300 "$work/error.log" 2>/dev/null | tr '\n' ' ' || true)
+  status failed step "$step" error "${err:-exit status $1}"
+  rm -rf "$work"
+  echo "backup failed at $step: ${err:-exit status $1}" >&2
+}
+trap 'failed $?' ERR
+
+mkdir -p "$BACKUP_DIR"
+chmod 0700 "$BACKUP_DIR"
+# A run that stopped half way leaves a .partial directory.
+rm -rf "$BACKUP_DIR"/*.partial
+mkdir "$work"
+
+step=etcd
+etcdctl snapshot save "$work/etcd.db" >/dev/null 2>"$work/error.log"
+# etcdutl reads the file itself. Older etcd releases have only etcdctl for this.
+if command -v etcdutl >/dev/null; then etcdutl snapshot status "$work/etcd.db" >/dev/null 2>"$work/error.log"
+else etcdctl snapshot status "$work/etcd.db" >/dev/null 2>"$work/error.log"; fi
+
+step=postgres
+mkdir "$work/postgres"
+"$PG_BIN/pg_dumpall" --globals-only 2>"$work/error.log" | gzip -6 > "$work/postgres/globals.sql.gz"
+dbs=$("$PG_BIN/psql" -d postgres -Atc "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'" \
+  2>"$work/error.log")
+for db in $dbs; do
+  "$PG_BIN/pg_dump" -Fc -d "$db" -f "$work/postgres/$db.dump" 2>"$work/error.log"
+  # The table of contents reads back only from a whole file.
+  "$PG_BIN/pg_restore" -l "$work/postgres/$db.dump" >/dev/null 2>"$work/error.log"
+done
+
+step=config
+paths=()
+for p in etc/k8s-appliance etc/etcd/pki var/lib/rancher/k3s/server/token var/lib/rancher/k3s/server/agent-token; do
+  if [ -e "/$p" ]; then paths+=("$p"); fi
+done
+tar -czf "$work/config.tar.gz" -C / "${paths[@]}" 2>"$work/error.log"
+
+step=finish
+rm -f "$work/error.log"
+mv "$work" "$BACKUP_DIR/$stamp"
+# Newest first: everything after the first BACKUP_KEEP goes.
+find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '2*' -printf '%f\n' | sort -r | tail -n +$((BACKUP_KEEP + 1)) |
+  while read -r old; do rm -rf "${BACKUP_DIR:?}/$old"; done
+bytes=$(du -sb "$BACKUP_DIR/$stamp" | cut -f1)
+status ok dir "$BACKUP_DIR/$stamp" bytes "$bytes" kept "$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '2*' | wc -l)"
+echo "backup written to $BACKUP_DIR/$stamp ($bytes bytes)"

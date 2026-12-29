@@ -37,6 +37,7 @@ login. The certificate is self-signed.
 | [Install guide](docs/install.md) | First node, more admin nodes, workers |
 | [Architecture](docs/architecture.md) | Networks, services, worker boot, configuration pipeline |
 | [Operations](docs/operations.md) | Remove nodes, recover a failed join, upgrade, logs |
+| [Backup and restore](docs/backup-restore.md) | Daily backups, restore of the database and etcd |
 | [Certificate rotation](specs/etcd-cert-rotation.md) | etcd certificates |
 | [Design document](specs/design-doc.md) | The original design. Parts differ from the current code |
 | [Feature roadmap](specs/feature-roadmap.md) | Planned features |

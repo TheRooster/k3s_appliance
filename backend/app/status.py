@@ -62,11 +62,11 @@ def status():
                     "ORDER BY app_name, node_id")
         reconcilers = [{"app": r[0], "node": r[1], "status": r[2],
                         "applied_at": r[3].isoformat() if r[3] else None, "error": r[4]} for r in cur.fetchall()]
-        cur.execute("SELECT node_id, service, state, checked_at, valid_until > now() FROM admin_services")
+        cur.execute("SELECT node_id, service, state, checked_at, valid_until > now(), detail FROM admin_services")
         services = {}
-        for node, service, state, checked_at, fresh in cur.fetchall():
+        for node, service, state, checked_at, fresh, detail in cur.fetchall():
             services.setdefault(node, {})[service] = {"state": state, "checked_at": checked_at.isoformat(),
-                                                      "fresh": fresh}
+                                                      "fresh": fresh, "detail": detail}
         cur.execute("SELECT host(internal_ip) FROM admin_nodes ORDER BY internal_ip")
         addresses = [r[0] for r in cur.fetchall()]
     # This node first. Another one answers when Patroni is down here.

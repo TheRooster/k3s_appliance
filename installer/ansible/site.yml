@@ -27,5 +27,6 @@
     - bootstrap_scripts
     - worker_boot
     - node_sync
+    - backup
     - lb_controller
     - admin_join

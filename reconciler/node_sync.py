@@ -2,12 +2,14 @@
 
 Every NODE_SYNC_INTERVAL seconds (default 30) it lists the k3s nodes that carry the label
 appliance/node-id and writes each node's Ready condition. A worker that k3s does not list gets NULL.
-A node with Ready status False or Unknown is written as FALSE. When the k3s API cannot be reached it changes nothing, so an API outage never marks workers down.
+A node with Ready status False or Unknown is written as FALSE. When the k3s API cannot be reached it changes nothing,
+so an API outage never marks workers down.
 Each pass also deletes stale discovered nodes: no pre-config, unseen for 24 hours, and no current
 Kea lease for the MAC. A real node waiting in discovery heartbeats, so only abandoned rows go.
 An active worker that is not Ready for LOST_AFTER seconds (default 300) gets status 'lost', and a lost
 worker that is Ready again gets 'active' (design doc 5.2). This step also waits while the API is down.
-Each pass also writes whether the services of this admin node run (admin_services), for the dashboard, and the
+Each pass also writes whether the services of this admin node run (admin_services), for the dashboard, the
+result of the last backup of this node as service 'backup' (BACKUP_STATUS_FILE, from k8s-appliance-backup), and the
 hardware of this admin node (admin_nodes.hw_facts), in the format of a worker's discovery post
 (templates/worker/discover.sh).
 Needs NODE_SYNC_DSN, NODE_SYNC_TOKEN_FILE and NODE_SYNC_CA_FILE. Optional K3S_API (default
@@ -39,6 +41,24 @@ SERVICES = {
     "haproxy-reconciler": ("haproxy-reconciler",), "keepalived-reconciler": ("keepalived-reconciler",),
     "nginx-reconciler": ("nginx-reconciler",), "iptables-reconciler": ("iptables-reconciler",),
 }
+
+
+BACKUP_STATUS_FILE = os.environ.get("BACKUP_STATUS_FILE", "/var/lib/k8s-appliance/backup-status.json")
+
+
+def backup_state(path=None):
+    """(state, detail) of the last backup: ok or failed with the status file as detail, none before the first one, and
+    unknown with the error when the file cannot be read."""
+    try:
+        with open(path or BACKUP_STATUS_FILE) as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return "none", {}
+    except (OSError, ValueError) as exc:
+        return "unknown", {"error": str(exc)[:300]}
+    if not isinstance(doc, dict) or doc.get("state") not in ("ok", "failed"):
+        return "unknown", {"error": "no state in the status file"}
+    return doc["state"], doc
 
 
 def read(path):
@@ -128,15 +148,16 @@ def service_states():
             for service, names in SERVICES.items()}
 
 
-def report_services(conn, node, states, valid_for):
+def report_services(conn, node, states, valid_for, details=None):
+    details = details or {}
     with conn, conn.cursor() as cur:
         for service, state in states.items():
             cur.execute(
-                """INSERT INTO admin_services (node_id, service, state, checked_at, valid_until)
-                   VALUES (%s, %s, %s, now(), now() + make_interval(secs => %s))
+                """INSERT INTO admin_services (node_id, service, state, checked_at, valid_until, detail)
+                   VALUES (%s, %s, %s, now(), now() + make_interval(secs => %s), %s)
                    ON CONFLICT (node_id, service) DO UPDATE SET state = EXCLUDED.state,
-                     checked_at = EXCLUDED.checked_at, valid_until = EXCLUDED.valid_until""",
-                (node, service, state, valid_for))
+                     checked_at = EXCLUDED.checked_at, valid_until = EXCLUDED.valid_until, detail = EXCLUDED.detail""",
+                (node, service, state, valid_for, json.dumps(details.get(service, {}))))
 
 
 # Devices that hold no data of their own, as in discover.sh.
@@ -298,9 +319,9 @@ def main():
         try:
             if conn is None or conn.closed:
                 conn = connect(os.environ["NODE_SYNC_DSN"])
-            if states is not None:
-                # Three missed passes, and the time a pass may take, before the dashboard calls the row old.
-                report_services(conn, node, states, 3 * interval + 15)
+            backup, backup_detail = backup_state()
+            # Three missed passes, and the time a pass may take, before the dashboard calls the row old.
+            report_services(conn, node, dict(states or {}, backup=backup), 3 * interval + 15, {"backup": backup_detail})
             try:
                 report_hardware(conn, node)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

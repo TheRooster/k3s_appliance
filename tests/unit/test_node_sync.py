@@ -106,3 +106,40 @@ def test_admin_hardware_passes_the_worker_discovery_parser(tmp_path):
     assert mac == "52:54:00:00:00:01"
     assert [d["name"] for d in facts["disks"]] == ["dm-0", "vda", "vda1", "vda2"]
     assert facts["disks"][0]["mountpoint"] == "/"
+
+
+def test_the_backup_report_reads_the_status_file(tmp_path):
+    f = tmp_path / "backup-status.json"
+    assert node_sync.backup_state(str(f)) == ("none", {})
+    f.write_text('{"state": "ok", "at": "2026-12-29T02:41:07Z", "bytes": "5120"}\n')
+    assert node_sync.backup_state(str(f)) == ("ok", {"state": "ok", "at": "2026-12-29T02:41:07Z", "bytes": "5120"})
+    f.write_text('{"state": "failed", "step": "postgres", "error": "connection refused"}')
+    assert node_sync.backup_state(str(f))[0] == "failed"
+    f.write_text("not json")
+    state, detail = node_sync.backup_state(str(f))
+    assert state == "unknown" and detail["error"]
+    f.write_text('{"at": "x"}')
+    assert node_sync.backup_state(str(f)) == ("unknown", {"error": "no state in the status file"})
+
+
+class Recorder:
+    def __init__(self):
+        self.calls = []
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, args):
+        self.calls.append(args)
+
+
+def test_each_service_row_carries_its_detail():
+    conn = Recorder()
+    node_sync.report_services(conn, "admin1", {"etcd": "active", "backup": "ok"}, 105, {"backup": {"bytes": "9"}})
+    assert conn.calls == [("admin1", "etcd", "active", 105, "{}"), ("admin1", "backup", "ok", 105, '{"bytes": "9"}')]

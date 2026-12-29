@@ -245,12 +245,25 @@ def service_state(node, service):
     return "failed" if (node, service) == ("admin2", "kea") else "active"
 
 
+def backup_state(node):
+    """admin1 backed up 5 hours ago, admin2 failed, the others have none yet."""
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5 * 3600))
+    if node == "admin1":
+        return "ok", {"state": "ok", "at": at, "dir": "/var/backups/k8s-appliance/demo", "bytes": "4718592",
+                      "kept": "7"}
+    if node == "admin2":
+        return "failed", {"state": "failed", "at": at, "step": "postgres", "error": "pg_dumpall: connection refused"}
+    return "none", {}
+
+
 def simulate_once(conn):
     with conn, conn.cursor() as cur:
         cur.execute("SELECT node_id FROM admin_nodes")
         nodes = [r[0] for r in cur.fetchall()]
     for node in nodes:
-        node_sync.report_services(conn, node, {s: service_state(node, s) for s in node_sync.SERVICES}, 105)
+        states = {s: service_state(node, s) for s in node_sync.SERVICES}
+        node_sync.report_services(conn, node, dict(states, backup=backup_state(node)[0]), 105,
+                                  {"backup": backup_state(node)[1]})
     with conn, conn.cursor() as cur:
         cur.execute("UPDATE worker_nodes SET last_seen_at = now() WHERE k8s_ready")
         cur.execute("SELECT op_id, kind, target, target_name FROM node_ops WHERE state = 'running' FOR UPDATE")

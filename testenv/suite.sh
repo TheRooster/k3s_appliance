@@ -100,6 +100,8 @@ stage_install() {
   s fresh_admins 1 2
   s install1
   t tuitest; t d0test; t uploadtest
+  # backuptest restores etcd, which needs a cluster with one admin node.
+  t backuptest
   t j1test
   # J1 ends with a real join of admin2. J1b needs an admin2 without an install.
   s unjoin 2
@@ -113,7 +115,7 @@ clean() {
 }
 # unjoin N: remove admin N live, then clean it.
 unjoin() {
-  check "removal of admin$1" "$(remove admin$1 '{"force": false}' 1)" done
+  check "removal of admin$1" "$(remove "admin$1" '{"force": false}' 1)" "done"
   clean "$1"
 }
 stage_two_admins() {

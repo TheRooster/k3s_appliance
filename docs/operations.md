@@ -11,6 +11,9 @@ sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/se
   --key /etc/etcd/pki/server.key --endpoints https://NODE_INTERNAL_IP:2379 endpoint health --cluster
 ```
 
+The Admin page lists every change made through the UI or the API under Activity: who made it, when, and what it
+changed. Daily backups and their restore are in [backup and restore](backup-restore.md).
+
 ## Node pools
 
 A pool holds match rules (architecture, CPU cores, memory, disks, MAC prefix, MAC vendor, hardware model,
@@ -146,10 +149,10 @@ Do one admin node at a time. Check health between nodes.
 | Worker status, admin node hardware | `journalctl -u k8s-node-sync` |
 | Image copies between admin nodes | `journalctl -u k8s-image-sync` |
 | Load balancers | `journalctl -u k8s-lb-controller` |
+| Backups | `journalctl -u k8s-appliance-backup` |
 | Manifest apply, app deploy and delete | `journalctl -u k8s-admin-join` (the apps page shows the result) |
 | Worker boot | The worker console, lines that start with `k8s-appliance` |
 
 ## Not covered
 
-- Backups of Postgres and etcd are not automated.
 - A new etcd CA has no procedure. See [certificate rotation](../specs/etcd-cert-rotation.md).

@@ -214,6 +214,7 @@ function components(n, status) {
   else if (!m) { out.push(light("Postgres", "r", "not a member")); errors.push("Postgres: Patroni does not list this node"); }
   else if (["running", "streaming"].includes(m.state)) out.push(light("Postgres", "g", status.vips.internal === n.node_id ? "leader" : "replica"));
   else { out.push(light("Postgres", "r", m.state || "unknown")); errors.push("Postgres: " + (m.state || "unknown state")); }
+  out.push(backupLight(all.backup, errors));
   for (const [key, label] of [["external", "External VIP"], ["internal", "Internal VIP"]]) {
     const holder = status.vips[key];
     out.push(holder === n.node_id ? light(label, "g", "held here") : light(label, "m", holder ? "standby" : "unknown", holder ? "Held by " + holder : ""));
@@ -221,6 +222,20 @@ function components(n, status) {
   return [out, errors];
 }
 
+
+// The last backup of an admin node (docs/backup-restore.md). The timer runs once a day, so a backup older than
+// 26 hours means a missed run.
+function backupLight(s, errors) {
+  if (!s || !s.fresh) return light("Backup", "m", "no report");
+  const d = s.detail || {};
+  if (s.state === "none") return light("Backup", "m", "none yet", "The first backup runs at the next timer run, 02:30 by default");
+  if (s.state === "failed") { errors.push("Backup failed at " + (d.step || "?") + ": " + (d.error || "no error text")); return light("Backup", "r", "failed", d.at ? "At " + d.at : ""); }
+  if (s.state !== "ok") { errors.push("Backup status: " + (d.error || s.state)); return light("Backup", "a", "unknown"); }
+  const old = d.at && Date.now() - new Date(d.at) > 26 * 3600 * 1000;
+  const title = [d.dir, d.bytes && (Number(d.bytes) / 2 ** 20).toFixed(1) + " MiB", d.kept && d.kept + " kept"].filter(Boolean).join(", ");
+  if (old) errors.push("The last backup is from " + ago(d.at) + ". Check k8s-appliance-backup.timer");
+  return light("Backup", old ? "a" : "g", ago(d.at), title);
+}
 
 // One card for every node, worker or admin. Every card has the same rows in the same order: the hardware the node
 // reported and, in the 7th row, what it runs (software is [label, text]). A fact the node did not report shows a dash.

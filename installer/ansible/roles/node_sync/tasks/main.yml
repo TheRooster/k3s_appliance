@@ -139,6 +139,7 @@
       NODE_SYNC_TOKEN_FILE={{ node_sync_state_dir }}/token
       NODE_SYNC_CA_FILE={{ node_sync_state_dir }}/ca.crt
       NODE_SYNC_INTERVAL={{ node_sync_interval | default(30) }}
+      BACKUP_STATUS_FILE={{ backup_status_file }}
     owner: root
     group: "{{ node_sync_user }}"
     mode: "0640"
