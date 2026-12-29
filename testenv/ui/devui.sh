@@ -3,7 +3,8 @@
 #   testenv/ui/devui.sh            start on http://localhost:8080/ui/ (user admin, password appliance)
 #   testenv/ui/devui.sh --reset    the same, after the demo data is made anew
 # UI_PORT and PG_PORT change the ports. Everything it installs or writes is in testenv/.state/ui.
-# Postgres comes from PG_BIN, from the PATH, or from Ubuntu or Debian packages unpacked into the state directory.
+# Postgres comes from PG_BIN, from the PATH, from Ubuntu or Debian packages unpacked into the state directory, or
+# else from a postgres:16 container in Docker (macOS without Postgres). The container keeps no data between starts.
 set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 STATE=$REPO/testenv/.state/ui
@@ -30,7 +31,13 @@ fi
 
 PG_BIN=${PG_BIN:-}
 if [ -z "$PG_BIN" ] && command -v initdb >/dev/null; then PG_BIN=$(dirname "$(command -v initdb)"); fi
-if [ -z "$PG_BIN" ]; then
+if [ -z "$PG_BIN" ] && ! command -v apt-get >/dev/null && command -v docker >/dev/null; then
+  docker rm -f devui-pg >/dev/null 2>&1 || true
+  docker run -d --rm --name devui-pg -p "127.0.0.1:$PG_PORT:5432" -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 >/dev/null
+  trap 'docker stop devui-pg >/dev/null' EXIT
+  for _ in $(seq 60); do docker exec devui-pg pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
+  docker exec devui-pg pg_isready -q -h 127.0.0.1 -U postgres || { echo "Postgres in Docker did not start" >&2; exit 1; }
+elif [ -z "$PG_BIN" ]; then
   if ! compgen -G "$STATE/pg/usr/lib/postgresql/*/bin/postgres" >/dev/null; then
     echo "Unpacking Postgres into $STATE"
     major=$(apt-cache depends postgresql | sed -n 's/.*Depends: postgresql-\([0-9]*\)$/\1/p' | head -1)
@@ -43,13 +50,15 @@ if [ -z "$PG_BIN" ]; then
 fi
 pg() { LD_LIBRARY_PATH=${PG_LIB:-} "$PG_BIN/$1" "${@:2}"; }
 
-if [ ! -f "$STATE/data/PG_VERSION" ]; then
+if [ -n "$PG_BIN" ] && [ ! -f "$STATE/data/PG_VERSION" ]; then
   pg initdb -D "$STATE/data" -U postgres -A trust --no-sync -E UTF8 --locale=C >"$STATE/initdb.log"
 fi
 # The database holds demo data only, so fsync is off.
-pg pg_ctl -D "$STATE/data" -s -w -t 30 -l "$STATE/postgres.log" \
-  -o "-p $PG_PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off" start
-trap 'pg pg_ctl -D "$STATE/data" -s -m fast stop' EXIT
+if [ -n "$PG_BIN" ]; then
+  pg pg_ctl -D "$STATE/data" -s -w -t 30 -l "$STATE/postgres.log" \
+    -o "-p $PG_PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off" start
+  trap 'pg pg_ctl -D "$STATE/data" -s -m fast stop' EXIT
+fi
 trap 'exit 0' INT TERM
 
 export ADMIN_DSN=postgresql://postgres@127.0.0.1:$PG_PORT/postgres DATABASE_URL=postgresql://postgres@127.0.0.1:$PG_PORT/postgres

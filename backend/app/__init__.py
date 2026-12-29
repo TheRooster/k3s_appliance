@@ -10,6 +10,7 @@ from flask import Flask, Request, current_app, jsonify, request, send_from_direc
 from . import (
     admin_join,
     apps,
+    audit,
     auth,
     bootstrap,
     db,
@@ -67,6 +68,9 @@ def create_app():
             return jsonify(error="not found"), 404
         return None
     app.before_request(auth.guard_api)
+    app.before_request(audit.remember_user)
+    app.after_request(audit.after_request)
+    app.register_blueprint(audit.bp)
     app.register_blueprint(auth.bp)
     app.register_blueprint(inventory.bp)
     app.register_blueprint(nodes.bp)
