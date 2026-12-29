@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# D3: forced removal of a dead admin node. Starts with admin2 and admin3 joined, admin1 and admin4
-# removed. Refusal checks, rejoin admin1 and admin4, kill admin3 and force-remove it, wipe and rejoin
-# it, then kill the external VIP holder and force-remove it from the node that took the VIP, wipe
-# and rejoin it from there. Stops at the first failure. STAGE=c, d or e resumes.
+# D3: forced removal of a dead admin node. Starts with admin2 and admin3 joined, admin1 removed.
+# Refusal checks, rejoin admin1, kill admin3 and force-remove it, wipe and rejoin it, then kill the
+# external VIP holder and force-remove it from the node that took the VIP, wipe and rejoin it from
+# there. 2 of 3 etcd members stay alive at each forced removal. Stops at the first failure.
+# STAGE=c, d or e resumes.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 if [ -z "${STAGE:-}" ]; then
@@ -14,9 +15,9 @@ check "force on a node that answers SSH" "$(force 3 2)" failed
 check "refusal says it is not dead" "$(su_sql 2 "select message like '%answers on%not dead%' from node_ops order by op_id desc limit 1")" t
 whole 2 2
 
-echo "=== rejoin admin1 and admin4"
-for n in 1 4; do copy_repo $n; check "join admin$n" "$(join $n 2)" done; done
-whole 2 4
+echo "=== rejoin admin1"
+copy_repo 1; check "join admin1" "$(join 1 2)" done
+whole 2 3
 rerun_all
 fi
 
@@ -26,15 +27,15 @@ kill_vm 3
 wait_until 120 "internal VIP answers" "vm 2 'ping -c1 -W1 10.10.0.1'"
 check "force-remove admin3" "$(force 3 2)" done
 gone 3 2
-whole 2 3
-for n in 1 2 4; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+whole 2 2
+for n in 1 2; do check "admin$n re-run" "$(rerun $n)" changed=0; done
 fi
 
 if [ -z "${STAGE:-}" ] || [ "$STAGE" = c ] || [ "$STAGE" = d ]; then
 echo "=== admin3 wiped, joins again"
 wipe 3
 check "join admin3" "$(join 3 2)" done
-whole 2 4
+whole 2 3
 fi
 
 echo "=== the external VIP holder dies, forced removal from the node that took the VIP"
@@ -50,12 +51,14 @@ done
 echo "PASS external VIP moved to admin$G"
 wait_until 120 "internal VIP answers" "vm $G 'ping -c1 -W1 10.10.0.1'"
 check "force-remove admin$H" "$(force $H $G)" done
-check "run by admin$G" "$(su_sql $G "select controller from node_ops order by op_id desc limit 1")" admin$G
+# The join service of any admin node can take an operation from the shared queue.
+ctl=$(su_sql $G "select controller from node_ops order by op_id desc limit 1")
+check "run by a survivor ($ctl)" "$([ -n "$ctl" ] && [ "$ctl" != admin$H ] && echo yes)" yes
 gone $H $G
-whole $G 3
+whole $G 2
 wipe $H
 check "join admin$H from admin$G" "$(join $H $G)" done
 check "controller of that join" "$(su_sql $G "select controller from admin_join_tokens order by join_id desc limit 1")" admin$G
-whole $G 4
+whole $G 3
 rerun_all
 echo DONE

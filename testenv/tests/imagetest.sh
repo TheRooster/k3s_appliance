@@ -170,7 +170,8 @@ check "kernel command line of version 1" "$(echo "$C1" | grep -o 'imagetest=[0-9
 check "files from a survivor" "$(echo "$C1" | grep -c "//$HIP/")" 0
 echo "served by $(echo "$C1" | grep -o 'http://[0-9.]*' | head -1)"
 check "booted version 1 through the failover" "$(row boot_image_id)" "$V1"
-check "worker Ready" "$(row 'k8s_ready::text')" true
+# The new boot shows before k3s marks the worker Ready, and k8s-node-sync copies that every 30 s.
+wait_until 600 "worker Ready" "[ \"\$(row 'k8s_ready::text')\" = true ]"
 
 echo "=== admin$H back"
 ADMIN=$H ADMIN_MEM=$([ $H = 1 ] && echo 4096 || echo 3072) $T up | tail -1

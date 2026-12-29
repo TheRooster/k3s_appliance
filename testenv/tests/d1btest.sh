@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # D1b: CA key on every admin node. Clean rebuild with admin1 to admin3, then admin1 powered off
-# and admin4 joined from admin2 (which holds the external VIP). Stops at the first failure.
+# and a join of admin4 refused. admin1 comes back, admin3 leaves, and admin4 joins from admin2
+# (which holds the external VIP). 3 admin VMs run at most. Stops at the first failure.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; S=testenv/.state; U=https://192.168.105.250:8443; C=/tmp/d1bcookie
@@ -64,6 +65,8 @@ COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --excl
 check "join with admin1 down refused" "$(join4)" failed
 check "refusal names the down member" "$(su_sql 2 "select message like '%member is down: https://10.10.0.2:2379%Nothing was changed%' from admin_join_tokens where join_id = (select max(join_id) from admin_join_tokens)")" t
 check "no learner added" "$(members | grep -c 10.10.0.5)" 0
+# admin4 joins again later from a clean disk. Powered off now, admin1 can come back as the third VM.
+off_admin 4
 
 echo "=== admin1 back"
 $T up | tail -1
@@ -72,9 +75,13 @@ a1=$(deploy_one 1); echo "admin1 deploy: $a1"; [ -n "$a1" ] || { echo "FAIL admi
 check "admin1 re-run" "$(rerun 1)" changed=0
 fi
 
-echo "=== admin4 wiped, keepalived stopped on admin1, join from admin2"
-echo quit | nc -U -w 2 $S/admin4.mon >/dev/null 2>&1; sleep 3
-rm -f $S/admin4.pid $S/admin4.qcow2 $S/admin4-vars.fd
+echo "=== admin3 removed, admin4 wiped, keepalived stopped on admin1, join from admin2"
+# A dead member refuses every join, so admin3 leaves through a live removal before its VM goes.
+if [ "$(su_sql 2 "select count(*) from admin_nodes where node_id = 'admin3'")" = 1 ]; then
+  check "remove admin3" "$(remove admin3 '{"force": false}' 2)" done
+fi
+off_admin 3
+off_admin 4
 ADMIN=4 ADMIN_MEM=3072 $T up | tail -1
 COPYFILE_DISABLE=1 tar --exclude testenv --exclude .git --exclude .claude --exclude .DS_Store --exclude __pycache__ -czf - . | vm 4 'sudo rm -rf ~/repo; mkdir ~/repo && tar -xzf - -C ~/repo'
 vm 1 'sudo systemctl stop keepalived'
@@ -82,10 +89,10 @@ wait_until 120 "external VIP on admin2" "vm 2 'ip -o -4 addr show | grep -q \" 1
 wait_until 120 "internal VIP answers" "vm 2 'ping -c1 -W1 10.10.0.1'"
 check "join from admin2" "$(join4)" done
 check "ca.key on admin4 identical" "$(cakey 4)" "$(cakey 1)"
-check "four voting members" "$(members | grep -c ', false$')" 4
-check "four members healthy" "$(vm 2 "$E --endpoints https://10.10.0.3:2379 endpoint health --cluster 2>&1" | grep -c 'is healthy')" 4
+check "three voting members" "$(members | grep -c ', false$')" 3
+check "three members healthy" "$(vm 2 "$E --endpoints https://10.10.0.3:2379 endpoint health --cluster 2>&1" | grep -c 'is healthy')" 3
 wait_until 300 "admin4 k3s Ready" "[ \"\$(vm 2 'sudo k3s kubectl get node admin4 --no-headers' | awk '{print \$2}')\" = Ready ]"
-wait_until 300 "three replicas streaming" "[ \"\$(su_sql 2 \"select count(*) from pg_stat_replication where state = 'streaming'\")\" = 3 ]"
+wait_until 300 "two replicas streaming" "[ \"\$(su_sql 2 \"select count(*) from pg_stat_replication where state = 'streaming'\")\" = 2 ]"
 vm 1 'sudo systemctl start keepalived'
 wait_until 120 "external VIP back on admin1" "vm 1 'ip -o -4 addr show | grep -q \" 192.168.105.250/\"'"
 rerun_all

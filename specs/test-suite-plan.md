@@ -99,12 +99,13 @@ One command, `testenv/suite.sh`, with `--from STAGE`, `--only STAGE` and `--list
 | 5 | one worker of the host architecture | ipxe, auth, lease, status, pools, host, apps, lb (runs lbdb, lbtemplate, lbctl, lblistener, lbview), sshkeys, ssh, disk, imagejoin for built-in Alpine and each built image, d1 last |
 | 6 | firmware and flavor | efi (needs x86_64), lts |
 | 7 | admin3 joins inside imagesync | imagesync (`JOIN_ADMIN=3`), switch to admin3, image (failtest merged in), mvpcheck with the worker (3 admins and a worker fit in 16 GB) |
-| 8 | admin4 joins inside j3fail, then destructive | j3fail, d2, d3, d4, then admin1 and admin2 from clean disks for d1b |
+| 8 | admin3 removed and joined again inside j3fail, then destructive, 3 admin VMs at most | j3fail, d2, d3, d4, then admin1 and admin2 from clean disks for d1b |
 | 9 | Rocky 9 admin1 and admin2 from clean disks | distro |
 
 Most scripts written before 2026-12-14 post from admin2, so stage 3 joins it. Stage 7 needs about 12.3 GB of VM
-memory (3 admin nodes and a worker), stage 8 about 13.3 GB (4 admin nodes). The suite warns when Docker Desktop runs
-on the Mac.
+memory (3 admin nodes and a worker), stage 8 about 10 GB (3 admin nodes). The suite warns when Docker Desktop runs
+on the Mac. A VM's disks go when no later test needs them, and all disks go at the end of a run. Each admin disk
+grows to about 5 GB.
 
 ## Steps
 
@@ -149,6 +150,5 @@ on the Mac.
 
 - TCG workers are slow. An `EMULATE=1` run on either host may take a full day.
 - A GitHub job ends after 6 hours, so the suite may need a split at a stage boundary there.
-- Stage 8 needs 4 admin nodes, about 13.3 GB with admin1 at 4 GB. A 16 GB host may need admin1 at 3 GB.
 - Hardware differences: KVM gives x86_64 workers SeaBIOS PXE, which the Mac never runs natively. New failures there
   are likely real.

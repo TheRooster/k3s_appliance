@@ -8,6 +8,8 @@ P='sudo patronictl -c /etc/patroni/config.yml'
 leader() { vm 2 "$P list -f json" | python3 -c 'import json,sys; print(next(m["Member"] for m in json.load(sys.stdin) if m["Role"] == "Leader"))'; }
 replica() { vm 2 "$P list -f json" | python3 -c 'import json,sys; print(next(m["Member"] for m in json.load(sys.stdin) if m["Role"] != "Leader"))'; }
 num() { echo "${1#admin}"; }
+# The number of running admin nodes, the size of every member list.
+NA=$(admins | wc -l | tr -d ' ')
 # nginx_data PY: change admin2's view of the nginx global data through the write path. PY maps d to new data.
 SP=$S/mvp-nginx.py
 cat > $SP <<'PY'
@@ -37,15 +39,15 @@ check "T2 kea schema version" "$(vm 2 "sudo bash -c 'PGPASSWORD=\$(cat /etc/k8s-
 
 echo "=== Task 3: etcd"
 for n in $(admins); do check "T3 etcd active on admin$n" "$(vm $n 'systemctl is-active etcd')" active; done
-check "T3 every member healthy" "$(vm 2 "$E --endpoints https://$ip2:2379 endpoint health --cluster 2>&1" | grep -c 'is healthy')" 4
-check "T3 member list" "$(vm 2 "$E --endpoints https://$ip2:2379 member list" | grep -c started)" 4
+check "T3 every member healthy" "$(vm 2 "$E --endpoints https://$ip2:2379 endpoint health --cluster 2>&1" | grep -c 'is healthy')" "$NA"
+check "T3 member list" "$(vm 2 "$E --endpoints https://$ip2:2379 member list" | grep -c started)" "$NA"
 
 echo "=== Task 4: Patroni"
 check "T4 one leader, all running" "$(vm 2 "$P list -f json" | python3 -c 'import json,sys; m=json.load(sys.stdin); print(sum(x["Role"]=="Leader" for x in m), all(x["State"] in ("running","streaming") for x in m))')" "1 True"
 check "T4 psql through the VIP" "$(sql 'select 1')" 1
 r=$(replica); rn=$(num $r); echo "killing the postmaster on replica $r"
 vm $rn "sudo bash -c 'kill -9 \$(head -1 \$(awk \"/data_dir:/ {print \\\$2}\" /etc/patroni/config.yml)/postmaster.pid)'"
-all_running() { vm 2 "$P list -f json" | python3 -c 'import json,sys; m=json.load(sys.stdin); sys.exit(0 if len(m) == 4 and all(x["State"] in ("running", "streaming") for x in m) else 1)'; }
+all_running() { vm 2 "$P list -f json" | python3 -c 'import json,sys; m=json.load(sys.stdin); sys.exit(0 if len(m) == '"$NA"' and all(x["State"] in ("running", "streaming") for x in m) else 1)'; }
 local_psql() { [ "$(vm $rn 'sudo -u postgres psql -tAc "select 1"')" = 1 ]; }
 sleep 5
 wait_until 120 "T4 Patroni restarted Postgres on $r" "all_running && local_psql"
@@ -103,8 +105,9 @@ check "T11 live file unchanged" "$(vm 2 "sudo sha256sum $MAP")" "$before"
 check "T11 nginx still passes -t" "$(vm 2 'sudo nginx -t 2>&1' | grep -c 'test is successful')" 1
 nginx_data 'dict(d, tokens={k: v for k, v in d.get("tokens", {}).items() if not k.startswith(("mvpcheck", "bad;"))})' >/dev/null
 wait_until 60 "T11 back to ok" "[ \"\$(sql \"select status from config_apply_status where app_name = 'nginx' and node_id = 'admin2'\")\" = ok ]"
-check "T11 iptables-reconciler runs as root" "$(vm 2 'systemctl show -p User --value iptables-reconciler' | sed 's/^$/root/')" root
-for a in nginx haproxy keepalived; do check "T11 $a-reconciler user" "$(vm 2 "systemctl show -p User --value $a-reconciler" | grep -vc '^$\|^root$')" 1; done
+# keepalived runs scripts from its config as root, so only root writes that config (commit 0a9cefe).
+for a in iptables keepalived; do check "T11 $a-reconciler runs as root" "$(vm 2 "systemctl show -p User --value $a-reconciler" | sed 's/^$/root/')" root; done
+for a in nginx haproxy; do check "T11 $a-reconciler user" "$(vm 2 "systemctl show -p User --value $a-reconciler" | grep -vc '^$\|^root$')" 1; done
 
 echo "=== Task 12: haproxy, external nginx"
 check "T12 haproxy -c" "$(vm 2 'sudo haproxy -c -f /etc/haproxy/haproxy.cfg 2>&1' | grep -c 'valid')" 1

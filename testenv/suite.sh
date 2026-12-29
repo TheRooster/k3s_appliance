@@ -7,6 +7,7 @@
 # Each stage deploys once, then runs its tests with SKIP_DEPLOY=1. Logs go to testenv/.state/suite/NN-name.log.
 # A test that exits 77 is a skip (a foreign architecture without EMULATE=1). The first failure stops the suite.
 # Stage 3 destroys the admin VM disks and installs admin1 from scratch, stage 9 does the same with Rocky 9.
+# 3 admin VMs run at most. A VM's disks are deleted when no later test needs them, and all of them at the end.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 : "${TEST_ADMIN_PASSWORD:=$(cat "$HERE/.state/admin-password" 2>/dev/null)}"
@@ -22,7 +23,7 @@ STAGES=(
   "5 worker"
   "6 firmware"
   "7 three-admins"
-  "8 four-admins"
+  "8 admin-removal"
   "9 distro"
 )
 while [ $# -gt 0 ]; do
@@ -53,13 +54,18 @@ tw() {
   if [ -n "$RESUME" ] && [ "$1" != "$RESUME" ] && [ "$*" != "$RESUME" ]; then return 0; fi
   first_worker; t "$@"
 }
-# fresh_admins N...: power off every VM, delete every admin disk, and start admin N... again.
-fresh_admins() {
+# clear_vms: power off every VM and delete every admin and worker disk.
+clear_vms() {
   local n
   $T down >/dev/null 2>&1
-  # Every admin disk belongs to the cluster that ends here, so a later join of admin3 or admin4 starts clean too.
   for n in 1 2 3 4; do rm -f "$S/$(name "$n").qcow2" "$S/$(name "$n")-vars.fd" "$S/$(name "$n").log"; done
   rm -rf "$S"/worker*-vars.fd "$S"/worker*-data*.qcow2 "$S"/worker*-efi "$S"/worker*.log
+}
+# fresh_admins N...: clear_vms, then start admin N... again. Every disk belongs to the cluster that ends here, so a
+# later join of admin3 or admin4 starts clean too.
+fresh_admins() {
+  local n
+  clear_vms
   for n in "$@"; do ADMIN=$n ADMIN_MEM=$([ "$n" = 1 ] && echo 4096 || echo 3072) $T up | tail -1; done
 }
 # install1: the first install of admin1 from a config file, then a re-run and a check run that change nothing.
@@ -73,7 +79,16 @@ install1() {
 }
 # s CMD...: a stage setup step, skipped while --resume has not reached its test.
 s() { [ -n "$RESUME" ] || "$@"; }
-stop_workers() { local w; for w in "" 2 3 4 5; do [ -f "$S/worker$w.pid" ] && off_worker "$w"; done; return 0; }
+# stop_workers: power off every worker and delete its disks. Workers boot from the network, so a later join
+# starts them again with new blank disks.
+stop_workers() {
+  local w
+  for w in "" 2 3 4 5; do
+    [ -f "$S/worker$w.pid" ] && off_worker "$w"
+    rm -rf "$S/worker$w-vars.fd" "$S/worker$w-x86-vars.fd" "$S"/worker$w-data*.qcow2 "$S/worker$w-efi"
+  done
+  return 0
+}
 
 # make lint fails on findings in the committed tree (shell, Python and Ansible), so stage 1 runs the unit tests only.
 stage_unit() { make -C "$PWD" test; }
@@ -83,15 +98,16 @@ stage_install() {
   s install1
   t tuitest; t d0test; t uploadtest
   t j1test
-  s unjoin2
+  # J1 ends with a real join of admin2. J1b needs an admin2 without an install.
+  s unjoin 2
   t j1btest
   t jointest JOIN_ADMIN=2
 }
-# J1 ends with a real join of admin2. J1b needs an admin2 without an install: remove it and wipe its disk.
-unjoin2() {
-  check "removal of admin2" "$(remove admin2 '{"force": false}' 1)" done
-  wipe 2
-  wait_until 300 "cloud-init on admin2" "vm 2 'cloud-init status --wait'"
+# unjoin N: remove admin N live and start it again from a clean disk, for a test that joins it.
+unjoin() {
+  check "removal of admin$1" "$(remove admin$1 '{"force": false}' 1)" done
+  wipe "$1"
+  wait_until 300 "cloud-init on admin$1" "vm $1 'cloud-init status --wait'"
 }
 stage_two_admins() {
   s stop_workers; s deploy
@@ -135,9 +151,10 @@ stage_three_admins() {
   # mvpcheck needs the active worker. 3 admin nodes and a worker fit in 16 GB, 4 admin nodes and a worker do not.
   tw mvpcheck
 }
-stage_four_admins() {
-  # j3fail joins admin4 from a clean disk with the repository copied in.
-  s stop_workers; s deploy; s wipe 4
+# Every test here keeps 3 admin VMs at most: a forced removal leaves 2 of 3 etcd members alive.
+stage_admin_removal() {
+  # j3fail joins admin3 from a clean disk to admin1 and admin2.
+  s stop_workers; s deploy; s unjoin 3
   t j3fail
   t d2test; t d3test; t d4test
   # d1btest rebuilds the cluster: admin1 installed on a clean disk, admin2 and admin3 join it.
@@ -163,5 +180,6 @@ for s in "${STAGES[@]}"; do
   "stage_${n//-/_}" || { echo "=== stage $STAGE failed"; exit 1; }
   echo "=== stage $STAGE done in $(( (SECONDS - t0) / 60 )) min"
 done
+clear_vms
 echo "=== suite done"
 [ ${#SKIPS[@]} -eq 0 ] || { echo "skipped:"; printf '  %s\n' "${SKIPS[@]}"; }

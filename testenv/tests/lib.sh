@@ -35,7 +35,9 @@ pidf() { [ "$1" = 1 ] && echo $S/admin.pid || echo $S/admin$1.pid; }
 name() { [ "$1" = 1 ] && echo admin || echo admin$1; }
 # kill N: hard power off, as a dead node.
 kill_vm() { echo quit | nc -U -w 2 $S/$(name $1).mon >/dev/null 2>&1; sleep 3; rm -f $(pidf $1); }
-wipe() { kill_vm $1; rm -f $S/$(name $1).qcow2 $S/$(name $1)-vars.fd; ADMIN=$1 ADMIN_MEM=3072 $T up | tail -1; copy_repo $1; }
+# off_admin N: hard power off and delete the root disk and firmware variables, for a node the test is done with.
+off_admin() { kill_vm $1; rm -f $S/$(name $1).qcow2 $S/$(name $1)-vars.fd $S/$(name $1).log; }
+wipe() { off_admin $1; ADMIN=$1 ADMIN_MEM=3072 $T up | tail -1; copy_repo $1; }
 # join N VIA: issue a join on the external VIP, run the wrapper on admin N, confirm, print the final state.
 join() {
   su_sql $2 "update admin_join_tokens set expires_at = now() - interval '1 minute' where state <> 'done'" >/dev/null

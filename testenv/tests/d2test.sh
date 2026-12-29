@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# D2: live admin node removal. Starts with admin1 to admin4 joined. Removes admin4 and rejoins it,
-# removes admin4 again while it leads Patroni, then removes admin1 while it holds the external VIP.
+# D2: live admin node removal. Starts with admin1 to admin3 joined. Removes admin3 and rejoins it,
+# removes admin3 again while it leads Patroni and rejoins it, then removes admin1 while it holds the
+# external VIP.
 # Stops at the first failure. Every wait has a limit. STAGE=leader or STAGE=admin1 resumes.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
@@ -43,41 +44,48 @@ echo "=== deploy"
 for n in $(admins); do d=$(deploy_one $n); echo "admin$n deploy: $d"; [ -n "$d" ] || { echo "FAIL admin$n deploy"; exit 1; }; done
 rerun_all
 
-echo "=== remove admin4"
-check "remove admin4" "$(remove admin4 1)" done
-removed_checks admin4 10.10.0.5 1
-check "three voting etcd members" "$(vm 1 "$E --endpoints https://10.10.0.2:2379 member list" | grep -c ', false$')" 3
-check "three Patroni members" "$(vm 1 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" 3
-check "three k3s nodes" "$(vm 1 'sudo k3s kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers' | wc -l | tr -d ' ')" 3
-wait_until 120 "reconcilers ok on three nodes" "[ \"\$(su_sql 1 \"select count(*) from config_apply_status where status = 'ok'\")\" = 12 ]"
-for n in 1 2 3; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+echo "=== remove admin3"
+check "remove admin3" "$(remove admin3 1)" done
+removed_checks admin3 10.10.0.4 1
+check "two voting etcd members" "$(vm 1 "$E --endpoints https://10.10.0.2:2379 member list" | grep -c ', false$')" 2
+check "two Patroni members" "$(vm 1 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" 2
+check "two k3s nodes" "$(vm 1 'sudo k3s kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers' | wc -l | tr -d ' ')" 2
+wait_until 120 "reconcilers ok on two nodes" "[ \"\$(su_sql 1 \"select count(*) from config_apply_status where status = 'ok'\")\" = 8 ]"
+for n in 1 2; do check "admin$n re-run" "$(rerun $n)" changed=0; done
 
-echo "=== admin4 joins again"
-JOIN_ADMIN=4 $D/jointest.sh | grep -E "FAIL|DONE|PASS admin1 re-run" || exit 1
+echo "=== admin3 joins again"
+JOIN_ADMIN=3 $D/jointest.sh | grep -E "FAIL|DONE|PASS admin1 re-run" || exit 1
 fi
 
 if [ "${STAGE:-}" != admin1 ]; then
-echo "=== remove admin4 while it leads Patroni"
-[ "$(leader 1)" = admin4 ] || vm 1 "sudo patronictl -c /etc/patroni/config.yml switchover --leader $(leader 1) --candidate admin4 --force" | tail -1
-wait_until 120 "admin4 leads" "[ \"\$(leader 1)\" = admin4 ]"
-wait_until 60 "internal VIP on admin4" "vm 4 'ip -o -4 addr show | grep -q \" 10.10.0.1/\"'"
+echo "=== remove admin3 while it leads Patroni"
+[ "$(leader 1)" = admin3 ] || vm 1 "sudo patronictl -c /etc/patroni/config.yml switchover --leader $(leader 1) --candidate admin3 --force" | tail -1
+wait_until 120 "admin3 leads" "[ \"\$(leader 1)\" = admin3 ]"
+wait_until 60 "internal VIP on admin3" "vm 3 'ip -o -4 addr show | grep -q \" 10.10.0.1/\"'"
 # Watch the internal VIP from admin2 every half second during the removal.
 vm 2 'sudo systemctl reset-failed vipmon 2>/dev/null; sudo systemd-run --quiet --unit vipmon --collect sh -c "while :; do if ping -c1 -W1 10.10.0.1 >/dev/null 2>&1; then echo \$(date +%s.%N) ok; else echo \$(date +%s.%N) fail; fi; sleep 0.5; done > /tmp/vipmon"'
-check "remove the leader admin4" "$(remove admin4 1)" done
+check "remove the leader admin3" "$(remove admin3 1)" done
 vm 2 'sudo systemctl stop vipmon'
 gap=$(vm 2 'cat /tmp/vipmon' | awk '$2 == "ok" { if (last && $1 - last > max) max = $1 - last; last = $1 } END { printf "%d", max }')
 echo "longest gap between answers of the internal VIP: $gap s"
 [ "$gap" -le 10 ] && echo "PASS internal VIP gap within 10 s" || { echo "FAIL internal VIP gap $gap s"; exit 1; }
-check "new leader" "$([ "$(leader 1)" != admin4 ] && echo moved)" moved
+check "new leader" "$([ "$(leader 1)" != admin3 ] && echo moved)" moved
 check "login after the removal" "$(login)" 200
-removed_checks admin4 10.10.0.5 1
-for n in 1 2 3; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+removed_checks admin3 10.10.0.4 1
+for n in 1 2; do check "admin$n re-run" "$(rerun $n)" changed=0; done
+
+# admin1 leaves next. Two nodes must stay after that, so admin3 joins again first.
+echo "=== admin3 joins again"
+JOIN_ADMIN=3 $D/jointest.sh | grep -E "FAIL|DONE|PASS admin1 re-run" || exit 1
 fi
 
 echo "=== remove admin1 while it holds the external VIP"
 check "external VIP on admin1" "$(vm 1 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" 1
 check "remove admin1" "$(remove admin1 2)" done
-check "removal run by admin2" "$(su_sql 2 "select controller from node_ops where kind = 'remove_admin' and target = 'admin1' order by op_id desc limit 1")" admin2
+# The join service of any admin node can take an operation from the shared queue.
+ctl=$(su_sql 2 "select controller from node_ops where kind = 'remove_admin' and target = 'admin1' order by op_id desc limit 1")
+# macOS bash 3.2 cannot parse a case statement inside "$(...)".
+check "removal run by a survivor ($ctl)" "$({ [ "$ctl" = admin2 ] || [ "$ctl" = admin3 ]; } && echo yes)" yes
 removed_checks admin1 10.10.0.2 2
 check "external VIP on admin2" "$(vm 2 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" 1
 check "login on admin2" "$(login)" 200
