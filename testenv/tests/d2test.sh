@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# D2: live admin node removal. Starts with admin1 to admin3 joined. Removes admin3 and rejoins it,
-# removes admin3 again while it leads Patroni and rejoins it, then removes admin1 while it holds the
-# external VIP.
-# Stops at the first failure. Every wait has a limit. STAGE=leader or STAGE=admin1 resumes.
+# D2: live admin node removal. Starts with admin1 to admin3 joined. PART=leader removes admin3 while it
+# leads Patroni. PART=admin1 removes admin1 while it holds the external VIP, with admin1 to admin3 joined
+# again. suite.sh runs j3fail between the two, which joins admin3. Without PART the test runs both, with
+# a join of admin3 between them. Stops at the first failure. Every wait has a limit.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 T=testenv/testenv.sh; S=testenv/.state; U=https://192.168.105.250:8443; C=/tmp/d2cookie
@@ -37,23 +37,11 @@ removed_checks() {
   wait_until 60 "$1 released $2" "[ \"\$(vm $n 'ip -o -4 addr show' | grep -c ' $2/')\" = 0 ]"
 }
 
-if [ -z "${STAGE:-}" ]; then
+PART=${PART:-all}
+if [ "$PART" = all ] || [ "$PART" = leader ]; then
 echo "=== deploy"
 deploy
 
-echo "=== remove admin3"
-check "remove admin3" "$(remove admin3 1)" done
-removed_checks admin3 10.10.0.4 1
-check "two voting etcd members" "$(vm 1 "$E --endpoints https://10.10.0.2:2379 member list" | grep -c ', false$')" 2
-check "two Patroni members" "$(vm 1 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" 2
-check "two k3s nodes" "$(vm 1 'sudo k3s kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers' | wc -l | tr -d ' ')" 2
-wait_until 120 "reconcilers ok on two nodes" "[ \"\$(su_sql 1 \"select count(*) from config_apply_status where status = 'ok'\")\" = 8 ]"
-
-echo "=== admin3 joins again"
-JOIN_ADMIN=3 $D/jointest.sh | grep -E "FAIL|DONE|PASS admin1 re-run" || exit 1
-fi
-
-if [ "${STAGE:-}" != admin1 ]; then
 echo "=== remove admin3 while it leads Patroni"
 [ "$(leader 1)" = admin3 ] || vm 1 "sudo patronictl -c /etc/patroni/config.yml switchover --leader $(leader 1) --candidate admin3 --force" | tail -1
 wait_until 120 "admin3 leads" "[ \"\$(leader 1)\" = admin3 ]"
@@ -68,12 +56,19 @@ echo "longest gap between answers of the internal VIP: $gap s"
 check "new leader" "$([ "$(leader 1)" != admin3 ] && echo moved)" moved
 check "login after the removal" "$(login)" 200
 removed_checks admin3 10.10.0.4 1
+check "two voting etcd members" "$(vm 1 "$E --endpoints https://10.10.0.2:2379 member list" | grep -c ', false$')" 2
+check "two Patroni members" "$(vm 1 'sudo patronictl -c /etc/patroni/config.yml list -f json' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" 2
+check "two k3s nodes" "$(vm 1 'sudo k3s kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers' | wc -l | tr -d ' ')" 2
+wait_until 120 "reconcilers ok on two nodes" "[ \"\$(su_sql 1 \"select count(*) from config_apply_status where status = 'ok'\")\" = 8 ]"
+fi
 
+if [ "$PART" = all ]; then
 # admin1 leaves next. Two nodes must stay after that, so admin3 joins again first.
 echo "=== admin3 joins again"
 JOIN_ADMIN=3 $D/jointest.sh | grep -E "FAIL|DONE|PASS admin1 re-run" || exit 1
 fi
 
+if [ "$PART" = all ] || [ "$PART" = admin1 ]; then
 echo "=== remove admin1 while it holds the external VIP"
 check "external VIP on admin1" "$(vm 1 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" 1
 check "remove admin1" "$(remove admin1 2)" done
@@ -85,6 +80,7 @@ removed_checks admin1 10.10.0.2 2
 check "external VIP on admin2" "$(vm 2 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" 1
 check "login on admin2" "$(login)" 200
 check "two voting etcd members" "$(vm 2 "$E --endpoints https://10.10.0.3:2379 member list" | grep -c ', false$')" 2
-# One re-run at the end: the survivors of every removal above change nothing. admin1 still runs, removed.
+# admin1 still runs, removed, so the re-run names the survivors.
 rerun_nodes 2 3
+fi
 echo DONE

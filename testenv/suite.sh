@@ -106,11 +106,15 @@ stage_install() {
   t j1btest
   t jointest JOIN_ADMIN=2
 }
-# unjoin N: remove admin N live and start it again from a clean disk, for a test that joins it.
-unjoin() {
-  check "removal of admin$1" "$(remove admin$1 '{"force": false}' 1)" done
+# clean N: start admin N again from a clean disk, for a test that joins it.
+clean() {
   wipe "$1"
   wait_until 300 "cloud-init on admin$1" "vm $1 'cloud-init status --wait'"
+}
+# unjoin N: remove admin N live, then clean it.
+unjoin() {
+  check "removal of admin$1" "$(remove admin$1 '{"force": false}' 1)" done
+  clean "$1"
 }
 stage_two_admins() {
   s stop_workers; s deploy
@@ -156,12 +160,14 @@ stage_three_admins() {
 }
 # Every test here keeps 3 admin VMs at most: a forced removal leaves 2 of 3 etcd members alive.
 stage_admin_removal() {
-  # j3fail joins admin3 from a clean disk to admin1 and admin2.
-  s stop_workers; s deploy; s unjoin 3
+  # d2test removes admin3 while it leads Patroni. j3fail joins admin3 from a clean disk to admin1 and
+  # admin2. d2test then removes admin1 while it holds the external VIP.
+  s stop_workers; s deploy
+  t d2test PART=leader
+  s clean 3
   t j3fail
-  t d2test; t d3test; t d4test
-  # d1btest runs on the admin1 to admin3 that d4test leaves.
-  t d1btest
+  t d2test PART=admin1
+  t d3test; t d4test
 }
 env_rocky() { ADMIN_IMAGE=rocky fresh_admins 1 2; install1; }
 stage_distro() {

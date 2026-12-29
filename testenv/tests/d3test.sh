@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # D3: forced removal of a dead admin node. Starts with admin2 and admin3 joined, admin1 removed.
-# Refusal checks, rejoin admin1, kill admin3 and force-remove it, wipe and rejoin it, then kill the
-# external VIP holder and force-remove it from the node that took the VIP, wipe and rejoin it from
-# there. 2 of 3 etcd members stay alive at each forced removal. Stops at the first failure.
-# STAGE=c, d or e resumes.
+# Refusal checks, rejoin admin1, then kill the external VIP holder H. A join of admin4 from a clean disk
+# is refused while H's member is down (deprovision plan D1b), and admin4 is deleted again. H is
+# force-removed from the node G that took the VIP, wiped, and joins again from G with the same CA key.
+# 2 of 3 etcd members stay alive, and 3 VMs run at most. Stops at the first failure. STAGE=e resumes at
+# the kill of H.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
 if [ -z "${STAGE:-}" ]; then
@@ -21,22 +22,6 @@ copy_repo 1; check "join admin1" "$(join 1 2)" done
 whole 2 3
 fi
 
-if [ -z "${STAGE:-}" ] || [ "$STAGE" = c ]; then
-echo "=== admin3 dies, forced removal"
-kill_vm 3
-wait_until 120 "internal VIP answers" "vm 2 'ping -c1 -W1 10.10.0.1'"
-check "force-remove admin3" "$(force 3 2)" done
-gone 3 2
-whole 2 2
-fi
-
-if [ -z "${STAGE:-}" ] || [ "$STAGE" = c ] || [ "$STAGE" = d ]; then
-echo "=== admin3 wiped, joins again"
-wipe 3
-check "join admin3" "$(join 3 2)" done
-whole 2 3
-fi
-
 echo "=== the external VIP holder dies, forced removal from the node that took the VIP"
 H=""; for n in $(admins); do [ "$(vm $n 'ip -o -4 addr show' | grep -c ' 192.168.105.250/')" = 1 ] && H=$n; done
 [ -n "$H" ] || { echo "FAIL no external VIP holder"; exit 1; }
@@ -49,6 +34,17 @@ until [ -n "$G" ]; do
 done
 echo "PASS external VIP moved to admin$G"
 wait_until 120 "internal VIP answers" "vm $G 'ping -c1 -W1 10.10.0.1'"
+HIP=$(su_sql $G "select host(internal_ip) from admin_nodes where node_id = 'admin$H'")
+
+echo "=== admin4 from a clean disk: its join is refused while admin$H is down"
+# The backend refuses a join under a name that admin_nodes holds, so the refused joiner is admin4.
+wipe 4
+check "join with admin$H down refused" "$(join 4 $G)" failed
+check "refusal names the down member" "$(su_sql $G "select message like '%member is down: https://$HIP:2379%Nothing was changed%' from admin_join_tokens where join_id = (select max(join_id) from admin_join_tokens)")" t
+check "no learner added" "$(members $G | grep -c ', true$')" 0
+off_admin 4
+
+echo "=== forced removal of admin$H from admin$G, then admin$H joins from admin$G"
 check "force-remove admin$H" "$(force $H $G)" done
 # The join service of any admin node can take an operation from the shared queue.
 ctl=$(su_sql $G "select controller from node_ops order by op_id desc limit 1")
@@ -58,6 +54,7 @@ whole $G 2
 wipe $H
 check "join admin$H from admin$G" "$(join $H $G)" done
 check "controller of that join" "$(su_sql $G "select controller from admin_join_tokens order by join_id desc limit 1")" admin$G
+check "ca.key on admin$H identical" "$(vm $H 'sudo sha256sum /etc/etcd/pki/ca.key' | awk '{print $1}')" "$(vm $G 'sudo sha256sum /etc/etcd/pki/ca.key' | awk '{print $1}')"
 whole $G 3
 # One re-run at the end: every node that stayed or joined changes nothing.
 rerun_all
