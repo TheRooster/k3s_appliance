@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Backups (docs/backup-restore.md) on admin1 of a cluster with one admin node. The timer is armed, a run writes a
-# backup that checks out, k8s-node-sync reports it, old backups go, and a failed run leaves no directory. Then the
-# restore steps of the docs bring back a deleted Postgres row and a deleted k3s object.
+# backup that checks out, k8s-node-sync reports it, old backups go, a failed run leaves no directory, and a disk
+# without room deletes all but 1 backup and writes nothing. Then the restore steps of the docs bring back a deleted
+# Postgres row and a deleted k3s object.
 # Stops at the first failure. Every wait has a limit.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
@@ -42,6 +43,15 @@ check "failed step" "$(st step)" postgres
 check "no partial directory" "$(vm 1 "sudo find $B -name '*.partial' | wc -l" | tr -d ' ')" 0
 check "still 2 backups" "$(count)" 2
 wait_until 120 "k8s-node-sync reports the failure" "[ \"\$(su_sql 1 \"select state from admin_services where node_id = 'admin1' and service = 'backup'\")\" = failed ]"
+
+echo "=== a disk without room keeps 1 backup and writes nothing"
+check "run with 2 backups" "$(backup BACKUP_KEEP=2)" 0
+check "2 backups before" "$(count)" 2
+check "run that needs 100 TiB free fails" "$(backup BACKUP_MIN_FREE_MB=104857600)" 1
+check "status failed" "$(st state)" failed
+check "failed step" "$(st step)" space
+check "1 backup kept" "$(count)" 1
+check "no partial directory" "$(vm 1 "sudo find $B -name '*.partial' | wc -l" | tr -d ' ')" 0
 
 echo "=== restore a database"
 su_sql 1 "insert into node_pools (name) values ('backuptest')" >/dev/null

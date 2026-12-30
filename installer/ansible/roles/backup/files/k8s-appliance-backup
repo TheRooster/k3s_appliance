@@ -6,6 +6,9 @@
 #   postgres/globals.sql.gz  the roles and their password hashes (pg_dumpall --globals-only)
 #   config.tar.gz       /etc/k8s-appliance (secrets included), the etcd PKI and the k3s tokens
 # The directory is built as <time>.partial and renamed when every file checked out. Only BACKUP_KEEP backups stay.
+# etcd and Postgres write to the same disk, so a run starts only when the disk keeps the larger of 10% of its size
+# and 2 GiB free after a backup the size of the newest one. Short of that, the oldest backups go, down to 1, and
+# then the run fails at step space. BACKUP_MIN_FREE_PCT and BACKUP_MIN_FREE_MB change the two numbers.
 # The result goes to STATUS_FILE as one line of JSON, which k8s-node-sync reports for the dashboard. It holds no
 # secret, so it is readable by every account. Needs BACKUP_DIR, BACKUP_KEEP, STATUS_FILE, ETCD_ENDPOINT, PG_BIN
 # and the PG* variables of libpq, from /etc/k8s-appliance/backup.env.
@@ -48,6 +51,29 @@ chmod 0700 "$BACKUP_DIR"
 # A run that stopped half way leaves a .partial directory.
 rm -rf "$BACKUP_DIR"/*.partial
 mkdir "$work"
+
+step=space
+# The whole backups, oldest first. The .partial directory of this run is not one.
+backups() { find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '2*' ! -name '*.partial' -printf '%f\n' | sort; }
+disk() { read -r avail size < <(df -B1 --output=avail,size "$BACKUP_DIR" | tail -n 1); }
+newest=$(backups | tail -n 1)
+need=0
+if [ -n "$newest" ]; then need=$(du -sb "$BACKUP_DIR/$newest" | cut -f1); fi
+disk
+reserve=$((size * ${BACKUP_MIN_FREE_PCT:-10} / 100))
+min=$((${BACKUP_MIN_FREE_MB:-2048} * 1048576))
+if [ "$reserve" -lt "$min" ]; then reserve=$min; fi
+while [ $((avail - need)) -lt "$reserve" ] && [ "$(backups | wc -l)" -gt 1 ]; do
+  old=$(backups | head -n 1)
+  rm -rf "${BACKUP_DIR:?}/$old"
+  echo "removed backup $old to keep $((reserve / 1048576)) MiB free"
+  disk
+done
+if [ $((avail - need)) -lt "$reserve" ]; then
+  echo "$((avail / 1048576)) MiB free: a backup of about $((need / 1048576)) MiB would leave less than" \
+    "$((reserve / 1048576)) MiB" > "$work/error.log"
+  false
+fi
 
 step=etcd
 etcdctl snapshot save "$work/etcd.db" >/dev/null 2>"$work/error.log"

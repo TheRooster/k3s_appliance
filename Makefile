@@ -3,7 +3,8 @@ BIN := $(CURDIR)/$(VENV)/bin
 # lint and test run every step, then fail if one failed.
 SHELL_FILES := installer/*.sh testenv/*.sh testenv/tests/*.sh testenv/ui/*.sh \
                templates/worker/discover.sh worker-images/hook/k8s-appliance.start worker-images/hook/k8s-appliance-hook \
-               worker-images/check-image.sh worker-images/recipes/*/build.sh
+               worker-images/check-image.sh worker-images/recipes/*/build.sh \
+               installer/ansible/roles/backup/files/k8s-appliance-backup
 
 .PHONY: venv lint lint-python lint-shell lint-ansible test
 

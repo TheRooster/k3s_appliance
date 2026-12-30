@@ -13,6 +13,11 @@ Backups go to `/var/backups/k8s-appliance/<UTC time>/`. Only root can read them,
 the cluster. The script checks each file before it renames the directory from `<time>.partial`, so a directory
 without `.partial` is a whole backup. The newest 7 stay.
 
+etcd and Postgres write to the same disk as the backups. A run starts only when the disk keeps the larger of 10% of
+its size and 2 GiB free after a new backup, which the script takes to be the size of the newest one. When that is
+short, the script deletes the oldest backups until it fits, and keeps at least 1. When 1 backup is left and it still
+does not fit, the run fails at step `space` and writes nothing.
+
 Copy backups off the admin nodes. A backup on a node is lost with the node's disk.
 
 ## Schedule and status
@@ -31,7 +36,7 @@ The admin node cards on the dashboard and the page of each admin node show a Bac
 |---|---|
 | green, with the age | The last backup is less than 26 hours old. |
 | amber | The last backup is older than 26 hours. The timer did not run. |
-| red, failed | The last run failed. The card names the step (`etcd`, `postgres` or `config`) and the error. |
+| red, failed | The last run failed. The card names the step (`space`, `etcd`, `postgres` or `config`) and the error. |
 | grey, none yet | The node has not run a backup since the install. |
 
 To run a backup now, and to read its log:
