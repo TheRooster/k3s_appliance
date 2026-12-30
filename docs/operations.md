@@ -18,6 +18,26 @@ The Disk light of an admin node shows the fullest of its local filesystems. It t
 at 90%, and its tooltip lists each filesystem with its free space. etcd and Postgres stop writing on a full disk,
 and the backup script refuses to run when a backup would leave less than 10% free.
 
+## Users
+
+The install creates the first admin UI user from `ADMIN_USER` and `ADMIN_PASSWORD`. Every user can do everything in
+the UI and the API. On the Admin page, under Users, a user adds another user, deletes another user, and changes
+their own password. A password needs 8 to 1024 characters. Nobody can delete their own account, so 1 user always
+stays.
+
+A deleted user is signed out at their next request. A password change signs the user out of every other session.
+A wrong current password counts as a failed login: 20 in 15 minutes from one address block the user from that
+address until the count drops.
+
+When the last password is lost, set a new one on an admin node. The command asks for the password, so it stays
+out of the shell history and the process list:
+
+```
+sudo bash -c 'read -rsp "New password: " ADMIN_PASSWORD; echo; export ADMIN_PASSWORD
+  . /etc/k8s-appliance/backend.env; cd /opt/k8s-appliance/backend
+  ADMIN_DSN="$ADMIN_DSN" PYTHONPATH=/opt/k8s-appliance/lib python3 -m app.create_user admin'
+```
+
 ## Node pools
 
 A pool holds match rules (architecture, CPU cores, memory, disks, MAC prefix, MAC vendor, hardware model,

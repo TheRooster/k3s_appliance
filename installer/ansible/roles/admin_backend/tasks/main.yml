@@ -58,7 +58,7 @@
   vars:
     grants_db: "{{ backend_db }}"
     grants:
-      - { role: appliance_admin, table: admin_users, privs: "SELECT, INSERT, UPDATE" }
+      - { role: appliance_admin, table: admin_users, privs: "SELECT, INSERT, UPDATE, DELETE" }
       - { role: appliance_admin, table: worker_nodes, privs: "SELECT, INSERT, UPDATE" }
       - { role: appliance_admin, table: worker_node_mac_history, privs: "SELECT, INSERT, UPDATE" }
       - { role: appliance_admin, table: admin_nodes, privs: SELECT }

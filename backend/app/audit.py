@@ -24,8 +24,8 @@ log = logging.getLogger(__name__)
 OWN_ROWS = {"images.create_image", "images.finish_image", "images.delete_image", "pools.assign_image",
             "images.upload_chunk", "api.not_found"}
 # Body fields that name what changed. Passwords, tokens and key text stay out.
-BODY_FIELDS = ("name", "label", "hostname", "pool", "pools", "nodes", "node_ids", "force", "image_id", "order",
-               "boot_mode", "labels", "taints")
+BODY_FIELDS = ("name", "username", "label", "hostname", "pool", "pools", "nodes", "node_ids", "force", "image_id",
+               "order", "boot_mode", "labels", "taints")
 # A label for each route, so the list reads as actions. A new route gets its method and rule.
 ACTIONS = {
     "api.login": "sign in", "api.logout": "sign out",
@@ -38,6 +38,7 @@ ACTIONS = {
     "nodes.reboot": "reboot worker", "nodes.assign_pool": "assign workers to a pool",
     "pools.create_pool": "create pool", "pools.edit_pool": "edit pool", "pools.delete_pool": "delete pool",
     "sshkeys.add_key": "add SSH key", "sshkeys.delete_key": "delete SSH key",
+    "users.add_user": "add user", "users.delete_user": "delete user", "users.change_password": "change password",
 }
 CHANGES = ("POST", "PUT", "PATCH", "DELETE")
 

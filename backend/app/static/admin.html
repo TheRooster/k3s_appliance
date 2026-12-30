@@ -30,6 +30,29 @@
   </section>
 
   <section class="panel">
+    <div class="head"><h2>Users</h2><span class="act"><button id="change-pw">Change my password</button> <button id="add-user" class="primary">Add user</button></span></div>
+    <p><small>Every user can do everything on these pages. A deleted user is signed out at their next request.
+      A password change signs you out everywhere else.</small></p>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>User</th><th>Added</th><th></th></tr></thead>
+      <tbody id="users"></tbody>
+    </table></div>
+    <form id="user-form" class="card" hidden>
+      <h3>Add a user</h3>
+      <label>Username <input name="username" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._@\-]{0,63}" autocomplete="off" required></label>
+      <label>Password <input name="password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <label>Password again <input name="again" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <button class="primary">Add user</button> <button type="button" id="user-cancel">Cancel</button>
+    </form>
+    <form id="pw-form" class="card" hidden>
+      <h3>Change my password</h3>
+      <label>Current password <input name="current" type="password" maxlength="1024" autocomplete="current-password" required></label>
+      <label>New password <input name="new" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <label>New password again <input name="again" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <button class="primary">Change password</button> <button type="button" id="pw-cancel">Cancel</button>
+    </form>
+  </section>
+  <section class="panel">
     <div class="head"><h2>Activity</h2><input id="audit-q" class="act" type="search" maxlength="100" placeholder="Filter by user, action or object" aria-label="Filter the activity"></div>
     <p><small>Every change made through this UI or the API, newest first: who made it, the action, and what it changed.
       Sign-ins are listed too. Passwords, tokens and key text are never stored here.</small></p>

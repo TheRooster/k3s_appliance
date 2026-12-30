@@ -22,6 +22,7 @@ from . import (
     pools,
     sshkeys,
     status,
+    users,
 )
 
 
@@ -79,6 +80,7 @@ def create_app():
     app.register_blueprint(apps.bp)
     app.register_blueprint(loadbalancers.bp)
     app.register_blueprint(sshkeys.bp)
+    app.register_blueprint(users.bp)
     app.register_blueprint(status.bp)
     app.register_blueprint(bootstrap.bp)
     app.register_blueprint(ipxe.bp)

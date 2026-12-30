@@ -4,7 +4,8 @@ keeps worker routes on the internal listener.
 
 A session ends SESSION_HOURS after login, or IDLE_MINUTES after its last request, whichever
 comes first. Logout, and a password change with create_user, end every session of that user:
-both set admin_users.sessions_valid_after, and a session that started before it is refused.
+both set admin_users.sessions_valid_after, and a session that started before it is refused. A password change on
+the Admin page (users.change_password) ends every other session of the user.
 A client address with MAX_FAILURES failed logins for one username in the last FAILURE_MINUTES
 gets 429 until the count drops. The external nginx also limits login posts per client address."""
 import ipaddress
