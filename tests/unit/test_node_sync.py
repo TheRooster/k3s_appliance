@@ -177,3 +177,13 @@ def test_the_disk_report_counts_each_local_filesystem_once(tmp_path, monkeypatch
     mounts.write_text("tmpfs /run tmpfs rw 0 0\n")
     state, detail = node_sync.disk_state(str(mounts))
     assert state == "unknown" and detail["error"]
+
+
+def test_the_build_report_reads_the_hash_of_the_last_run(tmp_path):
+    f = tmp_path / "build"
+    assert node_sync.build_state(str(f)) == ("none", {})
+    f.write_text("ab" * 32 + "\n")
+    assert node_sync.build_state(str(f)) == ("ok", {"build": "ab" * 32})
+    f.write_text("not a hash\n")
+    state, detail = node_sync.build_state(str(f))
+    assert state == "unknown" and "no build hash" in detail["error"]

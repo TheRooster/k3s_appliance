@@ -273,8 +273,11 @@ def simulate_once(conn):
         nodes = [r[0] for r in cur.fetchall()]
     for node in nodes:
         states = {s: service_state(node, s) for s in node_sync.SERVICES}
-        node_sync.report_services(conn, node, dict(states, backup=backup_state(node)[0], disk=disk_state(node)[0]), 105,
-                                  {"backup": backup_state(node)[1], "disk": disk_state(node)[1]})
+        # admin1 runs a newer build, as in the middle of an upgrade.
+        build = {"build": ("1f" if node == "admin1" else "0e") * 32}
+        node_sync.report_services(conn, node, dict(states, backup=backup_state(node)[0], disk=disk_state(node)[0],
+                                                   build="ok"), 105,
+                                  {"backup": backup_state(node)[1], "disk": disk_state(node)[1], "build": build})
     with conn, conn.cursor() as cur:
         cur.execute("UPDATE worker_nodes SET last_seen_at = now() WHERE k8s_ready")
         cur.execute("SELECT op_id, kind, target, target_name FROM node_ops WHERE state = 'running' FOR UPDATE")

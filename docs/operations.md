@@ -161,6 +161,10 @@ Do one admin node at a time. Check health between nodes.
 2. Run `sudo installer/install.sh --check --diff` and read the changes.
 3. Run `sudo installer/install.sh --non-interactive`.
 
+The Build light of each admin node shows the first 12 characters of the hash of the repository the node was
+installed from. The last task of a whole install run records it, so a run that failed half way leaves the old build.
+The light is amber while other admin nodes run another build, and green when every node runs the same one.
+
 ## Logs
 
 | What | Where |

@@ -10,7 +10,7 @@ An active worker that is not Ready for LOST_AFTER seconds (default 300) gets sta
 worker that is Ready again gets 'active' (design doc 5.2). This step also waits while the API is down.
 Each pass also writes whether the services of this admin node run (admin_services), for the dashboard, the
 result of the last backup of this node as service 'backup' (BACKUP_STATUS_FILE, from k8s-appliance-backup), how full
-its disks are as service 'disk', and the
+its disks are as service 'disk', the appliance build it runs as service 'build', and the
 hardware of this admin node (admin_nodes.hw_facts), in the format of a worker's discovery post
 (templates/worker/discover.sh).
 Needs NODE_SYNC_DSN, NODE_SYNC_TOKEN_FILE and NODE_SYNC_CA_FILE. Optional K3S_API (default
@@ -60,6 +60,24 @@ def backup_state(path=None):
     if not isinstance(doc, dict) or doc.get("state") not in ("ok", "failed"):
         return "unknown", {"error": "no state in the status file"}
     return doc["state"], doc
+
+
+BUILD_FILE = os.environ.get("BUILD_FILE", "/etc/k8s-appliance/build")
+
+
+def build_state(path=None):
+    """(state, detail) of the appliance build this node runs: ok with the hash of the repository it was installed
+    from, which the last task of site.yml writes. none before the first run that writes it."""
+    path = path or BUILD_FILE
+    try:
+        text = read(path)
+    except FileNotFoundError:
+        return "none", {}
+    except OSError as exc:
+        return "unknown", {"error": str(exc)[:300]}
+    if not re.fullmatch(r"[0-9a-f]{64}", text):
+        return "unknown", {"error": "no build hash in " + path}
+    return "ok", {"build": text}
 
 
 # Used space of a filesystem, in percent, at which the disk report is low and full. The backup script keeps 10% free.
@@ -358,9 +376,10 @@ def main():
                 disk, disk_detail = disk_state()
             except (OSError, ValueError) as exc:
                 disk, disk_detail = "unknown", {"error": str(exc)[:300]}
+            build, build_detail = build_state()
             # Three missed passes, and the time a pass may take, before the dashboard calls the row old.
-            report_services(conn, node, dict(states or {}, backup=backup, disk=disk), 3 * interval + 15,
-                            {"backup": backup_detail, "disk": disk_detail})
+            report_services(conn, node, dict(states or {}, backup=backup, disk=disk, build=build), 3 * interval + 15,
+                            {"backup": backup_detail, "disk": disk_detail, "build": build_detail})
             try:
                 report_hardware(conn, node)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

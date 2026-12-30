@@ -214,7 +214,7 @@ function components(n, status) {
   else if (!m) { out.push(light("Postgres", "r", "not a member")); errors.push("Postgres: Patroni does not list this node"); }
   else if (["running", "streaming"].includes(m.state)) out.push(light("Postgres", "g", status.vips.internal === n.node_id ? "leader" : "replica"));
   else { out.push(light("Postgres", "r", m.state || "unknown")); errors.push("Postgres: " + (m.state || "unknown state")); }
-  out.push(diskLight(all.disk, errors), backupLight(all.backup, errors));
+  out.push(diskLight(all.disk, errors), backupLight(all.backup, errors), buildLight(n, status));
   for (const [key, label] of [["external", "External VIP"], ["internal", "Internal VIP"]]) {
     const holder = status.vips[key];
     out.push(holder === n.node_id ? light(label, "g", "held here") : light(label, "m", holder ? "standby" : "unknown", holder ? "Held by " + holder : ""));
@@ -222,6 +222,18 @@ function components(n, status) {
   return [out, errors];
 }
 
+
+// The appliance build of an admin node: the hash of the repository it was installed from. An upgrade goes one admin
+// node at a time, so the builds differ until the last node is done. A node that is down does not count.
+function buildLight(n, status) {
+  const ok = (s) => s && s.fresh && s.state === "ok" && s.detail && s.detail.build;
+  const mine = (status.services[n.node_id] || {}).build;
+  if (!mine || !mine.fresh) return light("Build", "m", "no report");
+  if (!ok(mine)) return light("Build", "m", mine.state === "none" ? "not recorded" : "unknown", mine.state === "none" ? "Recorded at the end of the next install run" : (mine.detail || {}).error || "");
+  const b = mine.detail.build, other = Object.entries(status.services).filter(([id, s]) => id !== n.node_id && ok(s.build) && s.build.detail.build !== b).map(([id]) => id);
+  if (other.length) return light("Build", "a", b.slice(0, 12), "Build " + b + ". " + other.join(", ") + " run another build. Upgrade the admin nodes one at a time until all run one build.");
+  return light("Build", "g", b.slice(0, 12), "Build " + b);
+}
 
 // How full the disks of an admin node are (reconciler/node_sync.py disk_state): low at 80% used, full at 90%. etcd and
 // Postgres stop writing on a full disk, and the backup script stops before 90%.

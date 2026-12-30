@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Admin UI users and the disk report of an admin node, on admin1 of a cluster with one admin node. A user adds a
 # second user, who signs in, changes their password and keeps their session. A deleted user's session ends. Then the
-# recovery command of docs/operations.md sets the admin password, and k8s-node-sync reports how full the disks are.
+# recovery command of docs/operations.md sets the admin password, and k8s-node-sync reports how full the disks are and
+# the appliance build.
 # SKIP_DEPLOY=1 skips the copy and the install run. Stops at the first failure. Every wait has a limit.
 set -u -o pipefail
 . "$(dirname "$0")/lib.sh"
@@ -71,5 +72,13 @@ check "root filesystem listed" "$(sql "select count(*) from admin_services, json
 want=$(vm 1 "df --output=size,avail -B1 / | tail -1" | awk '{printf "%d", 100 * ($1 - $2) / $1}')
 got=$(sql "select (m->>'used_pct')::numeric::int from admin_services, jsonb_array_elements(detail->'mounts') m where node_id = 'admin1' and service = 'disk' and m->>'path' = '/'")
 check "used percent of / as df counts it" "$([ $((got - want)) -le 2 ] && [ $((want - got)) -le 2 ] && echo near || echo "$got vs $want")" near
+
+echo "=== build report"
+# The hash of the repository admin1 was installed from, as the common role computes it.
+want=$(vm 1 "cd ~/repo && find installer templates backend reconciler appliance_common migrations alembic.ini worker-images/hook \
+  -type f ! -path '*/__pycache__/*' ! -name '._*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64")
+check "build file holds the repository hash" "$(vm 1 'cat /etc/k8s-appliance/build')" "$want"
+wait_until 120 "k8s-node-sync reports the build" "[ \"\$(sql \"select detail->>'build' from admin_services where node_id = 'admin1' and service = 'build'\")\" = $want ]"
+check "build state" "$(sql "select state from admin_services where node_id = 'admin1' and service = 'build'")" ok
 cleanup
 echo DONE

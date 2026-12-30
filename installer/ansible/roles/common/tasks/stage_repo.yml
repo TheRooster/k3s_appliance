@@ -4,12 +4,9 @@
 - name: Pack the repository on the controller
   ansible.builtin.shell: |
     cd {{ repo_dir | quote }}
-    set -- installer templates backend reconciler appliance_common migrations alembic.ini worker-images/hook
-    find "$@" -type f ! -path '*/__pycache__/*' ! -name '._*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64
-    tar --exclude __pycache__ --exclude '._*' -czf {{ stage_repo_tar }} "$@"
+    tar --exclude __pycache__ --exclude '._*' -czf {{ stage_repo_tar }} {{ stage_repo_paths | join(' ') }}
   delegate_to: "{{ controller_host }}"
   run_once: true
-  register: stage_repo_pack
   changed_when: false
   check_mode: false
 
@@ -21,7 +18,7 @@
   check_mode: false
 
 - name: Replace the staged copy
-  when: stage_repo_have.stdout != stage_repo_pack.stdout
+  when: stage_repo_have.stdout != common_repo_hash.stdout
   block:
     - name: Create an empty directory beside {{ repo_dir }}
       ansible.builtin.shell: rm -rf {{ repo_dir | quote }}.new && install -d -m 0755 {{ repo_dir | quote }}.new
@@ -35,7 +32,7 @@
     - name: Record the hash
       ansible.builtin.copy:
         dest: "{{ repo_dir }}.new/.repo-hash"
-        content: "{{ stage_repo_pack.stdout }}"
+        content: "{{ common_repo_hash.stdout }}"
         mode: "0644"
 
     - name: Move the new copy into place

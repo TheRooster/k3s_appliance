@@ -30,3 +30,10 @@
     - backup
     - lb_controller
     - admin_join
+  post_tasks:
+    # The last task, so a node reports a new build only after a whole run of it.
+    - name: Record the appliance build of this node
+      ansible.builtin.copy:
+        dest: "{{ appliance_build_file }}"
+        content: "{{ common_repo_hash.stdout }}\n"
+        mode: "0644"

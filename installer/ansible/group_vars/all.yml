@@ -35,3 +35,7 @@ pg_env:
   PGUSER: postgres
   PGPASSWORD: "{{ secret_patroni_superuser_password }}"
 stage_repo_tar: /var/tmp/k8s-appliance-repo.tgz
+# The parts of the repository that an admin node runs: staged on joined nodes, and hashed as the appliance build.
+stage_repo_paths: [installer, templates, backend, reconciler, appliance_common, migrations, alembic.ini, worker-images/hook]
+# The appliance build of this node, written at the end of every run. k8s-node-sync reports it.
+appliance_build_file: /etc/k8s-appliance/build
