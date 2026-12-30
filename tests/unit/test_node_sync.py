@@ -1,3 +1,4 @@
+import os
 import subprocess
 
 import pytest
@@ -143,3 +144,36 @@ def test_each_service_row_carries_its_detail():
     conn = Recorder()
     node_sync.report_services(conn, "admin1", {"etcd": "active", "backup": "ok"}, 105, {"backup": {"bytes": "9"}})
     assert conn.calls == [("admin1", "etcd", "active", 105, "{}"), ("admin1", "backup", "ok", 105, '{"bytes": "9"}')]
+
+
+def test_the_disk_report_counts_each_local_filesystem_once(tmp_path, monkeypatch):
+    mounts = tmp_path / "mounts"
+    mounts.write_text(
+        "/dev/vda1 / ext4 ro,relatime 0 0\n"
+        "proc /proc proc rw 0 0\n"
+        "tmpfs /run tmpfs rw 0 0\n"
+        "/dev/vda1 /tmp ext4 rw 0 0\n"
+        "/dev/vda1 /var/lib/kubelet/pods/x ext4 rw 0 0\n"
+        "/dev/loop0 /snap/core squashfs ro 0 0\n"
+        "/dev/sr0 /media/cd iso9660 ro 0 0\n"
+        "/dev/vdb1 /srv/my\\040data xfs rw 0 0\n")
+    sizes = {"/": (1000, 150), "/srv/my data": (1000, 600)}
+    seen = []
+
+    def statvfs(path):
+        seen.append(path)
+        blocks, avail = sizes[path]
+        return os.statvfs_result((4096, 4096, blocks, avail, avail, 0, 0, 0, 0, 255))
+
+    monkeypatch.setattr(node_sync.os, "statvfs", statvfs)
+    state, detail = node_sync.disk_state(str(mounts))
+    assert seen == ["/", "/srv/my data"]
+    assert state == "low"
+    assert detail["mounts"][0] == {"path": "/", "size": 4096000, "avail": 614400, "used_pct": 85.0}
+    sizes["/"] = (1000, 50)
+    assert node_sync.disk_state(str(mounts))[0] == "full"
+    sizes["/"] = (1000, 900)
+    assert node_sync.disk_state(str(mounts))[0] == "ok"
+    mounts.write_text("tmpfs /run tmpfs rw 0 0\n")
+    state, detail = node_sync.disk_state(str(mounts))
+    assert state == "unknown" and detail["error"]

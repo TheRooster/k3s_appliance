@@ -14,6 +14,10 @@ sudo ETCDCTL_API=3 etcdctl --cacert /etc/etcd/pki/ca.crt --cert /etc/etcd/pki/se
 The Admin page lists every change made through the UI or the API under Activity: who made it, when, and what it
 changed. Daily backups and their restore are in [backup and restore](backup-restore.md).
 
+The Disk light of an admin node shows the fullest of its local filesystems. It turns amber at 80% used and red
+at 90%, and its tooltip lists each filesystem with its free space. etcd and Postgres stop writing on a full disk,
+and the backup script refuses to run when a backup would leave less than 10% free.
+
 ## Node pools
 
 A pool holds match rules (architecture, CPU cores, memory, disks, MAC prefix, MAC vendor, hardware model,

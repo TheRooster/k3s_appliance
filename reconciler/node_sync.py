@@ -9,7 +9,8 @@ Kea lease for the MAC. A real node waiting in discovery heartbeats, so only aban
 An active worker that is not Ready for LOST_AFTER seconds (default 300) gets status 'lost', and a lost
 worker that is Ready again gets 'active' (design doc 5.2). This step also waits while the API is down.
 Each pass also writes whether the services of this admin node run (admin_services), for the dashboard, the
-result of the last backup of this node as service 'backup' (BACKUP_STATUS_FILE, from k8s-appliance-backup), and the
+result of the last backup of this node as service 'backup' (BACKUP_STATUS_FILE, from k8s-appliance-backup), how full
+its disks are as service 'disk', and the
 hardware of this admin node (admin_nodes.hw_facts), in the format of a worker's discovery post
 (templates/worker/discover.sh).
 Needs NODE_SYNC_DSN, NODE_SYNC_TOKEN_FILE and NODE_SYNC_CA_FILE. Optional K3S_API (default
@@ -59,6 +60,39 @@ def backup_state(path=None):
     if not isinstance(doc, dict) or doc.get("state") not in ("ok", "failed"):
         return "unknown", {"error": "no state in the status file"}
     return doc["state"], doc
+
+
+# Used space of a filesystem, in percent, at which the disk report is low and full. The backup script keeps 10% free.
+DISK_LOW, DISK_FULL = 80, 90
+# Filesystems of images and optical media: always full, and they do not grow.
+IMAGE_FS = ("iso9660", "udf", "squashfs", "erofs")
+
+
+def disk_state(mounts="/proc/mounts"):
+    """(state, detail) of the local filesystems: ok, low when one is DISK_LOW% used or more, full at DISK_FULL%, and
+    unknown when none can be read. Counts each filesystem on a /dev device once, under the first path that mounts it,
+    so bind mounts and the mounts of k3s pods do not repeat it. Loop devices and IMAGE_FS hold images. The read-only
+    flag does not count: ProtectSystem=strict of this service shows every filesystem read-only."""
+    seen, rows = set(), []
+    with open(mounts) as f:
+        for line in f:
+            dev, path, fstype = line.split()[:3]
+            if not dev.startswith("/dev/") or dev.startswith("/dev/loop") or fstype in IMAGE_FS or dev in seen:
+                continue
+            path = path.replace("\\040", " ")
+            try:
+                st = os.statvfs(path)
+            except OSError:
+                continue
+            seen.add(dev)
+            if not st.f_blocks:
+                continue
+            size, avail = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
+            rows.append({"path": path, "size": size, "avail": avail, "used_pct": round(100 * (size - avail) / size, 1)})
+    if not rows:
+        return "unknown", {"error": "no local filesystem in " + mounts}
+    worst = max(r["used_pct"] for r in rows)
+    return ("full" if worst >= DISK_FULL else "low" if worst >= DISK_LOW else "ok"), {"mounts": rows}
 
 
 def read(path):
@@ -320,8 +354,13 @@ def main():
             if conn is None or conn.closed:
                 conn = connect(os.environ["NODE_SYNC_DSN"])
             backup, backup_detail = backup_state()
+            try:
+                disk, disk_detail = disk_state()
+            except (OSError, ValueError) as exc:
+                disk, disk_detail = "unknown", {"error": str(exc)[:300]}
             # Three missed passes, and the time a pass may take, before the dashboard calls the row old.
-            report_services(conn, node, dict(states or {}, backup=backup), 3 * interval + 15, {"backup": backup_detail})
+            report_services(conn, node, dict(states or {}, backup=backup, disk=disk), 3 * interval + 15,
+                            {"backup": backup_detail, "disk": disk_detail})
             try:
                 report_hardware(conn, node)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

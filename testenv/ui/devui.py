@@ -256,14 +256,25 @@ def backup_state(node):
     return "none", {}
 
 
+def disk_state(node):
+    """admin1 has room, admin2 is low on /var, the others are full."""
+    gib = 2 ** 30
+    if node == "admin1":
+        return "ok", {"mounts": [{"path": "/", "size": 64 * gib, "avail": 41 * gib, "used_pct": 35.9}]}
+    if node == "admin2":
+        return "low", {"mounts": [{"path": "/", "size": 64 * gib, "avail": 30 * gib, "used_pct": 53.1},
+                                  {"path": "/var", "size": 200 * gib, "avail": 34 * gib, "used_pct": 83.0}]}
+    return "full", {"mounts": [{"path": "/", "size": 32 * gib, "avail": 2 * gib, "used_pct": 93.8}]}
+
+
 def simulate_once(conn):
     with conn, conn.cursor() as cur:
         cur.execute("SELECT node_id FROM admin_nodes")
         nodes = [r[0] for r in cur.fetchall()]
     for node in nodes:
         states = {s: service_state(node, s) for s in node_sync.SERVICES}
-        node_sync.report_services(conn, node, dict(states, backup=backup_state(node)[0]), 105,
-                                  {"backup": backup_state(node)[1]})
+        node_sync.report_services(conn, node, dict(states, backup=backup_state(node)[0], disk=disk_state(node)[0]), 105,
+                                  {"backup": backup_state(node)[1], "disk": disk_state(node)[1]})
     with conn, conn.cursor() as cur:
         cur.execute("UPDATE worker_nodes SET last_seen_at = now() WHERE k8s_ready")
         cur.execute("SELECT op_id, kind, target, target_name FROM node_ops WHERE state = 'running' FOR UPDATE")

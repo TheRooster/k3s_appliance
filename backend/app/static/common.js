@@ -214,7 +214,7 @@ function components(n, status) {
   else if (!m) { out.push(light("Postgres", "r", "not a member")); errors.push("Postgres: Patroni does not list this node"); }
   else if (["running", "streaming"].includes(m.state)) out.push(light("Postgres", "g", status.vips.internal === n.node_id ? "leader" : "replica"));
   else { out.push(light("Postgres", "r", m.state || "unknown")); errors.push("Postgres: " + (m.state || "unknown state")); }
-  out.push(backupLight(all.backup, errors));
+  out.push(diskLight(all.disk, errors), backupLight(all.backup, errors));
   for (const [key, label] of [["external", "External VIP"], ["internal", "Internal VIP"]]) {
     const holder = status.vips[key];
     out.push(holder === n.node_id ? light(label, "g", "held here") : light(label, "m", holder ? "standby" : "unknown", holder ? "Held by " + holder : ""));
@@ -222,6 +222,18 @@ function components(n, status) {
   return [out, errors];
 }
 
+
+// How full the disks of an admin node are (reconciler/node_sync.py disk_state): low at 80% used, full at 90%. etcd and
+// Postgres stop writing on a full disk, and the backup script stops before 90%.
+function diskLight(s, errors) {
+  if (!s || !s.fresh) return light("Disk", "m", "no report");
+  const d = s.detail || {}, mounts = d.mounts || [];
+  if (!["ok", "low", "full"].includes(s.state) || !mounts.length) { errors.push("Disk report: " + (d.error || s.state)); return light("Disk", "a", "unknown"); }
+  const worst = mounts.reduce((a, b) => (b.used_pct > a.used_pct ? b : a));
+  const title = mounts.map((m) => m.path + " " + m.used_pct + "% used, " + size(m.avail) + " free").join("\n");
+  if (s.state !== "ok") errors.push(worst.path + " is " + worst.used_pct + "% used, " + size(worst.avail) + " free");
+  return light("Disk", s.state === "full" ? "r" : s.state === "low" ? "a" : "g", worst.used_pct + "% used", title);
+}
 
 // The last backup of an admin node (docs/backup-restore.md). The timer runs once a day, so a backup older than
 // 26 hours means a missed run.
