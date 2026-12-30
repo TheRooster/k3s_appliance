@@ -148,7 +148,7 @@ check "delete the cluster app" "$(call DELETE /api/apps/plain)" 204
 check "pool delete works now" "$(call DELETE /api/pools/mtest)" 204
 
 echo "=== deploy of an app"
-# The admin nodes carry the control plane taint, so the pods tolerate it. The pause image is on the nodes already.
+# The pods run on the worker: a toleration of the admin node taint is refused. The pause image is on the nodes already.
 S_CFG=$'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg}\ndata: {a: b}\n'
 S_PVC=$'apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: stack-ns}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 1Gi}}\n'
 S_WEB='apiVersion: apps/v1
@@ -159,7 +159,6 @@ spec:
   template:
     metadata: {labels: {app: web}}
     spec:
-      tolerations: [{operator: Exists}]
       containers:
         - {name: web, image: "rancher/mirrored-pause:3.10.2", imagePullPolicy: IfNotPresent}
 '

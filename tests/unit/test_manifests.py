@@ -49,6 +49,23 @@ def test_node_name_is_refused_with_and_without_a_pool(pool):
         manifests.render(text, pool)
 
 
+@pytest.mark.parametrize("toleration,refused", [
+    ("{operator: Exists}", True),
+    ("{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}", True),
+    ("{key: node-role.kubernetes.io/control-plane, operator: Equal, value: ''}", True),
+    ("{key: gpu, operator: Exists, effect: NoSchedule}", False),
+    ("{key: dedicated, operator: Equal, value: web}", False),
+])
+@pytest.mark.parametrize("pool", ["rack", None])
+def test_a_toleration_of_the_admin_node_taint_is_refused(toleration, refused, pool):
+    text = DEPLOY.replace("spec:\n      containers", "spec:\n      tolerations: [%s]\n      containers" % toleration)
+    if refused:
+        with pytest.raises(Invalid, match="taint of the admin nodes"):
+            manifests.render(text, pool)
+    else:
+        manifests.render(text, pool)
+
+
 SERVICE = "apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: 80}]\n"
 
 

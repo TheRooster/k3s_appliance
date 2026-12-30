@@ -15,6 +15,9 @@ class ManifestError(ValueError):
 MAX_BYTES = 256 * 1024
 MAX_DOCS = 50
 POOL_KEY = "appliance/pool"
+# The taint of the admin nodes (installer role k3s_server). A pod that tolerates it can run on an admin node, which
+# holds etcd, Postgres and the k3s server, and where the pod firewall of the workers does not apply.
+CONTROL_PLANE_TAINT = "node-role.kubernetes.io/control-plane"
 # Capabilities a container may add. Anything else gives it power over the node.
 ALLOWED_CAPS = {"NET_BIND_SERVICE"}
 # Kinds without a namespace. render() sets the namespace of the app on every other kind. The API server drops the
@@ -81,6 +84,11 @@ def check_pod_spec(spec, where):
     for volume in spec.get("volumes") or []:
         if isinstance(volume, dict) and "hostPath" in volume:
             raise ManifestError("%s uses a hostPath volume" % where)
+    for tol in spec.get("tolerations") or []:
+        if isinstance(tol, dict) and (tol.get("key") == CONTROL_PLANE_TAINT
+                                      or (not tol.get("key") and tol.get("operator") == "Exists")):
+            raise ManifestError("%s tolerates the taint of the admin nodes (%s, or every taint)"
+                                % (where, CONTROL_PLANE_TAINT))
     for group in ("containers", "initContainers", "ephemeralContainers"):
         for c in spec.get(group) or []:
             if not isinstance(c, dict):
