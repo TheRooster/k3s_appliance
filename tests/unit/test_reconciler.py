@@ -67,3 +67,16 @@ def test_the_keepalived_pool_addresses_follow_the_vip_and_an_empty_pool_changes_
     assert "    virtual_ipaddress {\n        192.0.2.10/24 dev e1\n        192.0.2.241/24 dev e1\n" \
            "        192.0.2.242/24 dev e1\n    }\n" in pooled
     assert pooled.replace("        192.0.2.241/24 dev e1\n        192.0.2.242/24 dev e1\n", "") == plain
+
+
+def test_external_adverts_go_out_on_the_internal_interface_and_the_vip_stays_external():
+    vi = {"name": "VI_EXTERNAL", "interface": "e0", "vip_interface": "e1", "vrid": 52, "priority": 150,
+          "vip": "192.0.2.10", "prefix": 24, "extra_vips": ["192.0.2.241"]}
+    with open("templates/config/keepalived.j2") as f:
+        text = pipeline.render(f.read(), {"router_id": "admin1", "curl": "/usr/bin/curl", "instances": [vi]})
+    assert "    interface e0\n" in text
+    assert "192.0.2.10/24 dev e1\n" in text and "192.0.2.241/24 dev e1\n" in text
+    assert "    track_interface {\n        e1\n    }\n" in text
+    same = pipeline.render(open("templates/config/keepalived.j2").read(),
+                           {"router_id": "a", "curl": "c", "instances": [dict(vi, vip_interface="e0")]})
+    assert "track_interface" not in same

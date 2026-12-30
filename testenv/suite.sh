@@ -121,7 +121,7 @@ unjoin() {
 stage_two_admins() {
   s stop_workers; s deploy
   t lbpooltest SKIP_DEPLOY=
-  t queuetest; t fwtest; t switchtest
+  t queuetest; t fwtest; t vrrptest; t switchtest
 }
 # first_worker: an active and Ready worker with the MAC WMAC. Some tests end with the worker removed, so the stage
 # calls it again before the tests that need one.

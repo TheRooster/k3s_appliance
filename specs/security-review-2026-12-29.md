@@ -131,6 +131,11 @@ Fix: use `unicast_src_ip` and `unicast_peer` with the external addresses of the 
 the interface names are now), and accept protocol 112 on the external interface only from those addresses. Do the same on the
 internal side for finding 6.
 
+Status 2026-12-30: fixed differently. VI_EXTERNAL sends its adverts on the internal interface and keeps the VIP on
+the external one, with `track_interface` on the external link. The external interface accepts no protocol 112, and
+the internal one only from the admin address range. No peer list is needed. A host on the external LAN can still
+answer ARP for the VIP, which only switch ARP protection or finding 5 stops.
+
 ### 5. Self-signed admin UI certificate
 
 The installer makes a 10-year self-signed certificate with `CN=<hostname>` and no subjectAltName

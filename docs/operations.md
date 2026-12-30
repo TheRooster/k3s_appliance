@@ -193,6 +193,10 @@ a majority of healthy members. Wipe a force-removed node before it is used again
 
 Do one admin node at a time. Check health between nodes.
 
+The upgrade to the build that moves the external VRRP adverts to the internal network splits the election until
+every admin node runs it: an upgraded node and an old one both hold the external VIP. Upgrade the admin nodes one
+after the other without a pause.
+
 1. Copy the new repository to the node.
 2. Run `sudo installer/install.sh --check --diff` and read the changes.
 3. Run `sudo installer/install.sh --non-interactive`.

@@ -18,7 +18,9 @@ flowchart LR
     int --- w2[Worker]
 ```
 
-keepalived moves both VIPs between admin nodes. The internal VIP follows the Postgres leader. Admin nodes route
+keepalived moves both VIPs between admin nodes. The internal VIP follows the Postgres leader. The VRRP adverts of
+both VIPs go over the internal network, from the admin address range only, so no host on the external network takes
+part in the election. A node whose external link is down gives the external VIP up. Admin nodes route
 and NAT traffic from the internal network to the external one. Nothing new from outside reaches the internal side.
 
 ## Services on an admin node

@@ -18,9 +18,9 @@ COMMIT
 -A APPL-INPUT -i lo -j ACCEPT
 -A APPL-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A APPL-INPUT -p icmp -j ACCEPT
-# VRRP adverts of the other admin nodes (protocol 112), on both sides: keepalived elects by them.
--A APPL-INPUT -i eth1 -p 112 -d 224.0.0.18 -j ACCEPT
--A APPL-INPUT -i eth0 -p 112 -d 224.0.0.18 -j ACCEPT
+# VRRP adverts of the other admin nodes (protocol 112). Both groups advertise on the internal network, from the
+# admin address range. The external interface takes none (security review finding 4).
+-A APPL-INPUT -i eth1 -m iprange --src-range 10.10.0.2-10.10.0.32 -p 112 -d 224.0.0.18 -j ACCEPT
 # Internal side. Every rule names the internal interface, so nothing here opens the external one.
 -A APPL-INPUT -i eth1 -p udp --dport 67 -j ACCEPT
 -A APPL-INPUT -i eth1 -d 10.10.0.0/24 -p udp --dport 69 -j ACCEPT
