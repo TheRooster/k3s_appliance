@@ -112,8 +112,8 @@ app, and an app with no pool applies to the whole cluster.
 
 The appliance applies a manifest only when it is saved or deployed. A change made in the cluster by hand stays
 until the next save or deploy. An object that an edit removes from the YAML stays in the cluster. Privileged pods,
-host networking, `hostPort`, `hostPath` volumes, added capabilities other than `NET_BIND_SERVICE`, YAML anchors
-and `List` objects are refused. A manifest holds at most 50 objects and 256 KiB.
+host networking, `hostPort`, `hostPath` volumes, added capabilities other than `NET_BIND_SERVICE`, `nodeName`,
+Service `externalIPs`, YAML anchors and `List` objects are refused, in pool apps and cluster apps alike. A manifest holds at most 50 objects and 256 KiB.
 
 ## Load balancers
 

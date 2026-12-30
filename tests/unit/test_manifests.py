@@ -42,11 +42,21 @@ def test_the_same_pool_selector_is_accepted_and_another_is_refused():
         manifests.render(same, "other")
 
 
-def test_node_name_is_refused_in_a_pool_manifest_only():
+@pytest.mark.parametrize("pool", ["rack", None])
+def test_node_name_is_refused_with_and_without_a_pool(pool):
     text = DEPLOY.replace("spec:\n      containers", "spec:\n      nodeName: n1\n      containers")
     with pytest.raises(Invalid, match="nodeName"):
-        manifests.render(text, "rack")
-    manifests.render(text, None)
+        manifests.render(text, pool)
+
+
+SERVICE = "apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: 80}]\n"
+
+
+@pytest.mark.parametrize("pool", ["rack", None])
+def test_service_external_ips_are_refused(pool):
+    manifests.render(SERVICE, pool)
+    with pytest.raises(Invalid, match="externalIPs"):
+        manifests.render(SERVICE + "  externalIPs: [10.10.0.1]\n", pool)
 
 
 @pytest.mark.parametrize("kind,path", [

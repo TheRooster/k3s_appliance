@@ -118,12 +118,15 @@ def render(text, pool, app=None, namespace=None):
                 raise ManifestError("%s sets the label %s to another app. The appliance sets that label."
                                     % (where, APP_KEY))
             labels[APP_KEY] = app
+        if doc["kind"] == "Service" and isinstance(doc.get("spec"), dict) and doc["spec"].get("externalIPs"):
+            # kube-proxy sends traffic for these addresses to the Service on every node, admin nodes included.
+            raise ManifestError("%s sets externalIPs, which can take the traffic of any address on the nodes" % where)
         for spec in pod_specs(doc):
             check_pod_spec(spec, where)
+            if spec.get("nodeName"):
+                raise ManifestError("%s sets nodeName, which skips the scheduler and the node taints" % where)
             if pool is None:
                 continue
-            if spec.get("nodeName"):
-                raise ManifestError("%s sets nodeName, which skips the scheduler and the pool" % where)
             selector = spec.setdefault("nodeSelector", {})
             if not isinstance(selector, dict) or selector.get(POOL_KEY, pool) != pool:
                 raise ManifestError("%s selects another pool with %s. The appliance sets that key." % (where, POOL_KEY))
