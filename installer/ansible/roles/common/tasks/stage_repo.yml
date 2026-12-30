@@ -4,7 +4,7 @@
 - name: Pack the repository on the controller
   ansible.builtin.shell: |
     cd {{ repo_dir | quote }}
-    tar --exclude __pycache__ --exclude '._*' -czf {{ stage_repo_tar }} {{ stage_repo_paths | join(' ') }}
+    {{ stage_repo_files }} | tar -czf {{ stage_repo_tar }} -T -
   delegate_to: "{{ controller_host }}"
   run_once: true
   changed_when: false

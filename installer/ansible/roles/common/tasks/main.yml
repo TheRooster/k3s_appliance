@@ -49,7 +49,7 @@
 - name: Hash the repository on the controller
   ansible.builtin.shell: |
     cd {{ repo_dir | quote }}
-    find {{ stage_repo_paths | join(' ') }} -type f ! -path '*/__pycache__/*' ! -name '._*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64
+    {{ stage_repo_files }} | xargs sha256sum | sha256sum | cut -c1-64
   delegate_to: "{{ controller_host }}"
   run_once: true
   register: common_repo_hash

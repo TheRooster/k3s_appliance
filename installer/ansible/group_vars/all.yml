@@ -37,5 +37,10 @@ pg_env:
 stage_repo_tar: /var/tmp/k8s-appliance-repo.tgz
 # The parts of the repository that an admin node runs: staged on joined nodes, and hashed as the appliance build.
 stage_repo_paths: [installer, templates, backend, reconciler, appliance_common, migrations, alembic.ini, worker-images/hook]
+# The files of those parts, one name per line, for the hash and the staging tar alike. Files in hidden directories are
+# left out: kubectl writes its cache to .kube/ in the working directory when HOME is not set.
+stage_repo_files: >-
+  find {{ stage_repo_paths | join(' ') }} -type f ! -path '*/__pycache__/*' ! -path '*/.*/*' ! -name '._*'
+  | LC_ALL=C sort
 # The appliance build of this node, written at the end of every run. k8s-node-sync reports it.
 appliance_build_file: /etc/k8s-appliance/build
