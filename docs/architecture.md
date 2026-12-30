@@ -91,6 +91,12 @@ sequenceDiagram
 
 The backend checks each worker request against the DHCP lease of its MAC address. A boot token works once.
 
+The boot script holds no cluster secret that lasts. Its k3s join token is a bootstrap token that the backend creates
+for that boot, and k3s deletes it 15 minutes later. Its node password is random per worker and stored in
+`worker_nodes`. Before it joins, the script drops every connection that a pod starts to the internal network, except
+to the k3s API and the kubelet ports (chain `K8S-APPLIANCE-PODS` in the mangle table). A pod therefore cannot ask for
+the boot script of its own node.
+
 A configured worker keeps one address. When its pre-config is saved, the backend writes a Kea host reservation for
 the address it leased in discovery, and every admin node's Kea reads that reservation from Postgres on each boot.
 `k8s-node-sync` reserves the address of a configured worker that has none yet. The deprovision deletes the

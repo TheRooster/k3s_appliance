@@ -106,7 +106,8 @@
   notify: Restart backend
   no_log: true
 
-# Workers get the agent token, which joins workers but not servers.
+# The agent token joins workers but not servers. Workers get a join token of their boot. The backend keeps the
+# agent token for the CA hash in front of it and for the node passwords of workers made before migration 0033.
 - name: Wait for k3s to write the agent token
   ansible.builtin.wait_for:
     path: "{{ k3s_agent_token_file }}"
@@ -124,6 +125,84 @@
     content: "K3S_AGENT_TOKEN={{ backend_agent_token.content | b64decode | trim }}\n"
     mode: "0600"
   notify: Restart backend
+  no_log: true
+
+# Each boot of a worker gets a k3s join token that ends after 15 minutes (security review finding 3). The backend
+# creates it as a bootstrap token Secret. Its account may create Secrets in kube-system, and do nothing else:
+# it cannot read, list, change or delete one.
+- name: Apply the backend's k3s service account, role and token Secret
+  ansible.builtin.command: "{{ k3s_bin }} kubectl apply -f -"
+  args:
+    stdin: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata: { name: appliance-backend, namespace: kube-system }
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata: { name: appliance-backend-join-tokens, namespace: kube-system }
+      rules:
+        - apiGroups: [""]
+          resources: ["secrets"]
+          verbs: ["create"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata: { name: appliance-backend-join-tokens, namespace: kube-system }
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: appliance-backend-join-tokens }
+      subjects:
+        - { kind: ServiceAccount, name: appliance-backend, namespace: kube-system }
+      ---
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: appliance-backend-token
+        namespace: kube-system
+        annotations: { kubernetes.io/service-account.name: appliance-backend }
+      type: kubernetes.io/service-account-token
+  register: backend_k3s_apply
+  changed_when: backend_k3s_apply.stdout_lines | reject('search', ' unchanged$') | list | length > 0
+  when: not ansible_check_mode
+
+- name: Read the backend's service account token
+  ansible.builtin.command: >-
+    {{ k3s_bin }} kubectl -n kube-system get secret appliance-backend-token -o jsonpath={.data.token}
+  register: backend_k3s_token
+  until: backend_k3s_token.stdout | length > 0
+  retries: 20
+  delay: 1
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Read the k3s API CA for the backend
+  ansible.builtin.command: >-
+    {{ k3s_bin }} kubectl -n kube-system get configmap kube-root-ca.crt -o 'jsonpath={.data.ca\.crt}'
+  register: backend_k3s_ca
+  changed_when: false
+  failed_when: backend_k3s_ca.rc != 0 or 'BEGIN CERTIFICATE' not in backend_k3s_ca.stdout
+  check_mode: false
+
+- name: Create the backend's k3s directory
+  ansible.builtin.file:
+    path: "{{ backend_k3s_dir }}"
+    state: directory
+    owner: root
+    group: "{{ backend_user }}"
+    mode: "0750"
+
+- name: Write the backend's k3s token and CA files
+  ansible.builtin.copy:
+    dest: "{{ backend_k3s_dir }}/{{ item.name }}"
+    content: "{{ item.content }}\n"
+    owner: root
+    group: "{{ backend_user }}"
+    mode: "0640"
+  loop:
+    - { name: token, content: "{{ backend_k3s_token.stdout | b64decode }}" }
+    - { name: ca.crt, content: "{{ backend_k3s_ca.stdout }}" }
+  loop_control:
+    label: "{{ item.name }}"
   no_log: true
 
 - name: Install the backend unit
@@ -158,6 +237,8 @@
         EnvironmentFile={{ appliance_etc_dir }}/k3s-agent.env
         Environment=K3S_SERVER_URL=https://{{ internal_vip }}:6443
         Environment=K3S_VERSION={{ backend_probe.stdout_lines[2] }}
+        Environment=K3S_API_TOKEN_FILE={{ backend_k3s_dir }}/token
+        Environment=K3S_API_CA_FILE={{ backend_k3s_dir }}/ca.crt
   loop_control:
     label: "{{ item.name }}"
   notify: Restart backend

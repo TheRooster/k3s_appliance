@@ -358,3 +358,26 @@ def test_write_fstab_starts_the_volumes_first_and_only_when_a_mount_exists(ops, 
     with pytest.raises(SystemExit):
         ops.write_fstab([{"disk": "uuid:x", "mountpoint": "bad", "fstype": "ext4"}])
     assert seen == ["activate"]
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_pods_lose_the_internal_network_except_the_open_ports(ops, monkeypatch, present):
+    calls = []
+
+    def run(argv, env=None, check=True):
+        calls.append(argv[4:])
+        # -L and -C answer 0 when the chain and the jump exist: a second run of the script.
+        probe = "-L" in argv or "-C" in argv
+        return subprocess.CompletedProcess(argv, 1 if probe and not present else 0, "", "")
+
+    monkeypatch.setattr(ops, "_run", run)
+    ops.isolate_pods("10.10.0.0/24", [6443, 10250])
+    chain = "K8S-APPLIANCE-PODS"
+    rules = [c for c in calls if c[:2] == ["-A", chain]]
+    assert rules == [["-A", chain, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN"],
+                     ["-A", chain, "-p", "tcp", "--dport", "6443", "-j", "RETURN"],
+                     ["-A", chain, "-p", "tcp", "--dport", "10250", "-j", "RETURN"],
+                     ["-A", chain, "-j", "DROP"]]
+    assert ["-F", chain] in calls
+    assert (["-N", chain] in calls) is not present
+    assert (["-I", "FORWARD", "-d", "10.10.0.0/24", "-j", chain] in calls) is not present

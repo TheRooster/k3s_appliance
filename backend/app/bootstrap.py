@@ -4,8 +4,14 @@ init adapter file <init>_ops.py) plus the call sequence rendered from the config
 picks the adapter of its own init system. The script is built when asked and not stored."""
 import hashlib
 import hmac
+import json
 import os
 import secrets
+import ssl
+import string
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from flask import Blueprint, Response, current_app, jsonify, request
 from jinja2 import StrictUndefined
@@ -26,6 +32,13 @@ bp.before_request(auth.internal_only)
 
 class Unavailable(Exception):
     """The script cannot be built. The message says why."""
+
+
+# A join token lives this long. The node fetches k3s and joins within a few minutes of its script.
+JOIN_TOKEN_TTL = timedelta(minutes=15)
+# The kubelet port: metrics-server reads every kubelet, and it may run on a worker.
+KUBELET_PORT = 10250
+_LOWER = string.ascii_lowercase + string.digits
 
 
 def _py(value):
@@ -50,21 +63,59 @@ def new_token():
     return secrets.token_urlsafe(32)
 
 
-def build_context(node_id, label, pre, settings, complete_url, pool="kube", pool_labels=None):
+def legacy_node_password(agent_token, node_id):
+    """The node password of a node made before migration 0033. k3s keeps its hash, so the node keeps it."""
+    return hmac.new(agent_token.encode(), b"node-password:" + node_id.encode(), hashlib.sha256).hexdigest()
+
+
+def join_token(settings, node_id):
+    """Create a k3s bootstrap token that ends after JOIN_TOKEN_TTL, with the fields of `k3s token create`, and
+    return the token a node joins with. The k3s token controller deletes it when it ends. The CA hash part of the
+    agent token pins the cluster CA, as the agent token does."""
+    token_id = "".join(secrets.choice(_LOWER) for _ in range(6))
+    token_secret = "".join(secrets.choice(_LOWER) for _ in range(16))
+    ends = datetime.now(timezone.utc) + JOIN_TOKEN_TTL
+    body = {"apiVersion": "v1", "kind": "Secret", "type": "bootstrap.kubernetes.io/token",
+            "metadata": {"name": "bootstrap-token-" + token_id, "namespace": "kube-system"},
+            "stringData": {"token-id": token_id, "token-secret": token_secret,
+                           "expiration": ends.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                           "description": "k8s-appliance boot of node %s" % node_id,
+                           "usage-bootstrap-authentication": "true", "usage-bootstrap-signing": "true",
+                           "auth-extra-groups": "system:bootstrappers:k3s:default-node-token"}}
+    try:
+        with open(settings["api_token_file"]) as f:
+            bearer = f.read().strip()
+        req = urllib.request.Request(settings["api"] + "/api/v1/namespaces/kube-system/secrets",
+                                     data=json.dumps(body).encode(), method="POST",
+                                     headers={"Authorization": "Bearer " + bearer,
+                                              "Content-Type": "application/json"})
+        ctx = ssl.create_default_context(cafile=settings["api_ca_file"])
+        urllib.request.urlopen(req, timeout=10, context=ctx).close()
+    except (OSError, ValueError) as exc:
+        raise Unavailable("the k3s API did not create a join token: %s" % exc) from None
+    agent = settings.get("agent_token") or ""
+    pin = agent.split("::", 1)[0] + "::" if "::" in agent else ""
+    return "%s%s.%s" % (pin, token_id, token_secret)
+
+
+def build_context(node_id, label, pre, settings, complete_url, pool="kube", pool_labels=None, node_password=None):
     for m in pre.get("mounts", []):
         if not DISK_REF.match(m["disk"]):
             raise Unavailable("disk name %r is not safe to use" % m["disk"])
     hostname = label if label and HOSTNAME.match(label) else "node-" + node_id[:8]
-    if not settings.get("k3s_server") or not settings.get("k3s_token"):
+    if not settings.get("k3s_server") or not settings.get("k3s_token") or not node_password:
         raise Unavailable("the admin node has no k3s join settings")
+    server = urlsplit(settings["k3s_server"])
     return {
         "node_id": node_id, "hostname": hostname,
         "mounts": pre.get("mounts", []),
         "k3s_server": settings["k3s_server"], "k3s_token": settings["k3s_token"],
         "k3s_version": settings.get("k3s_version") or None,
         # Stable per node, so a rebooted node passes the k3s node password check under the same name.
-        "node_password": hmac.new(settings["k3s_token"].encode(), b"node-password:" + node_id.encode(),
-                                  hashlib.sha256).hexdigest(),
+        "node_password": node_password,
+        # Pods may reach the k3s API and the kubelets on the internal network, and nothing else there.
+        "internal_cidr": settings["internal_cidr"],
+        "open_ports": sorted({server.port or 443, KUBELET_PORT}),
         "labels": dict(pool_labels or {}, **{"appliance/node-id": node_id, "appliance/pool": pool}),
         "complete_url": complete_url,
     }
@@ -86,17 +137,23 @@ def _library(lib_dir):
 
 
 def render_script(node_id, settings, lib_dir, complete_url):
-    """Return the script text for node_id. Raise Unavailable instead of returning a partial script."""
+    """Return the script text for node_id. Raise Unavailable instead of returning a partial script.
+    settings["k3s_token"] is the join token of this boot."""
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT w.label, w.pre_config, w.pool, p.labels FROM worker_nodes w JOIN node_pools p "
-                    "ON p.name = w.pool WHERE w.node_id = %s", (node_id,))
+        cur.execute("SELECT w.label, w.pre_config, w.pool, p.labels, w.node_password FROM worker_nodes w "
+                    "JOIN node_pools p ON p.name = w.pool WHERE w.node_id = %s", (node_id,))
         row = cur.fetchone()
         if row is None:
             raise Unavailable("unknown node")
-        label, pre, pool, pool_labels = row
+        label, pre, pool, pool_labels, node_password = row
         if pre is None:
             raise Unavailable("the node has no pre_config")
+        if node_password is None:
+            # A node made before migration 0033 keeps the password that k3s already holds the hash of.
+            node_password = legacy_node_password(settings["agent_token"], node_id)
+            cur.execute("UPDATE worker_nodes SET node_password = %s WHERE node_id = %s AND node_password IS NULL",
+                        (node_password, node_id))
         cur.execute("SELECT template FROM config_templates WHERE app_name = %s AND app_version = %s",
                     (APP, TEMPLATE))
         tpl = cur.fetchone()
@@ -105,7 +162,7 @@ def render_script(node_id, settings, lib_dir, complete_url):
     library = _library(lib_dir)
     try:
         calls = _env().from_string(tpl[0]).render(**build_context(node_id, label, pre, settings, complete_url,
-                                                                  pool, pool_labels))
+                                                                  pool, pool_labels, node_password))
     except Unavailable:
         raise
     except Exception as exc:
@@ -117,8 +174,10 @@ def render_script(node_id, settings, lib_dir, complete_url):
 
 
 def settings_from(cfg):
-    return {"k3s_server": cfg["K3S_SERVER_URL"], "k3s_token": cfg["K3S_AGENT_TOKEN"],
-            "k3s_version": cfg["K3S_VERSION"]}
+    """The join settings without a join token. fetch adds the token of the boot as k3s_token."""
+    return {"k3s_server": cfg["K3S_SERVER_URL"], "agent_token": cfg["K3S_AGENT_TOKEN"],
+            "k3s_version": cfg["K3S_VERSION"], "internal_cidr": cfg["INTERNAL_CIDR"],
+            "api": cfg["K3S_API"], "api_token_file": cfg["K3S_API_TOKEN_FILE"], "api_ca_file": cfg["K3S_API_CA_FILE"]}
 
 
 @bp.get("/bootstrap/<token>")
@@ -136,8 +195,11 @@ def fetch(token):
         mac = cur.fetchone()
     if mac is None or leases.leased_mac(db) != mac[0]:
         return jsonify(error="this address has no current DHCP lease for the node's MAC"), 403
+    settings = settings_from(current_app.config)
     try:
-        script = render_script(node_id, settings_from(current_app.config), current_app.config["BOOTSTRAP_LIB_DIR"],
+        # The script carries a join token of this boot only. The agent token joins any node at any time.
+        settings["k3s_token"] = join_token(settings, node_id)
+        script = render_script(node_id, settings, current_app.config["BOOTSTRAP_LIB_DIR"],
                                "http://%s/inventory/complete" % current_app.config["INTERNAL_IP"])
     except Unavailable as exc:
         return jsonify(error=str(exc)), 409

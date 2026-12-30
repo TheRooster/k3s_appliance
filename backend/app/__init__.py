@@ -56,6 +56,10 @@ def create_app():
         K3S_SERVER_URL=os.environ["K3S_SERVER_URL"],
         K3S_AGENT_TOKEN=os.environ["K3S_AGENT_TOKEN"],
         K3S_VERSION=os.environ.get("K3S_VERSION", ""),
+        # The k3s API and a service account that may only create Secrets in kube-system, for the join token of a boot.
+        K3S_API=os.environ.get("K3S_API", "https://127.0.0.1:6443"),
+        K3S_API_TOKEN_FILE=os.environ.get("K3S_API_TOKEN_FILE", "/etc/k8s-appliance/backend-k3s/token"),
+        K3S_API_CA_FILE=os.environ.get("K3S_API_CA_FILE", "/etc/k8s-appliance/backend-k3s/ca.crt"),
         BOOTSTRAP_LIB_DIR=os.environ.get("BOOTSTRAP_LIB_DIR", "/opt/k8s-appliance/bootstrap"),
         NODE_ID_FILE=os.environ.get("NODE_ID_FILE", "/etc/k8s-appliance/node-id"),
         PROXY_SECRET=os.environ["PROXY_SECRET"],

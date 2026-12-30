@@ -110,6 +110,12 @@ Fix:
 3. Give each boot a short-lived k3s join token (`k3s token create --ttl 15m`) in place of the cluster agent token,
    and use a random per-node password stored in `worker_nodes` in place of the HMAC.
 
+Status 2026-12-30: fixes 1 and 3 are built. Fix 1 drops every new pod connection to the internal network except
+TCP 6443 (the k3s API) and 10250 (the kubelets, for metrics-server), so Postgres is closed to pods too. Fix 3
+creates a bootstrap token per boot through a service account that may only create Secrets in kube-system. Workers
+made before migration 0033 keep their HMAC password, which k3s holds the hash of. On a VM, a pod on the worker
+no longer gets a boot script and still reaches the API and DNS. Fix 2 is not built.
+
 ### 4. VRRP on the external interface
 
 `templates/config/iptables.j2` accepts protocol 112 from any host on the external interface, and

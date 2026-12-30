@@ -3,6 +3,7 @@
 set_hostname({{ hostname | py }})
 wait_for_network()
 write_fstab({{ mounts | py }})
+isolate_pods({{ internal_cidr | py }}, {{ open_ports | py }})
 join_k3s(
     server_url={{ k3s_server | py }},
     token={{ k3s_token | py }},

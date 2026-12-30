@@ -4,3 +4,4 @@ backend_dropin_dir: /etc/systemd/system/k8s-admin-backend.service.d
 backend_tls_dir: /etc/k8s-appliance/tls
 backend_db: kea
 k3s_agent_token_file: /var/lib/rancher/k3s/server/agent-token
+backend_k3s_dir: /etc/k8s-appliance/backend-k3s

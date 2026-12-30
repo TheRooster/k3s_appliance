@@ -70,6 +70,19 @@ check "the text has 3 lines in label order" "$(echo "$OUT" | grep -cE '^(ssh-ed2
 check "the first line is the key of alice with the label as comment" "$(echo "$OUT" | grep -c "^$(awk '{print $1" "$2}' "$TMP/one.pub") alice\$")" 1
 check "no other comment is in the text" "$(echo "$OUT" | grep -c '@test')" 0
 
+echo "=== pods and the internal network"
+# A pod off the host network leaves the worker with the worker's address too. The boot script drops its new
+# connections to the internal network, except the k3s API and the kubelets (security review finding 3).
+podnet() {
+  vm 1 "sudo k3s kubectl delete pod podnet --ignore-not-found >/dev/null; sudo k3s kubectl run podnet --image=busybox:1.36 --restart=Never --overrides='{\"spec\":{\"nodeName\":\"$WORKER\",\"restartPolicy\":\"Never\",\"containers\":[{\"name\":\"podnet\",\"image\":\"busybox:1.36\",\"command\":[\"sh\",\"-c\",\"wget -q -T 5 -O - http://$IA/ipxe/node?mac=$WMAC 2>&1 | grep -c bootstrap/; wget -q -T 5 -O - --no-check-certificate https://kubernetes.default.svc/version 2>&1 | grep -c 401; nslookup kubernetes.default.svc.cluster.local 2>&1 | grep -cw 10.43.0.1\"]}]}}' >/dev/null"
+  wait_until 90 "the pod ended" "[ \"\$(vm 1 'sudo k3s kubectl get pod podnet -o jsonpath={.status.phase}')\" = Succeeded ]" >/dev/null
+  vm 1 "sudo k3s kubectl logs podnet; sudo k3s kubectl delete pod podnet >/dev/null"
+}
+OUT=$(podnet)
+check "a pod gets no boot script of its node" "$(echo "$OUT" | sed -n 1p)" 0
+check "a pod reaches the k3s API" "$(echo "$OUT" | sed -n 2p)" 1
+check "a pod resolves cluster names" "$(echo "$OUT" | sed -n 3p)" 1
+
 echo "=== delete"
 check "delete alice" "$(call DELETE /api/ssh-keys/alice)" 204
 check "delete again" "$(call DELETE /api/ssh-keys/alice)" 404

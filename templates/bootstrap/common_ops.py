@@ -377,8 +377,33 @@ def write_fstab(mounts):
 # Kernel modules that k3s, kube-proxy and the CNI need. A missing one is skipped, because kernels
 # differ: some build these in, and a module a kernel lacks is not an error.
 K3S_MODULES = ["br_netfilter", "nf_conntrack", "nf_tables", "nft_compat", "nft_chain_nat", "nft_ct",
-               "nft_masq", "nft_counter", "ip_tables", "iptable_nat", "xt_conntrack", "xt_comment",
+               "nft_masq", "nft_counter", "ip_tables", "iptable_nat", "iptable_mangle", "xt_conntrack", "xt_comment",
                "xt_mark", "xt_MASQUERADE", "xt_nat", "vxlan"]
+
+
+POD_CHAIN = "K8S-APPLIANCE-PODS"
+
+
+def isolate_pods(internal_cidr, open_ports):
+    """Drop the connections that pods start to the internal network, except to open_ports. Without this, a pod
+    reaches the iPXE and bootstrap URLs of its own node, and the DHCP and TFTP servers of the admin nodes (security
+    review finding 3). The node itself is not affected: its own traffic does not pass FORWARD. The rules sit in the
+    mangle table, which runs before the filter rules that k3s, kube-proxy and flannel write."""
+    require_tool("iptables", "iptables")
+    if not DRY:
+        _load_kernel_modules()
+    ipt = ["iptables", "-w", "-t", "mangle"]
+    if _run(ipt + ["-n", "-L", POD_CHAIN], check=False).returncode != 0:
+        _run(ipt + ["-N", POD_CHAIN])
+    _run(ipt + ["-F", POD_CHAIN])
+    # Replies to connections that the admin nodes start, such as haproxy to a pod of a Service.
+    _run(ipt + ["-A", POD_CHAIN, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN"])
+    for port in open_ports:
+        _run(ipt + ["-A", POD_CHAIN, "-p", "tcp", "--dport", str(int(port)), "-j", "RETURN"])
+    _run(ipt + ["-A", POD_CHAIN, "-j", "DROP"])
+    jump = ["FORWARD", "-d", internal_cidr, "-j", POD_CHAIN]
+    if _run(ipt + ["-C"] + jump, check=False).returncode != 0:
+        _run(ipt + ["-I"] + jump)
 
 
 def _load_kernel_modules():
