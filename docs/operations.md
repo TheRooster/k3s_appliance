@@ -114,7 +114,8 @@ The appliance applies a manifest only when it is saved or deployed. A change mad
 until the next save or deploy. An object that an edit removes from the YAML stays in the cluster. Privileged pods,
 host networking, `hostPort`, `hostPath` volumes, added capabilities other than `NET_BIND_SERVICE`, `nodeName`,
 Service `externalIPs`, a toleration of the admin node taint (`node-role.kubernetes.io/control-plane`, or every
-taint), YAML anchors and `List` objects are refused, in pool apps and cluster apps alike. A manifest holds at most 50 objects and 256 KiB.
+taint), YAML anchors and `List` objects are refused, in pool apps and cluster apps alike. The cluster also
+refuses Service `externalIPs` made with kubectl (admission policy `appliance-no-external-ips`). A manifest holds at most 50 objects and 256 KiB.
 
 ## Load balancers
 

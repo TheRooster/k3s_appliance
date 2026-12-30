@@ -85,6 +85,10 @@ Fix: refuse `spec.externalIPs` in `manifest_rules` and in the join service's sec
 `ValidatingAdmissionPolicy` that refuses it cluster-wide (k3s 1.30 and later have the API). Set
 `require_auth=scram-sha-256` in every DSN, or `sslmode=verify-full` after finding 6.
 
+Status 2026-12-30: app manifests refuse `spec.externalIPs`, and the installer applies the
+ValidatingAdmissionPolicy `appliance-no-external-ips`, which refuses it for kubectl and controllers too. The DSN
+part moves to finding 6: `require_auth` needs libpq 16, and Rocky 9 ships libpq 13 and Debian 12 libpq 15.
+
 ### 3. A pod gets the k3s agent token
 
 Pod traffic to the internal network leaves the worker with the worker's address (flannel masquerade). The internal

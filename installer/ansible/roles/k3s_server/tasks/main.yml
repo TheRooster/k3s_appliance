@@ -141,3 +141,46 @@
   until: k3s_start is succeeded
   retries: 6
   delay: 20
+
+# kube-proxy sends traffic for each address in a Service's externalIPs to that Service, on every node, admin nodes
+# included (CVE-2020-8554, security review finding 2). The appliance has no use for the field, so the API refuses
+# it for every client: app manifests, kubectl and controllers alike.
+# kubectl apply reports this policy as configured on every run, so kubectl diff decides whether to apply.
+- name: Refuse Service externalIPs in the whole cluster
+  ansible.builtin.shell: |
+    set -e
+    f=$(mktemp); trap 'rm -f "$f"' EXIT
+    cat > "$f"
+    rc=0; {{ k3s_bin }} kubectl diff -f "$f" >/dev/null || rc=$?
+    [ "$rc" -le 1 ] || exit "$rc"
+    if [ "$rc" = 1 ]; then {{ k3s_bin }} kubectl apply -f "$f" >/dev/null; echo applied; fi
+  args:
+    stdin: |
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: ValidatingAdmissionPolicy
+      metadata: { name: appliance-no-external-ips }
+      spec:
+        failurePolicy: Fail
+        matchConstraints:
+          resourceRules:
+            - apiGroups: [""]
+              apiVersions: ["v1"]
+              operations: ["CREATE", "UPDATE"]
+              resources: ["services"]
+        validations:
+          - expression: "!has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0"
+            message: "spec.externalIPs is refused: it can take the traffic of any address on the nodes"
+      ---
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: ValidatingAdmissionPolicyBinding
+      metadata: { name: appliance-no-external-ips }
+      spec:
+        policyName: appliance-no-external-ips
+        validationActions: [Deny]
+  register: k3s_policy_apply
+  changed_when: "'applied' in k3s_policy_apply.stdout"
+  # The API answers some seconds after k3s starts.
+  until: k3s_policy_apply is succeeded
+  retries: 12
+  delay: 5
+  when: not ansible_check_mode

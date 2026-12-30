@@ -220,5 +220,13 @@ check "its manifests are gone" "$(sql "select count(*) from manifests where app 
 check "its objects are gone" "$(vm 1 'sudo k3s kubectl -n stack-ns get deploy,svc,pvc -o name | wc -l | tr -d " "')" 0
 check "its namespace stays" "$(vm 1 'sudo k3s kubectl get ns stack-ns -o name')" namespace/stack-ns
 check "the operation ended done" "$(sql "select state from node_ops where kind = 'delete_app' order by op_id desc limit 1")" done
+
+echo "=== externalIPs outside the apps"
+# The admission policy of the installer refuses the field for kubectl too, and lets a Service without it pass.
+XIP=$'apiVersion: v1\nkind: Service\nmetadata: {name: xip, namespace: default}\nspec:\n  ports: [{port: 80}]\n'
+check "kubectl may not set externalIPs" "$(printf '%s  externalIPs: [10.10.0.1]\n' "$XIP" | vm 1 'sudo k3s kubectl apply -f - 2>&1' | grep -c 'spec.externalIPs is refused')" 1
+check "kubectl may make the Service without them" "$(printf '%s' "$XIP" | vm 1 'sudo k3s kubectl apply -f - -o name')" service/xip
+check "nor add them later" "$(vm 1 "sudo k3s kubectl patch svc xip -p '{\"spec\":{\"externalIPs\":[\"10.10.0.1\"]}}' 2>&1" | grep -c 'spec.externalIPs is refused')" 1
+vm 1 'sudo k3s kubectl delete svc xip >/dev/null'
 cleanup
 echo "=== APPSTEST END"
