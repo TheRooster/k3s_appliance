@@ -69,8 +69,8 @@ function adminNodeCard(n, ops, last, status) {
 const JOIN_NOTE = { issued: "Run the join command on the new node.", requested: "Compare the fingerprint, then confirm.", confirmed: "Starts in a moment." };
 function joinCard(r, ops) {
   const op = ops.find((o) => o.node_id.startsWith("join " + r.join_id + " ")), act = el("div", "actions");
-  if (r.state === "requested") act.append(btn("Confirm", "primary", () => confirmJoin(r)));
-  if (r.state === "failed" && r.hostname) act.append(btn("Clean up", "", () => cleanupJoin(r, false), isOpen(op)), btn("Clean up (node is gone)", "danger", () => cleanupJoin(r, true), isOpen(op)));
+  if (r.state === "requested") act.append(btn("Confirm", "primary need-AdminNode-write", () => confirmJoin(r)));
+  if (r.state === "failed" && r.hostname) act.append(btn("Clean up", "need-AdminNode-write", () => cleanupJoin(r, false), isOpen(op)), btn("Clean up (node is gone)", "danger need-AdminNode-write", () => cleanupJoin(r, true), isOpen(op)));
   const text = r.message || r.progress || JOIN_NOTE[r.state] || "";
   return el("article", "admin join", el("div", "top", el("h3", "", r.hostname || "New admin node"), pill("join " + r.state, stateCls(r.state))),
     factList([["Address", r.address, "mono"], ["SSH host key", r.fingerprint, "mono"]]), el("p", "op" + (r.state === "failed" ? " err" : ""), text), ...opLine(op, "cleanup_join"), act);
@@ -88,7 +88,8 @@ const showTabs = poolTabs($("pool-tabs"), (list, pool) => put($("workers"), list
   [el("p", "note", pool ? "Pool " + pool + " has no worker." : "No worker yet. Set up a waiting node first.")]));
 
 async function load() {
-  const [admins, workers, pools, status] = await Promise.all([api("GET", "/api/admin-nodes"), api("GET", "/api/nodes"), api("GET", "/api/pools"), api("GET", "/api/status")]);
+  const [admins, workers, pools, status] = await Promise.all([readOr("AdminNode", "/api/admin-nodes", { nodes: [], joins: [], ops: [] }),
+    readOr("Node", "/api/nodes", { nodes: [], ops: [], discovery: {} }), readOr("Pool", "/api/pools", { pools: [] }), readOr("Status", "/api/status", EMPTY_STATUS)]);
   poolList = pools.pools; workerOps = workers.ops;
   const fresh = workers.nodes.filter(waiting);
   for (const id of [...selected]) if (!fresh.some((n) => n.node_id === id)) selected.delete(id);

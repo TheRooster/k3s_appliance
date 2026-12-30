@@ -82,7 +82,7 @@ def admin_api(monkeypatch):
     for name in ("INTERNAL_CIDR", "K3S_SERVER_URL", "K3S_AGENT_TOKEN"):
         monkeypatch.setenv(name, "x")
     monkeypatch.setattr(admin_join, "get_db", lambda: OneAdminDb())
-    monkeypatch.setattr(auth, "_session_now", lambda: 1.0)
+    monkeypatch.setattr(auth, "_session_now", lambda: (1.0, frozenset({("*", "*", "*")})))
     client = create_app().test_client()
     with client.session_transaction() as s:
         s["user"] = "admin"

@@ -1,5 +1,5 @@
 "use strict";
-let poolList = [];
+let poolList = [], namespaceList = [];
 
 const APP_STATE = { idle: "m", deploying: "a", deployed: "g", failed: "r", deleting: "a" };
 const MANIFEST_STATE = { applied: "g", invalid: "r", checking: "a", deleting: "a" };
@@ -22,8 +22,10 @@ function manifestTable(a, busy) {
   const table = el("table", "stack", el("thead", "", head), body);
   a.manifests.forEach((m, i) => {
     const act = td("", "acts");
-    act.append(btn("Edit", "", () => openManifest(a, m.name), busy), btn("Up", "", () => moveManifest(a, i, -1), busy || i === 0),
-      btn("Down", "", () => moveManifest(a, i, 1), busy || i === a.manifests.length - 1), btn("Delete", "danger", () => askDelete(a, m), busy));
+    if (can("App", "write", a.namespace)) {
+      act.append(btn("Edit", "", () => openManifest(a, m.name), busy), btn("Up", "", () => moveManifest(a, i, -1), busy || i === 0),
+        btn("Down", "", () => moveManifest(a, i, 1), busy || i === a.manifests.length - 1), btn("Delete", "danger", () => askDelete(a, m), busy));
+    }
     body.append(el("tr", "", td(String(i + 1)), td(m.name, "mono"), td(m.type), stateCell(m.state, MANIFEST_STATE, m.message), act));
   });
   finish(body, "No manifest yet.");
@@ -33,17 +35,17 @@ function manifestTable(a, busy) {
 function appRows(a, index) {
   const busy = pending(a), act = td("", "acts"), open = el("button", "open", el("span", "mono", a.name));
   const detail = el("tr", "detail"), cell = tdNode(manifestTable(a, busy)), id = "app-manifests-" + index;
-  cell.colSpan = 5; detail.id = id; detail.append(cell);
+  cell.colSpan = 6; detail.id = id; detail.append(cell);
   open.type = "button"; open.setAttribute("aria-controls", id);
   const draw = () => { detail.hidden = !opened.has(a.name); open.setAttribute("aria-expanded", String(!detail.hidden)); };
   open.onclick = () => { if (!opened.delete(a.name)) opened.add(a.name); draw(); };
   draw();
-  act.append(btn("Deploy", "", () => deployApp(a), busy || !a.manifests.length), btn("Add manifest", "", () => openManifest(a, null), busy),
-    btn("Delete", "danger", () => askDelete(a, null), busy));
+  if (can("App", "write", a.namespace)) act.append(btn("Deploy", "", () => deployApp(a), busy || !a.manifests.length), btn("Add manifest", "", () => openManifest(a, null), busy));
+  if (can("App", "delete", a.namespace)) act.append(btn("Delete", "danger", () => askDelete(a, null), busy));
   // A closed row still tells that one of its manifests failed.
   const count = td(String(a.manifests.length)), bad = a.manifests.filter((m) => m.state === "invalid").length;
   if (bad) count.append(" ", pill(bad + " invalid", "r"));
-  return [el("tr", "", tdNode(open), td(a.pool || "whole cluster"), stateCell(a.state, APP_STATE, a.message), count, act), detail];
+  return [el("tr", "", tdNode(open), td(a.namespace, "mono"), td(a.pool || "whole cluster"), stateCell(a.state, APP_STATE, a.message), count, act), detail];
 }
 
 async function loadApps() {
@@ -69,9 +71,8 @@ ${more || ""}  template:
 `;
 const job = (pad, app) => ["template:", "  spec:", "    restartPolicy: Never", "    containers:", "      - name: " + app,
   "        image: busybox:stable", '        command: ["echo", "done"]'].map((l) => pad + l + "\n").join("");
-// type: [label, short name, apiVersion, rest of the YAML]. PersistentVolume and Namespace have no namespace.
+// type: [label, short name, apiVersion, rest of the YAML]. The appliance puts every object in the app's namespace.
 const TYPES = {
-  Namespace: ["Namespace", "namespace", "v1", () => ""],
   PersistentVolume: ["Persistent volume (PV)", "pv", "v1", (app) => `spec:
   capacity: {storage: 10Gi}
   accessModes: [ReadWriteOnce]
@@ -113,8 +114,7 @@ const TYPES = {
 function template(type, app) {
   const [, , version, rest] = TYPES[type] || [];
   if (!version) return "";
-  const own = type === "Namespace" || type === "PersistentVolume" ? "" : "  namespace: " + app + "\n";
-  return "apiVersion: " + version + "\nkind: " + type + "\nmetadata:\n  name: " + app + "\n" + own + rest(app);
+  return "apiVersion: " + version + "\nkind: " + type + "\nmetadata:\n  name: " + app + "\n" + rest(app);
 }
 
 // appName() is the name for the templates, taken() the manifest names in use. A manifest that exists keeps its name.
@@ -148,7 +148,7 @@ function editor(appName, taken, type, manifest) {
   return { node, name, refill, value: () => ({ name: name.value.trim(), type: kind.value, content: text.value }) };
 }
 
-function hideForms() { for (const id of ["app-form", "manifest-form", "delete-form"]) $(id).hidden = true; }
+function hideForms() { for (const id of ["app-form", "manifest-form", "delete-form", "ns-form"]) $(id).hidden = true; }
 
 // ---- A new app with its manifests
 
@@ -173,18 +173,19 @@ function addDraft(type) {
 $("add-app").onclick = () => {
   hideForms(); const f = $("app-form"), sel = $("app-pool"); f.hidden = false; f.name.value = "";
   sel.replaceChildren(...[["", "whole cluster"], ...poolList.map((p) => [p.name, p.name])].map(([value, text]) => { const o = el("option", "", text); o.value = value; return o; }));
-  // The templates put their objects in a namespace with the name of the app, so that comes first.
-  drafts = []; $("new-manifests").replaceChildren(); addDraft("Namespace"); f.name.focus();
+  // Only the namespaces where the user may create apps.
+  $("app-namespace").replaceChildren(...namespaceList.filter((n) => !n.deleting && can("App", "write", n.name)).map((n) => { const o = el("option", "", n.name); o.value = n.name; return o; }));
+  drafts = []; $("new-manifests").replaceChildren(); addDraft("Deployment"); f.name.focus();
 };
 $("app-name").oninput = () => { for (const d of drafts) d.refill(); };
-$("new-manifest").onclick = () => { addDraft(drafts.length ? "Deployment" : "Namespace").box.scrollIntoView({ block: "nearest" }); };
+$("new-manifest").onclick = () => { addDraft("Deployment").box.scrollIntoView({ block: "nearest" }); };
 $("app-cancel").onclick = () => { $("app-form").hidden = true; };
 $("app-form").onsubmit = async (ev) => {
   ev.preventDefault(); say("");
   const f = ev.target, name = f.name.value.trim(), manifests = drafts.map((d) => d.value()), save = $("app-save");
   save.disabled = true;
   try {
-    await api("POST", "/api/apps", { name, pool: f.pool.value || null, manifests });
+    await api("POST", "/api/apps", { name, namespace: f.namespace.value, pool: f.pool.value || null, manifests });
     f.hidden = true; opened.add(name);
     say("App " + name + " created." + (manifests.length ? " Its manifests apply in order now." : ""), "ok"); await loadApps();
   } catch (e) { say(e.message, "err"); $("msg").scrollIntoView({ block: "nearest" }); }
@@ -208,7 +209,7 @@ async function openManifest(app, name) {
   say(""); let manifest = null;
   try { if (name) manifest = (await api("GET", url(app.name, name))).manifest; } catch (e) { say(e.message, "err"); return; }
   hideForms(); const f = $("manifest-form"); f.hidden = false;
-  const edit = editor(() => app.name, () => app.manifests.map((m) => m.name), app.manifests.length ? "Deployment" : "Namespace", manifest);
+  const edit = editor(() => app.name, () => app.manifests.map((m) => m.name), "Deployment", manifest);
   editing = { app: app.name, edit, taken: name ? [] : app.manifests.map((m) => m.name) };
   $("manifest-title").textContent = name ? "Manifest " + name + " of " + app.name : "New manifest of " + app.name;
   $("manifest-edit").replaceChildren(edit.node);
@@ -245,9 +246,39 @@ $("delete-form").onsubmit = async (ev) => {
   } catch (e) { say(e.message, "err"); }
 };
 
+// ---- Namespaces. An app runs in one, and several apps can share one. A namespace with apps cannot be deleted.
+async function loadNamespaces() {
+  if (!can("Namespace", "read")) return;
+  namespaceList = (await api("GET", "/api/namespaces")).namespaces;
+  const body = $("namespaces"); body.replaceChildren();
+  for (const n of namespaceList) {
+    const act = td("", "acts");
+    if (!n.builtin && can("Namespace", "delete", n.name)) act.append(btn("Delete", "danger", () => deleteNamespace(n), n.deleting || n.apps.length > 0));
+    body.append(el("tr", "", td(n.name, "mono"), td(n.apps.join(", ")), td(n.builtin ? "built in" : n.created_by),
+      n.deleting ? tdNode(pill("deleting", "a")) : td(""), act));
+  }
+  finish(body, "No namespace.");
+}
+$("add-ns").onclick = () => { hideForms(); $("ns-form").reset(); $("ns-form").hidden = false; $("ns-form").name.focus(); };
+$("ns-cancel").onclick = () => { $("ns-form").hidden = true; };
+$("ns-form").onsubmit = async (ev) => {
+  ev.preventDefault(); say("");
+  try {
+    await api("POST", "/api/namespaces", { name: ev.target.name.value.trim() });
+    ev.target.hidden = true; say("Namespace " + ev.target.name.value.trim() + " added. It is created in the cluster with the first manifest of an app in it.", "ok");
+    await loadNamespaces();
+  } catch (e) { say(e.message, "err"); }
+};
+async function deleteNamespace(n) {
+  say("");
+  if (!confirm("Delete namespace " + n.name + "?\nEverything left in it in the cluster is deleted too.")) return;
+  try { await api("DELETE", "/api/namespaces/" + encodeURIComponent(n.name)); say("Namespace " + n.name + " is being deleted", "ok"); await loadNamespaces(); }
+  catch (e) { say(e.message, "err"); }
+}
+
 async function load() {
-  poolList = (await api("GET", "/api/pools")).pools;
-  await loadApps();
+  poolList = can("Pool", "read") ? (await api("GET", "/api/pools")).pools : [];
+  await Promise.all([loadNamespaces(), can("App", "read") && loadApps()]);
 }
 
 start(load);

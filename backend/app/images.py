@@ -28,6 +28,7 @@ from appliance_common import IMAGE_CHANNEL, kernel_args, node_id
 from . import audit
 from .db import get_db
 from .ipxe import IMAGE_FILE, discovery_image
+from .permissions import requires
 from .pools import ARCHES, LIVE_SECONDS
 from .validate import Invalid
 
@@ -179,6 +180,7 @@ def _row(r):
 
 
 @bp.get("")
+@requires("Image", "read")
 def list_images():
     db = get_db()
     with db, db.cursor() as cur:
@@ -200,6 +202,7 @@ def list_images():
 
 
 @bp.post("")
+@requires("Image", "write")
 def create_image():
     try:
         image = parse_image(request.get_json(silent=True))
@@ -226,6 +229,7 @@ def create_image():
 
 
 @bp.put("/<int:image_id>/files/<arch>/<role>")
+@requires("Image", "write")
 def upload_chunk(image_id, arch, role):
     """Appends the body at offset, which must be the size staged so far. A client that lost an answer sends the
     chunk again and gets 409 with the offset to go on from."""
@@ -273,6 +277,7 @@ def upload_chunk(image_id, arch, role):
 
 
 @bp.post("/<int:image_id>/finish")
+@requires("Image", "write")
 def finish_image(image_id):
     """Checks every file, then moves it into place and sets the state ready. A file that was moved already is
     checked where it is, so a finish that failed after the moves can run again."""
@@ -314,6 +319,7 @@ def finish_image(image_id):
 
 
 @bp.delete("/<int:image_id>")
+@requires("Image", "delete")
 def delete_image(image_id):
     db = get_db()
     with db, db.cursor() as cur:

@@ -50,7 +50,7 @@ def client(monkeypatch, db):
         monkeypatch.setenv(name, "x")
     monkeypatch.setattr(audit, "get_db", lambda: db)
     monkeypatch.setattr(auth, "get_db", lambda: db)
-    monkeypatch.setattr(auth, "_session_now", lambda: 1.0)
+    monkeypatch.setattr(auth, "_session_now", lambda: (1.0, frozenset({("*", "*", "*")})))
     app = create_app()
     app.add_url_rule("/api/test/<thing>", "test_thing", lambda thing: ("", int(thing)),
                      methods=["GET", "POST", "PUT", "DELETE"])

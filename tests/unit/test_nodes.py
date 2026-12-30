@@ -172,7 +172,7 @@ def node_api(monkeypatch):
         monkeypatch.setenv(name, "x")
     db = OneNodeDb()
     monkeypatch.setattr(nodes, "get_db", lambda: db)
-    monkeypatch.setattr(auth, "_session_now", lambda: 1.0)
+    monkeypatch.setattr(auth, "_session_now", lambda: (1.0, frozenset({("*", "*", "*")})))
     client = create_app().test_client()
     with client.session_transaction() as s:
         s["user"] = "admin"

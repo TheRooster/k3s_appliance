@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run only the web UI on this machine, with demo data. No VM, no root, no cluster.
-#   testenv/ui/devui.sh            start on http://localhost:8080/ui/ (user admin, password appliance)
+#   testenv/ui/devui.sh            start on http://localhost:8080/ui/ (user admin, or deployer with the apps role only;
+#                                  password appliance)
 #   testenv/ui/devui.sh --reset    the same, after the demo data is made anew
 # UI_PORT and PG_PORT change the ports. Everything it installs or writes is in testenv/.state/ui.
 # Postgres comes from PG_BIN, from the PATH, from Ubuntu or Debian packages unpacked into the state directory, or

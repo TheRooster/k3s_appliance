@@ -200,7 +200,7 @@ def api(monkeypatch, tmp_path):
     db = Db()
     monkeypatch.setattr(images, "get_db", lambda: db)
     monkeypatch.setattr(pools, "get_db", lambda: db)
-    monkeypatch.setattr(auth, "_session_now", lambda: 1.0)
+    monkeypatch.setattr(auth, "_session_now", lambda: (1.0, frozenset({("*", "*", "*")})))
     monkeypatch.setattr(images, "node_id", lambda: "admin1")
     client = create_app().test_client()
     with client.session_transaction() as s:

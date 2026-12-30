@@ -7,6 +7,7 @@ from flask import Blueprint, current_app, jsonify
 from appliance_common import node_id
 
 from .db import get_db
+from .permissions import requires
 
 bp = Blueprint("status", __name__, url_prefix="/api/status")
 
@@ -47,6 +48,7 @@ def serving_node():
 
 
 @bp.get("")
+@requires("Status", "read")
 def status():
     """Node and app counts per pool, the apps of the whole cluster, the last result of each config reconciler on
     each admin node, the state of the services and the database of each admin node, and the holders of the shared

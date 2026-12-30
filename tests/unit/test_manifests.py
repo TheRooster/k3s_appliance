@@ -159,21 +159,29 @@ def test_the_input_is_not_changed_by_rendering():
     assert "nodeSelector" not in docs[0]["spec"]["template"]["spec"]
 
 
-def test_dry_run_groups_split_off_the_objects_of_a_new_namespace():
+def test_every_namespaced_object_goes_in_the_namespace_of_the_app():
     from appliance_common import manifest_rules as rules
-    text = ("apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n---\n"
-            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, namespace: shop}\n---\n"
-            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: b, namespace: kube-system}\n---\n"
-            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c}\n")
-    server, client = rules.dry_run_groups(text)
-    assert [d["metadata"]["name"] for d in yaml.safe_load_all(server)] == ["shop", "b", "c"]
-    assert [d["metadata"]["name"] for d in yaml.safe_load_all(client)] == ["a"]
+    text = ("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n---\n"
+            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: b, namespace: shop}\n---\n"
+            "apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: pv}\n")
+    docs = list(yaml.safe_load_all(rules.render(text, None, "web", "shop")))
+    assert [d["metadata"].get("namespace") for d in docs] == ["shop", "shop", None]
 
 
-def test_dry_run_groups_without_a_new_namespace_send_everything_to_the_server():
+@pytest.mark.parametrize("text,message", [
+    ("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, namespace: kube-system}\n", "go in namespace shop"),
+    ("apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n", "set on the Apps page"),
+])
+def test_another_namespace_and_kind_namespace_are_refused(text, message):
     from appliance_common import manifest_rules as rules
-    server, client = rules.dry_run_groups(DEPLOY)
-    assert client == "" and "Deployment" in server
+    with pytest.raises(rules.ManifestError, match=message):
+        rules.render(text, None, "web", "shop")
+
+
+def test_kinds_lists_each_kind_once():
+    from appliance_common import manifest_rules as rules
+    assert rules.kinds(DEPLOY + "---\n" + DEPLOY) == {"Deployment"}
+    assert rules.kinds("a: [") == set()
 
 
 def test_wait_targets_list_workloads_and_claims():
@@ -191,6 +199,7 @@ def test_wait_targets_list_workloads_and_claims():
 
 
 NS = "apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n"
+CFG = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg}\n"
 
 
 def test_the_type_must_be_a_kind_in_the_yaml():
@@ -212,8 +221,9 @@ def test_without_a_type_it_is_the_kind_that_all_objects_share():
 
 
 def test_the_manifests_of_a_new_app_keep_their_order():
-    items = [{"name": "ns", "type": "Namespace", "content": NS}, {"name": "web", "content": DEPLOY}]
-    assert manifests.parse_new(items, "rack", "shop") == [("ns", "Namespace", NS), ("web", "Deployment", DEPLOY)]
+    items = [{"name": "cfg", "type": "ConfigMap", "content": CFG}, {"name": "web", "content": DEPLOY}]
+    assert manifests.parse_new(items, "rack", "shop", "shop") == [("cfg", "ConfigMap", CFG),
+                                                                  ("web", "Deployment", DEPLOY)]
     assert manifests.parse_new([], None, "shop") == []
 
 

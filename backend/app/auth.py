@@ -7,13 +7,18 @@ comes first. Logout, and a password change with create_user, end every session o
 both set admin_users.sessions_valid_after, and a session that started before it is refused. A password change on
 the Admin page (users.change_password) ends every other session of the user.
 A client address with MAX_FAILURES failed logins for one username in the last FAILURE_MINUTES
-gets 429 until the count drops. The external nginx also limits login posts per client address."""
+gets 429 until the count drops. The external nginx also limits login posts per client address.
+
+Each route declares the permission it needs (permissions.requires), and a route without one needs (*, *). guard_api
+loads the grants of the user at every request, so a change of roles applies at the user's next request."""
 import ipaddress
 
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, current_app, g, jsonify, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from . import permissions
 from .db import get_db
+from .permissions import requires
 
 bp = Blueprint("api", __name__, url_prefix="/api")
 
@@ -26,14 +31,21 @@ FAILURE_MINUTES = 15
 _DUMMY = generate_password_hash("not a real password")
 
 
+def needed_permission():
+    """(object, action) that the route of the request declares, (None, None) for every signed-in user, or (*, *)."""
+    view = current_app.view_functions.get(request.endpoint)
+    return getattr(view, "permission", ("*", "*"))
+
+
 def _session_now():
-    """The database time when the session is still valid, else None. Every time of a session comes from
-    that one clock, so the clocks of the admin nodes do not matter."""
+    """(database time, grants of the user) when the session is still valid, else None. Every time of a session
+    comes from that one clock, so the clocks of the admin nodes do not matter."""
     db = get_db()
     with db, db.cursor() as cur:
         cur.execute("SELECT extract(epoch FROM now()), extract(epoch FROM sessions_valid_after) "
                     "FROM admin_users WHERE username = %s", (session["user"],))
         row = cur.fetchone()
+        grants = permissions.load(cur, session["user"]) if row else None
     if row is None:
         return None
     now, valid_after = float(row[0]), row[1]
@@ -42,7 +54,7 @@ def _session_now():
         return None
     if valid_after is not None and login_at < float(valid_after):
         return None
-    return now
+    return now, grants
 
 
 def same_origin():
@@ -62,11 +74,14 @@ def guard_api():
         return None
     if "user" not in session:
         return jsonify(error="authentication required"), 401
-    now = _session_now()
-    if now is None:
+    valid = _session_now()
+    if valid is None:
         session.clear()
         return jsonify(error="session expired, sign in again"), 401
-    session["seen_at"] = now
+    session["seen_at"], g.grants = valid
+    obj, action = needed_permission()
+    if obj is not None and not permissions.covers(g.grants, obj, action):
+        return jsonify(error="this needs %s %s" % (action, obj)), 403
     return None
 
 
@@ -120,10 +135,11 @@ def login():
     session["user"] = username
     session["login_at"] = session["seen_at"] = float(row[1])
     session.permanent = True
-    return jsonify(user=username)
+    return _me(username)
 
 
 @bp.post("/logout")
+@requires(None, None)
 def logout():
     db = get_db()
     with db, db.cursor() as cur:
@@ -132,11 +148,23 @@ def logout():
     return jsonify(ok=True)
 
 
+def _me(username):
+    """The user, their roles and their grants, for the UI to hide what they may not use."""
+    db = get_db()
+    with db, db.cursor() as cur:
+        cur.execute("SELECT role FROM user_roles WHERE username = %s ORDER BY role", (username,))
+        roles = [r[0] for r in cur.fetchall()]
+        grants = permissions.load(cur, username)
+    return jsonify(user=username, roles=roles, grants=permissions.as_list(grants))
+
+
 @bp.get("/me")
+@requires(None, None)
 def me():
-    return jsonify(user=session["user"])
+    return _me(session["user"])
 
 
 @bp.route("/<path:_rest>", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+@requires(None, None)
 def not_found(_rest):
     return jsonify(error="not found"), 404

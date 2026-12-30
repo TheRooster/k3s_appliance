@@ -1,5 +1,6 @@
-"""Create or update an admin UI user. Usage: ADMIN_PASSWORD=... python3 -m app.create_user USERNAME
-The password comes from the environment so it never appears in the process list."""
+"""Create or update an admin UI user with role admin. Usage: ADMIN_PASSWORD=... python3 -m app.create_user USERNAME
+The password comes from the environment so it never appears in the process list. An existing user keeps their
+roles and gets admin added."""
 import os
 import sys
 
@@ -21,6 +22,7 @@ def main():
                ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash,
                                                  sessions_valid_after = now()""",
             (username, generate_password_hash(password)))
+        cur.execute("INSERT INTO user_roles (username, role) VALUES (%s, 'admin') ON CONFLICT DO NOTHING", (username,))
     print("admin user %s stored" % username)
 
 

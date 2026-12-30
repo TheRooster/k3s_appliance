@@ -4,11 +4,13 @@ the apps. Every route needs a session."""
 from flask import Blueprint, jsonify
 
 from .db import get_db
+from .permissions import requires
 
 bp = Blueprint("loadbalancers", __name__, url_prefix="/api/load-balancers")
 
 
 @bp.get("")
+@requires("LoadBalancer", "read")
 def list_load_balancers():
     """Every LoadBalancer Service that the controller has seen, with its listeners, and the last haproxy apply
     result of each admin node."""

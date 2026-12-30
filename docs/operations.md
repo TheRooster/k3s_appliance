@@ -20,16 +20,43 @@ and the backup script refuses to run when a backup would leave less than 10% fre
 
 ## Users
 
-The install creates the first admin UI user from `ADMIN_USER` and `ADMIN_PASSWORD`. Every user can do everything in
-the UI and the API. On the Admin page, under Users, a user adds another user, deletes another user, and changes
-their own password. A password needs 8 to 1024 characters. Nobody can delete their own account, so 1 user always
-stays.
+The install creates the first admin UI user from `ADMIN_USER` and `ADMIN_PASSWORD`, with the role admin. A user
+holds 1 or more roles, and a role holds permissions. A permission is an action on an object, with a scope:
 
-A deleted user is signed out at their next request. A password change signs the user out of every other session.
+- **Actions.** read, write and delete. Write covers creating and changing, including deploy, reboot and assign.
+- **Objects.** Node, AdminNode, Pool, Image, Namespace, App, SSHKey, User, Role, Audit, Status and LoadBalancer.
+  App.<Kind> covers the manifests that hold objects of one kind, such as App.Secret or App.ClusterRoleBinding, and
+  App.Other covers every kind not listed.
+- **Scope.** All objects, or the named pools or namespaces. A Pool takes its own name. A Node takes the name of its
+  pool, and a node without a pool is seen by any Node read. Namespace, App and App.<Kind> take the namespace.
+
+The API refuses a request without the permission with 403, and the UI hides its page, panel or button. A list
+shows only the objects in scope. The appliance comes with 4 roles:
+
+| Role | Permissions |
+|---|---|
+| admin | every action on every object. Cannot be changed or deleted |
+| apps | read everything. write and delete on App, Namespace and the namespaced App kinds. No ClusterRole, ClusterRoleBinding, PersistentVolume or Other |
+| workers | read everything but App.Secret. write and delete on Node, Pool and Image |
+| viewer | read everything but App.Secret |
+
+Under **Roles** on the Admin page, a user with Role write makes a role from a grid: one row per object, a box per
+action, and a scope field that takes pool or namespace names split by commas. A user gives, takes away or deletes
+only roles whose permissions they hold, as wide as they hold them. So a user cannot give anyone more than they
+have. Under **Users**, a user with User write adds a user with roles, sets the roles of a user, and deletes
+another user. A password needs 8 to 1024 characters. Nobody deletes their own account or takes the admin role from
+themselves, so 1 admin always stays. Every user can change their own password.
+
+A workers user can still reach full control through a worker image (finding 3 of
+`specs/security-review-2026-12-29.md`). An apps user can not bind a ClusterRole or make cluster wide objects, and
+every object of an app goes in the namespace of the app (finding 1). Give App.ClusterRoleBinding, App.Other and
+Image write only to people you would trust with admin.
+
+A change of roles or of a role applies at the user's next request, and a deleted user is signed out then. A password change signs the user out of every other session.
 A wrong current password counts as a failed login: 20 in 15 minutes from one address block the user from that
 address until the count drops.
 
-When the last password is lost, set a new one on an admin node. The command asks for the password, so it stays
+When the last admin password is lost, set a new one on an admin node. The command also gives that user the admin role. The command asks for the password, so it stays
 out of the shell history and the process list:
 
 ```
@@ -53,14 +80,21 @@ Each pool boots one image version. [Worker images](worker-images.md) covers uplo
 
 ## Apps and manifests
 
-An app holds the Kubernetes YAML of one deployment as manifests in a set order, for example a namespace, a
-volume claim, a deployment and a service. Manage apps on the apps page, `/ui/apps/`. The pool of an app is set
-when the app is created, and the appliance adds `nodeSelector: appliance/pool: <pool>` to every pod template of
-the app. An app with no pool applies to the whole cluster.
+An app holds the Kubernetes YAML of one deployment as manifests in a set order, for example a volume claim, a
+deployment and a service. Manage apps on the apps page, `/ui/apps/`. The namespace and the pool of an app are set
+when the app is created. The appliance adds `nodeSelector: appliance/pool: <pool>` to every pod template of the
+app, and an app with no pool applies to the whole cluster.
 
-- **Add an app.** The form takes the name, the pool and any number of manifests. **Create and deploy** stores them
-  together and applies them in order. If one is refused, nothing is stored. The first manifest is a namespace with the
-  name of the app, because the templates put their objects there. Remove it if the app uses another namespace.
+- **Namespaces.** The Namespaces panel of the apps page adds and deletes namespaces. `default` is built in. Names
+  that start with `kube-` are refused. Several apps can share a namespace. The appliance creates the namespace in
+  the cluster before it applies a manifest of an app in it, and puts every namespaced object of the app there. A
+  manifest of kind Namespace, or an object that names another namespace, is refused. Deleting an app keeps its
+  namespace. A namespace that no app uses can be deleted, and the join service then deletes it in the cluster with
+  everything left in it.
+  The upgrade to this build turns each Namespace manifest into a namespace and gives each app the namespace of its
+  objects, or `default`. An app whose objects were in several namespaces gets a message on the apps page.
+- **Add an app.** The form takes the name, the namespace, the pool and any number of manifests. **Create and
+  deploy** stores them together and applies them in order. If one is refused, nothing is stored.
 - **Type.** Each manifest has a type, such as `Deployment`, `Service` or `PersistentVolumeClaim`. Choosing a type fills
   in a template. The YAML must hold at least one object of that kind. `Other` takes any YAML.
 - **Expand.** Click the name of an app to see its manifests, one line each.
@@ -73,8 +107,8 @@ the app. An app with no pool applies to the whole cluster.
   their state, which is `saved` for one that was never applied.
 - **Order.** The Up and Down buttons change the step of a manifest. A step change applies nothing.
 - **Delete.** Without the checkbox, the rows go and the objects stay in the cluster. With it, the join service
-  runs `kubectl delete` for the manifests in reverse order, so the deployment goes before its claim and the
-  namespace goes last. A failed delete keeps the rows, and the same delete can run again.
+  runs `kubectl delete` for the manifests in reverse order, so the deployment goes before its claim. The namespace
+  stays. A failed delete keeps the rows, and the same delete can run again.
 
 The appliance applies a manifest only when it is saved or deployed. A change made in the cluster by hand stays
 until the next save or deploy. An object that an edit removes from the YAML stays in the cluster. Privileged pods,

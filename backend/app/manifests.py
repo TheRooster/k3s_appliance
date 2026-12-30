@@ -1,5 +1,6 @@
-"""Checks of one manifest of an app (feature roadmap 4, specs/manifests-plan.md). The appliance refuses unsafe pods
-and adds the pool nodeSelector of the app to every pod template. The routes are in apps.py. No database here."""
+"""Checks of one manifest of an app (feature roadmap 4, specs/manifests-plan.md). The appliance refuses unsafe pods,
+adds the pool nodeSelector of the app to every pod template and puts every namespaced object in the app's namespace.
+The routes are in apps.py. No database here."""
 import re
 
 from appliance_common import manifest_rules as rules
@@ -10,7 +11,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$")
 MAX_BYTES = rules.MAX_BYTES
 MAX_NEW = 50
 # What a manifest can be about. The apps page has a template for each.
-TYPES = ("Namespace", "PersistentVolume", "PersistentVolumeClaim", "ConfigMap", "Secret", "Service", "Ingress",
+TYPES = ("PersistentVolume", "PersistentVolumeClaim", "ConfigMap", "Secret", "Service", "Ingress",
          "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob")
 OTHER = "Other"
 
@@ -22,10 +23,10 @@ def parse_documents(text):
         raise Invalid(str(exc)) from None
 
 
-def render(text, pool, app=None):
+def render(text, pool, app=None, namespace=None):
     """Check text and return the YAML the cluster receives. Raises Invalid."""
     try:
-        return rules.render(text, pool, app)
+        return rules.render(text, pool, app, namespace)
     except rules.ManifestError as exc:
         raise Invalid(str(exc)) from None
 
@@ -35,12 +36,12 @@ def check_name(name, what="manifest"):
         raise Invalid("a %s name is 1 to 50 characters: lowercase letters, digits and dashes" % what)
 
 
-def parse_content(name, body, pool, app=None):
-    """The YAML text of a PUT body for the manifest name of an app in pool, or raise Invalid."""
+def parse_content(name, body, pool, app=None, namespace=None):
+    """The YAML text of a PUT body for the manifest name of an app in pool and namespace, or raise Invalid."""
     check_name(name)
     if not isinstance(body, dict) or not isinstance(body.get("content"), str):
         raise Invalid("content is required")
-    render(body["content"], pool, app)
+    render(body["content"], pool, app, namespace)
     return body["content"]
 
 
@@ -65,7 +66,7 @@ def parse_type(body):
     return manifest_type(body["content"], want)
 
 
-def parse_new(items, pool, app):
+def parse_new(items, pool, app, namespace=None):
     """The manifests of a new app as a list of (name, type, content) in deploy order, or raise Invalid. The message
     names the manifest."""
     if not isinstance(items, list) or not all(isinstance(m, dict) for m in items):
@@ -78,7 +79,7 @@ def parse_new(items, pool, app):
         if not isinstance(name, str):
             raise Invalid("manifest %d needs a name" % number)
         try:
-            content = parse_content(name, item, pool, app)
+            content = parse_content(name, item, pool, app, namespace)
             kind = parse_type(item)
         except Invalid as exc:
             raise Invalid("manifest %s: %s" % (name or number, exc)) from None

@@ -52,8 +52,9 @@ const showTabs = poolTabs($("pool-tabs"), (list, pool, moved) => {
 
 async function load() {
   const [admins, workers, status, lbs, { apps }] = await Promise.all([
-    api("GET", "/api/admin-nodes"), api("GET", "/api/nodes"), api("GET", "/api/status"), api("GET", "/api/load-balancers"),
-    api("GET", "/api/apps")]);
+    readOr("AdminNode", "/api/admin-nodes", { nodes: [], joins: [], ops: [] }), readOr("Node", "/api/nodes", { nodes: [], ops: [] }),
+    readOr("Status", "/api/status", EMPTY_STATUS), readOr("LoadBalancer", "/api/load-balancers", { services: [], haproxy: {} }),
+    readOr("App", "/api/apps", { apps: [] })]);
 
   $("admins").replaceChildren(...admins.nodes.map((n) => adminStatusCard(n, status)));
 

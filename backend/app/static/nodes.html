@@ -19,7 +19,7 @@
     <div class="bulk" id="bulk">
       <label><input type="checkbox" id="pick-all"> Select all</label>
       <label>Pool <select id="bulk-pool"></select></label>
-      <button id="bulk-assign" disabled>Assign pool</button>
+      <button id="bulk-assign" class="need-Node-write" disabled>Assign pool</button>
       <small>Sets the pool's suggested mounts and the next hostname. The node boots the pool's image. Reboot each node afterwards.</small>
     </div>
     <div class="grid" id="waiting"></div>
@@ -40,7 +40,7 @@
   </section>
 
   <section class="panel" id="tab-admins" role="tabpanel" hidden>
-    <div class="head"><h2>Admin nodes</h2><button id="add-admin" class="act primary">Add admin node</button></div>
+    <div class="head"><h2>Admin nodes</h2><button id="add-admin" class="act primary need-AdminNode-write">Add admin node</button></div>
     <div class="cmd" id="join-cmd" hidden>
       Run this command as root on the new node, from the repository directory. It expires at <span id="join-exp" class="when"></span>.
       <pre id="join-text"></pre>

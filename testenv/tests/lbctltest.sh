@@ -19,7 +19,6 @@ cfgsum() { vm 1 "sudo sha256sum /etc/haproxy/haproxy.cfg | cut -c1-16"; }
 LOCKID=$((0x4C4243))  # the key of the advisory lock, "LBC"
 POOLRE='^192\.168\.105\.24[1-6]$'
 
-NS=$'apiVersion: v1\nkind: Namespace\nmetadata: {name: lbtest}\n'
 WEB='apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: lbtest}
@@ -44,7 +43,7 @@ service() { # NAME PORT[,PORT...] [ANNOTATION LINE]: a Service of type LoadBalan
 cleanup() {
   call DELETE "/api/apps/lbweb2?objects=true" >/dev/null; call DELETE "/api/apps/lbweb?objects=true" >/dev/null
   wait_until 120 "no operation is open" "[ \"\$(sql \"select count(*) from node_ops where kind in ('apply_manifest', 'delete_manifest', 'deploy_app', 'delete_app') and state in ('requested', 'running')\")\" = 0 ]" >/dev/null
-  sql "delete from manifests where app in ('lbweb', 'lbweb2'); delete from apps where name in ('lbweb', 'lbweb2')" >/dev/null
+  sql "delete from manifests where app in ('lbweb', 'lbweb2'); delete from apps where name in ('lbweb', 'lbweb2'); delete from namespaces where name = 'lbtest'" >/dev/null
   vm 1 "sudo k3s kubectl delete ns lbtest --ignore-not-found --wait=false" >/dev/null
   wait_until 180 "namespace lbtest gone" "! vm 1 'sudo k3s kubectl get ns lbtest -o name'" >/dev/null
 }
@@ -64,8 +63,9 @@ wait_until 60 "one leader holds the lock" "[ \"\$(sql \"select count(*) from pg_
 BASE=$(cfgsum)
 
 echo "=== a Service on one port"
-check "the app" "$(call POST /api/apps '{"name": "lbweb", "pool": null}')" 201
-for pair in "1-ns:$NS" "2-web:$WEB" "3-web:$(service web 9000)" "4-multi:$(service multi 15432,19187)"; do
+check "the namespace" "$(call POST /api/namespaces '{"name": "lbtest"}')" 201
+check "the app" "$(call POST /api/apps '{"name": "lbweb", "namespace": "lbtest", "pool": null}')" 201
+for pair in "2-web:$WEB" "3-web:$(service web 9000)" "4-multi:$(service multi 15432,19187)"; do
   call PUT "/api/apps/lbweb/manifests/${pair%%:*}" "$(body "${pair#*:}")" >/dev/null
   wait_state lbweb "${pair%%:*}" applied
 done
@@ -118,7 +118,7 @@ wait_until 90 "ssh is refused" "[ \"\$(lbstate ssh)\" = 'refused PortReserved' ]
 check "no ingress on it" "$(svcip ssh)" ""
 check "an Event gives the reason" "$(kc "get events --field-selector involvedObject.name=ssh,reason=PortReserved -o name" | wc -l | tr -d ' ')" 1
 check "the haproxy file is unchanged" "$(cfgsum)" "$AFTER"
-check "a second app" "$(call POST /api/apps '{"name": "lbweb2", "pool": null}')" 201
+check "a second app" "$(call POST /api/apps '{"name": "lbweb2", "namespace": "lbtest", "pool": null}')" 201
 check "the same port on the same address" "$(call PUT /api/apps/lbweb2/manifests/1-dup "$(body "$(service dup 9000 "appliance.io/address: \"$IP\"")")")" 200
 wait_state lbweb2 1-dup applied
 wait_until 90 "dup is refused" "[ \"\$(lbstate dup)\" = 'refused PortInUse' ]"

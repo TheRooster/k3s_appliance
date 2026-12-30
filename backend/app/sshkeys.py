@@ -13,6 +13,7 @@ import psycopg2.errors
 from flask import Blueprint, jsonify, request, session
 
 from .db import get_db
+from .permissions import requires
 from .validate import Invalid
 
 bp = Blueprint("sshkeys", __name__, url_prefix="/api/ssh-keys")
@@ -93,6 +94,7 @@ def _key(row):
 
 
 @bp.get("")
+@requires("SSHKey", "read")
 def list_keys():
     db = get_db()
     with db, db.cursor() as cur:
@@ -101,6 +103,7 @@ def list_keys():
 
 
 @bp.post("")
+@requires("SSHKey", "write")
 def add_key():
     body = request.get_json(silent=True)
     try:
@@ -133,6 +136,7 @@ def add_key():
 
 
 @bp.delete("/<label>")
+@requires("SSHKey", "delete")
 def delete_key(label):
     db = get_db()
     with db, db.cursor() as cur:

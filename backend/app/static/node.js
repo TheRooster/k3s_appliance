@@ -100,8 +100,8 @@ async function load() {
   // start() treats a failed load as signed out, so an unknown node only shows a message.
   let got;
   try {
-    got = adminId ? await Promise.all([api("GET", "/api/admin-nodes/" + encodeURIComponent(id)), api("GET", "/api/status")])
-      : await Promise.all([api("GET", "/api/nodes/" + encodeURIComponent(id)), api("GET", "/api/pools").then((r) => r.pools)]);
+    got = adminId ? await Promise.all([api("GET", "/api/admin-nodes/" + encodeURIComponent(id)), readOr("Status", "/api/status", EMPTY_STATUS)])
+      : await Promise.all([api("GET", "/api/nodes/" + encodeURIComponent(id)), readOr("Pool", "/api/pools", { pools: [] }).then((r) => r.pools)]);
   } catch (e) {
     if (e.message === "sign in again") throw e;
     say(e.message === "unknown node" || e.message === "unknown admin node" ? "No node has this id. A removed node has no record." : e.message, "err");

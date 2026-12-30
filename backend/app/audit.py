@@ -16,6 +16,7 @@ from flask import Blueprint, g, jsonify, request, session
 from psycopg2.extras import Json
 
 from .db import get_db
+from .permissions import requires
 
 bp = Blueprint("audit", __name__, url_prefix="/api")
 log = logging.getLogger(__name__)
@@ -25,7 +26,7 @@ OWN_ROWS = {"images.create_image", "images.finish_image", "images.delete_image",
             "images.upload_chunk", "api.not_found"}
 # Body fields that name what changed. Passwords, tokens and key text stay out.
 BODY_FIELDS = ("name", "username", "label", "hostname", "pool", "pools", "nodes", "node_ids", "force", "image_id",
-               "order", "boot_mode", "labels", "taints")
+               "order", "boot_mode", "labels", "taints", "roles", "namespace", "grants")
 # A label for each route, so the list reads as actions. A new route gets its method and rule.
 ACTIONS = {
     "api.login": "sign in", "api.logout": "sign out",
@@ -38,7 +39,10 @@ ACTIONS = {
     "nodes.reboot": "reboot worker", "nodes.assign_pool": "assign workers to a pool",
     "pools.create_pool": "create pool", "pools.edit_pool": "edit pool", "pools.delete_pool": "delete pool",
     "sshkeys.add_key": "add SSH key", "sshkeys.delete_key": "delete SSH key",
-    "users.add_user": "add user", "users.delete_user": "delete user", "users.change_password": "change password",
+    "users.add_user": "add user", "users.delete_user": "delete user", "users.set_roles": "change user roles",
+    "users.change_password": "change password",
+    "roles.create_role": "create role", "roles.edit_role": "edit role", "roles.delete_role": "delete role",
+    "namespaces.create_namespace": "create namespace", "namespaces.delete_namespace": "delete namespace",
 }
 CHANGES = ("POST", "PUT", "PATCH", "DELETE")
 
@@ -81,6 +85,7 @@ def after_request(resp):
 
 
 @bp.get("/audit")
+@requires("Audit", "read")
 def list_audit():
     """?limit=N (1 to 500, default 100), ?before=ID for the page after, ?q=TEXT to match user, action or object."""
     try:

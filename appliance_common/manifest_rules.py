@@ -17,6 +17,12 @@ MAX_DOCS = 50
 POOL_KEY = "appliance/pool"
 # Capabilities a container may add. Anything else gives it power over the node.
 ALLOWED_CAPS = {"NET_BIND_SERVICE"}
+# Kinds without a namespace. render() sets the namespace of the app on every other kind. The API server drops the
+# namespace of a cluster scoped custom resource, so a kind missing here does no harm.
+CLUSTER_KINDS = {"Namespace", "PersistentVolume", "ClusterRole", "ClusterRoleBinding", "StorageClass",
+                 "CustomResourceDefinition", "PriorityClass", "IngressClass", "RuntimeClass", "CSIDriver",
+                 "ValidatingWebhookConfiguration", "MutatingWebhookConfiguration", "ValidatingAdmissionPolicy",
+                 "ValidatingAdmissionPolicyBinding", "APIService"}
 # Pod spec of each workload kind, as a path from the object.
 POD_PATHS = {
     "Pod": ("spec",),
@@ -90,13 +96,22 @@ def check_pod_spec(spec, where):
                     raise ManifestError("%s uses hostPort %s" % (where, port["hostPort"]))
 
 
-def render(text, pool, app=None):
+def render(text, pool, app=None, namespace=None):
     """Check text and return the YAML the cluster receives. A pool manifest gets the nodeSelector
     appliance/pool=<pool> in each pod template. With an app, each Service gets the label appliance/app=<app>.
-    Raises ManifestError."""
+    With a namespace, every object of a namespaced kind gets it, and kind Namespace is refused: the appliance
+    creates the namespace of the app. Raises ManifestError."""
     docs = copy.deepcopy(parse_documents(text))
     for doc in docs:
         where = "%s %s" % (doc["kind"], doc["metadata"]["name"])
+        if namespace is not None:
+            if doc["kind"] == "Namespace":
+                raise ManifestError("%s: the namespace of an app is set on the Apps page, not in a manifest" % where)
+            if doc["kind"] not in CLUSTER_KINDS:
+                if doc["metadata"].get("namespace", namespace) != namespace:
+                    raise ManifestError("%s sets namespace %s. The objects of this app go in namespace %s."
+                                        % (where, doc["metadata"]["namespace"], namespace))
+                doc["metadata"]["namespace"] = namespace
         if app is not None and doc["kind"] == "Service":
             labels = doc["metadata"].setdefault("labels", {})
             if not isinstance(labels, dict) or labels.get(APP_KEY, app) != app:
@@ -116,20 +131,12 @@ def render(text, pool, app=None):
     return yaml.safe_dump_all(docs, sort_keys=False, default_flow_style=False)
 
 
-def _namespaces_created(docs):
-    return {d["metadata"]["name"] for d in docs if d["kind"] == "Namespace"}
-
-
-def dry_run_groups(rendered):
-    """(server, client): the YAML text for a server side dry run and the text for a client side one.
-    A server side dry run of an object fails while its namespace does not exist yet, so the objects of a
-    namespace that the same manifest creates get the weaker client side check. Either text may be empty."""
-    docs = list(yaml.safe_load_all(rendered))
-    made = _namespaces_created(docs)
-    inside = [d for d in docs if d["metadata"].get("namespace") in made]
-    outside = [d for d in docs if d not in inside]
-    dump = lambda items: yaml.safe_dump_all(items, sort_keys=False, default_flow_style=False) if items else ""  # noqa: E731
-    return dump(outside), dump(inside)
+def kinds(text):
+    """The kinds of the objects of text, once each, or an empty set when it does not parse."""
+    try:
+        return {d["kind"] for d in parse_documents(text)}
+    except ManifestError:
+        return set()
 
 
 ROLLOUT_KINDS = ("Deployment", "StatefulSet", "DaemonSet")

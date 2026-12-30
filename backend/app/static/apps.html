@@ -13,15 +13,31 @@
 <form id="login" hidden></form>
 
 <div id="main" hidden>
-  <section class="panel">
-    <div class="head"><h2>Apps</h2><button id="add-app" class="act primary">Add app</button></div>
+  <section class="panel need-Namespace-read">
+    <div class="head"><h2>Namespaces</h2><button id="add-ns" class="act primary need-Namespace-write">Add namespace</button></div>
+    <form id="ns-form" class="card" hidden>
+      <h3>New namespace</h3>
+      <label>Name <input name="name" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" title="lowercase letters, digits and dashes" autocomplete="off" required></label>
+      <button class="primary">Add namespace</button> <button type="button" id="ns-cancel">Cancel</button>
+    </form>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Namespace</th><th>Apps</th><th>Added by</th><th></th><th></th></tr></thead>
+      <tbody id="namespaces"></tbody>
+    </table></div>
+    <p class="note">Apps pick a namespace when they are made. Deleting an app leaves its namespace. A namespace can be deleted
+      when no app uses it, and the delete removes everything left in it.</p>
+  </section>
+
+  <section class="panel need-App-read">
+    <div class="head"><h2>Apps</h2><button id="add-app" class="act primary need-App-write">Add app</button></div>
     <form id="app-form" class="card" hidden>
       <h3>New app</h3>
       <div class="fields">
         <label>Name <input id="app-name" name="name" maxlength="50" pattern="[a-z0-9]([a-z0-9\-]{0,48}[a-z0-9])?" title="lowercase letters, digits and dashes" autocomplete="off" required></label>
+        <label>Namespace <select id="app-namespace" name="namespace" required></select></label>
         <label>Pool <select id="app-pool" name="pool"></select></label>
       </div>
-      <p class="note">The pool cannot change later. The manifests apply in this order, and each waits for its workloads before the next one starts.</p>
+      <p class="note">The namespace and the pool cannot change later. Every object of the app goes in its namespace. The manifests apply in this order, and each waits for its workloads before the next one starts.</p>
       <div id="new-manifests"></div>
       <button type="button" id="new-manifest">Add another manifest</button>
       <div class="actions"><button class="primary" id="app-save">Create and deploy</button><button type="button" id="app-cancel">Cancel</button></div>
@@ -38,7 +54,7 @@
       <button class="danger">Delete</button> <button type="button" id="delete-cancel">Cancel</button>
     </form>
     <div class="scroll"><table class="stack">
-      <thead><tr><th>App</th><th>Pool</th><th>State</th><th>Manifests</th><th></th></tr></thead>
+      <thead><tr><th>App</th><th>Namespace</th><th>Pool</th><th>State</th><th>Manifests</th><th></th></tr></thead>
       <tbody id="apps"></tbody>
     </table></div>
     <p class="note">Saving a manifest applies it at once. Deploy applies all manifests of the app in order and stops at the first failure.

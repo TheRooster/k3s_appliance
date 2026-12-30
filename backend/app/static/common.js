@@ -16,6 +16,9 @@ async function api(method, path, body) {
 
 // The header and the sign-in form are the same on every page. Signed out, the header has Dashboard and Login only.
 const PAGES = [["/ui/", "Dashboard"], ["/ui/apps/", "Apps"], ["/ui/pools/", "Pools"], ["/ui/nodes/", "Nodes"], ["/ui/images/", "Images"], ["/ui/admin/", "Admin"]];
+// The objects whose read permission shows each page in the menu. One of them is enough.
+const PAGE_READS = { "/ui/": ["Status"], "/ui/apps/": ["App", "Namespace"], "/ui/pools/": ["Pool"], "/ui/nodes/": ["Node", "AdminNode"],
+  "/ui/images/": ["Image"], "/ui/admin/": ["SSHKey", "User", "Role", "Audit"] };
 const LOGO = '<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><g fill="none" stroke="#fff" stroke-width="1.5"><rect x="1" y="2" width="20" height="5" rx="1.5"/><rect x="1" y="9" width="20" height="5" rx="1.5"/><rect x="1" y="16" width="20" height="5" rx="1.5"/></g><circle cx="17" cy="4.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="11.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="18.5" r="1.3" fill="#e6a23c"/></svg>';
 $("top").innerHTML = '<div class="wrap"><h1>' + LOGO + 'K8S Appliance</h1><nav>' + PAGES.map(([url, name], i) =>
   '<a href="' + url + '"' + (i ? ' class="auth" hidden' : "") + (url === location.pathname ? ' aria-current="page"' : "") + ">" + name + "</a>").join("") +
@@ -24,10 +27,31 @@ $("login").innerHTML = '<h2>Sign in</h2><label>User <input id="login-user" name=
   '<label>Password <input id="login-pass" name="password" type="password" autocomplete="current-password" required></label><button class="primary">Sign in</button>';
 $("login-link").onclick = (ev) => { ev.preventDefault(); $("login-user").focus(); };
 
-function show(signedIn, user) {
+// The grants of the signed-in user (permissions.py). can() answers as the backend does: a grant covers an object, an
+// action and a scope, or * for each. Without a scope it asks for any scope. The backend refuses anyway.
+let GRANTS = [];
+function can(object, action, scope) {
+  return GRANTS.some((g) => (g.object === object || g.object === "*") && (g.action === action || g.action === "*")
+    && (scope === undefined || g.scope === "*" || g.scope === scope));
+}
+// Controls marked need-<Object>-<action> hide when no grant gives that permission for any scope.
+const NEEDS = ["Node", "AdminNode", "Pool", "Image", "Namespace", "App", "SSHKey", "User", "Role", "Audit"].flatMap((o) =>
+  ["read", "write", "delete"].map((a) => [o, a]));
+// A GET of a list the user may not read gives empty, so a page shows what it can.
+const EMPTY_STATUS = { pools: [], cluster_apps: [], reconcilers: [], services: [], database: [], vips: {} };
+function readOr(object, path, empty) { return can(object, "read") ? api("GET", path) : Promise.resolve(empty); }
+function show(signedIn, me) {
   $("login").hidden = signedIn; $("main").hidden = !signedIn; $("login-link").hidden = signedIn;
   for (const e of document.querySelectorAll("header .auth")) e.hidden = !signedIn;
-  if (signedIn) $("who").textContent = user || "";
+  GRANTS = (signedIn && me && me.grants) || [];
+  if (signedIn) $("who").textContent = me ? me.user + (me.roles.length ? " (" + me.roles.join(", ") + ")" : "") : "";
+  if (!signedIn) return;
+  for (const a of document.querySelectorAll("header nav a.auth")) {
+    a.hidden = !(PAGE_READS[a.getAttribute("href")] || []).some((o) => can(o, "read"));
+  }
+  let style = $("need-style");
+  if (!style) { style = document.createElement("style"); style.id = "need-style"; document.head.append(style); }
+  style.textContent = NEEDS.filter(([o, a]) => !can(o, a)).map(([o, a]) => ".need-" + o + "-" + a).join(",") + "{display:none!important}";
 }
 
 function td(text, cls) { const c = document.createElement("td"); c.textContent = text == null ? "" : text; if (cls) c.className = cls; return c; }
@@ -124,17 +148,21 @@ function cardTitle(text, url) {
 // uncordoned (generic worker ops plan, R5).
 function workerButtons(n, op, edit, reload) {
   const out = [];
-  if (n.status === "pre_config" && n.pre_config) out.push(btn("Reboot", "primary", () => reboot(n, reload)));
-  if (n.status === "active") out.push(btn("Reboot", "", () => reboot(n, reload), isOpen(op)));
-  out.push(btn(waiting(n) ? "Set up" : "Edit", waiting(n) ? "primary" : "", () => edit(n)),
-           btn("Deprovision", "danger", () => deprovision(n, reload), isOpen(op)));
+  // A node without a pool takes any Node write. One with a pool needs it in that pool.
+  const scope = n.pool || undefined;
+  if (can("Node", "write", scope)) {
+    if (n.status === "pre_config" && n.pre_config) out.push(btn("Reboot", "primary", () => reboot(n, reload)));
+    if (n.status === "active") out.push(btn("Reboot", "", () => reboot(n, reload), isOpen(op)));
+    out.push(btn(waiting(n) ? "Set up" : "Edit", waiting(n) ? "primary" : "", () => edit(n)));
+  }
+  if (can("Node", "delete", scope)) out.push(btn("Deprovision", "danger", () => deprovision(n, reload), isOpen(op)));
   return out;
 }
 
 // The buttons of an admin node. The last admin node cannot be removed.
 function adminButtons(n, op, last, reload) {
   const stop = last || isOpen(op);
-  return [btn("Remove", "", () => removeAdmin(n, reload), stop), btn("Remove dead node", "danger", () => forceRemoveAdmin(n, reload), stop)];
+  return [btn("Remove", "need-AdminNode-delete", () => removeAdmin(n, reload), stop), btn("Remove dead node", "danger need-AdminNode-delete", () => forceRemoveAdmin(n, reload), stop)];
 }
 
 async function reboot(n, reload) {
@@ -322,12 +350,12 @@ function start(onSignedIn, refreshSeconds) {
     const f = ev.target;
     try {
       const r = await api("POST", "/api/login", { username: f.username.value, password: f.password.value });
-      f.password.value = ""; show(true, r.user); await onSignedIn();
+      f.password.value = ""; show(true, r); await onSignedIn();
     } catch (e) { say(e.message, "err"); }
   };
   $("logout").onclick = async () => { await api("POST", "/api/logout"); show(false); };
   (async () => {
-    try { const me = await api("GET", "/api/me"); show(true, me.user); await onSignedIn(); }
+    try { const me = await api("GET", "/api/me"); show(true, me); await onSignedIn(); }
     catch (e) { show(false); }
   })();
   if (refreshSeconds) setInterval(() => { if (!$("main").hidden) onSignedIn().catch(() => {}); }, refreshSeconds * 1000);

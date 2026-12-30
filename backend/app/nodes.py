@@ -1,4 +1,6 @@
-"""Pre-config API for the admin UI (design doc 5.1 steps 4 and 6). Every route needs a session.
+"""Pre-config API for the admin UI (design doc 5.1 steps 4 and 6). Permissions on Node have the node's pool as
+scope. A node without a pool yet is visible to everyone with Node read, and setting it up needs Node write in the
+pool it gets.
 
 The reboot action opens a TCP connection to the node's netcat listener, which runs
 `nc -l -e /sbin/reboot`. Workers report their own IP, so the target is limited to the
@@ -18,8 +20,9 @@ from psycopg2.extras import Json
 
 from appliance_common import reservations
 
-from . import inventory, leases, pools, queue
+from . import inventory, leases, permissions, pools, queue
 from .db import get_db
+from .permissions import require, requires
 from .validate import FS_CHOICES, HOSTNAME, Invalid, check_mountpoint
 
 bp = Blueprint("nodes", __name__, url_prefix="/api/nodes")
@@ -129,7 +132,12 @@ def _used_ids(hw):
     return {i for i in (pools.disk_id(d) for d in (hw or {}).get("disks", []) if not pools.is_free(d)) if i}
 
 
+def visible(pool):
+    return pool is None or permissions.can("Node", "read", pool)
+
+
 @bp.get("")
+@requires("Node", "read")
 def list_nodes():
     status = request.args.get("status")
     db = get_db()
@@ -138,7 +146,9 @@ def list_nodes():
             cur.execute("SELECT %s FROM worker_nodes WHERE status = %%s ORDER BY created_at" % COLUMNS, (status,))
         else:
             cur.execute("SELECT %s FROM worker_nodes ORDER BY created_at" % COLUMNS)
-        nodes = [_row(r) for r in cur.fetchall()]
+        rows = [_row(r) for r in cur.fetchall()]
+        nodes = [n for n in rows if visible(n["pool"])]
+        hidden = {n["node_id"] for n in rows} - {n["node_id"] for n in nodes}
         cur.execute("SELECT name, rules FROM node_pools ORDER BY name")
         rules = cur.fetchall()
         for n in nodes:
@@ -150,7 +160,7 @@ def list_nodes():
                     "AND created_at > now() - interval '1 day' "
                     "ORDER BY op_id DESC")
         ops = [dict(zip(("op_id", "node_id", "state", "progress", "message"), r[:5]), created_at=r[5].isoformat(),
-                    name=r[6] or r[1], kind=r[7]) for r in cur.fetchall()]
+                    name=r[6] or r[1], kind=r[7]) for r in cur.fetchall() if r[1] not in hidden]
         cur.execute("SELECT count(*) FILTER (WHERE status = 'pre_config' AND pre_config IS NULL), "
                     "count(*) FILTER (WHERE created_at > now() - interval '1 hour') FROM worker_nodes")
         pending, last_hour = cur.fetchone()
@@ -159,6 +169,7 @@ def list_nodes():
 
 
 @bp.get("/<node>")
+@requires("Node", "read")
 def get_node(node):
     """One worker for its detail page: the list row, its pool, and its last 20 operations."""
     node_id = _node_id(node)
@@ -166,9 +177,9 @@ def get_node(node):
     with db, db.cursor() as cur:
         cur.execute("SELECT %s FROM worker_nodes WHERE node_id = %%s" % COLUMNS, (node_id,))
         row = cur.fetchone() if node_id else None
-        if row is None:
+        out = _row(row) if row else None
+        if out is None or not visible(out["pool"]):
             return jsonify(error="unknown node"), 404
-        out = _row(row)
         cur.execute("SELECT name, rules FROM node_pools ORDER BY name")
         out["pool_matches"] = pools.matching_pools(cur.fetchall(), out["current_mac"], out["vendor"],
                                                    out["hw_facts"] or {})
@@ -224,6 +235,7 @@ def parse_pool_name(body):
 
 
 @bp.put("/<node>/pre-config")
+@requires("Node", "write")
 def set_pre_config(node):
     node_id = _node_id(node)
     body = request.get_json(silent=True)
@@ -232,7 +244,7 @@ def set_pre_config(node):
         cur.execute("SELECT hw_facts, label, status, pool, current_mac::text FROM worker_nodes "
                     "WHERE node_id = %s FOR UPDATE", (node_id,))
         row = cur.fetchone() if node_id else None
-        if row is None:
+        if row is None or not visible(row[3]):
             return jsonify(error="unknown node"), 404
         hw, label, status, old_pool, mac = row
         try:
@@ -241,6 +253,9 @@ def set_pre_config(node):
             pool = parse_pool_name(body) or old_pool
         except Invalid as exc:
             return jsonify(error=str(exc)), 400
+        if old_pool:
+            require("Node", "write", old_pool)
+        require("Node", "write", pool)
         cur.execute("SELECT 1 FROM node_pools WHERE name = %s", (pool,))
         if cur.fetchone() is None:
             return jsonify(error="unknown pool %s" % pool), 400
@@ -268,6 +283,7 @@ def set_pre_config(node):
 
 
 @bp.get("/<node>/suggest-mounts")
+@requires("Node", "read")
 def suggest_mounts(node):
     """The mounts the pool's template suggests for this node's disks. Entries that no disk fits come back
     with disk null. The operator can change every entry."""
@@ -287,6 +303,7 @@ def suggest_mounts(node):
 
 
 @bp.post("/assign")
+@requires("Node", "write")
 def assign_pool():
     """Give several waiting nodes a pool in one request: its suggested mounts and the next pool
     hostname. A node with no disk for a template mount, or already configured, is skipped with a reason.
@@ -305,15 +322,16 @@ def assign_pool():
             found = cur.fetchone()
         if found is None:
             return jsonify(error="unknown pool"), 400
+        require("Node", "write", pool)
         for raw in ids:
             node_id = _node_id(raw)
-            cur.execute("SELECT hw_facts, status, pre_config FROM worker_nodes WHERE node_id = %s FOR UPDATE",
+            cur.execute("SELECT hw_facts, status, pre_config, pool FROM worker_nodes WHERE node_id = %s FOR UPDATE",
                         (node_id,))
             row = cur.fetchone() if node_id else None
-            if row is None:
+            if row is None or not visible(row[3]):
                 results.append({"node_id": raw, "assigned": False, "reason": "unknown node"})
                 continue
-            hw, status, existing = row
+            hw, status, existing, _ = row
             if status != "pre_config" or existing is not None:
                 results.append({"node_id": node_id, "assigned": False, "reason": "the node is configured already"})
                 continue
@@ -344,6 +362,7 @@ def reboot_target(address, cidr, port):
 
 
 @bp.post("/<node>/reboot")
+@requires("Node", "write")
 def reboot(node):
     """A node in discovery reboots through its listener. A joined node is drained and rebooted by a job on
     it (generic worker ops plan, R5), which the join service of any admin node runs."""
@@ -353,9 +372,13 @@ def reboot(node):
         # The newest lease of the node's MAC. A worker cannot choose it, unlike the IP it reports.
         cur.execute("""SELECT w.status, (SELECT l.address FROM lease4 l WHERE l.state = 0 AND l.expire > now()
                               AND l.hwaddr = decode(replace(w.current_mac::text, ':', ''), 'hex')
-                              ORDER BY l.expire DESC LIMIT 1), w.label, w.pre_config
+                              ORDER BY l.expire DESC LIMIT 1), w.label, w.pre_config, w.pool
                        FROM worker_nodes w WHERE w.node_id = %s""", (node_id,))
         row = cur.fetchone() if node_id else None
+    if row is not None and not visible(row[4]):
+        row = None
+    if row is not None:
+        require("Node", "write", row[4])
     if row is not None and row[0] == "active":
         try:
             with db, db.cursor() as cur:
@@ -381,16 +404,19 @@ def reboot(node):
 
 
 @bp.post("/<node>/deprovision")
+@requires("Node", "delete")
 def deprovision(node):
     """Queue the removal of a worker (deprovision plan D1). The join service of any admin node drains
     it, powers it off and deletes it. Its disks are left as they are."""
     node_id = _node_id(node)
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT label, pre_config, current_mac::text FROM worker_nodes WHERE node_id = %s", (node_id,))
+        cur.execute("SELECT label, pre_config, current_mac::text, pool FROM worker_nodes WHERE node_id = %s",
+                    (node_id,))
         found = cur.fetchone() if node_id else None
-    if found is None:
+    if found is None or not visible(found[3]):
         return jsonify(error="unknown node"), 404
+    require("Node", "delete", found[3])
     name = hostname_of(node_id, found[0], found[1]) or found[2]
     try:
         with db, db.cursor() as cur:

@@ -53,10 +53,9 @@ def facts(ip, cores, gib, model, disks, **more):
                  "model": model, "disks": disks}, **more)
 
 
-def manifest(kind, name, namespace="shop"):
-    return "apiVersion: %s\nkind: %s\nmetadata:\n  name: %s\n%s" % (
-        "apps/v1" if kind in ("Deployment", "DaemonSet") else "v1", kind, name,
-        "" if kind == "Namespace" else "  namespace: %s\n" % namespace)
+def manifest(kind, name):
+    return "apiVersion: %s\nkind: %s\nmetadata:\n  name: %s\n" % (
+        "apps/v1" if kind in ("Deployment", "DaemonSet") else "v1", kind, name)
 
 
 def seed(cur):
@@ -64,6 +63,17 @@ def seed(cur):
     ago = "now() - make_interval(mins => %s)"
     cur.execute("INSERT INTO admin_users (username, password_hash) VALUES (%s, %s)",
                 (USER, generate_password_hash(PASSWORD)))
+    # A user with fewer permissions, to see the pages without the buttons of the workers and admin roles.
+    cur.execute("INSERT INTO admin_users (username, password_hash) VALUES ('deployer', %s)",
+                (generate_password_hash(PASSWORD),))
+    cur.execute("INSERT INTO user_roles (username, role) VALUES (%s, 'admin'), ('deployer', 'apps')", (USER,))
+    # A role of the operator's own: one pool and the nodes in it.
+    cur.execute("INSERT INTO roles (name, description) VALUES ('gpu-team', 'the gpu pool and its nodes')")
+    cur.execute("INSERT INTO role_permissions (role, object, action, scope) VALUES "
+                "('gpu-team', 'Pool', 'read', 'gpu'), ('gpu-team', 'Pool', 'write', 'gpu'), "
+                "('gpu-team', 'Node', 'read', 'gpu'), ('gpu-team', 'Node', 'write', 'gpu')")
+    for name in ("shop", "ml"):
+        cur.execute("INSERT INTO namespaces (name, created_by) VALUES (%s, %s)", (name, USER))
 
     for n, (host, prio, mins) in enumerate((("admin1", 150, 43200), ("admin2", 140, 30240), ("admin3", 130, 2880))):
         cur.execute("INSERT INTO admin_nodes (node_id, hostname, internal_ip, internal_iface, vrrp_priority, "
@@ -175,21 +185,21 @@ def seed(cur):
                     (secrets.token_hex(32), address, USER, state, host, ssh_key(host), message, mins, left))
 
     apps = (
-        ("shop", "kube", "deployed", None,
-         [("namespace", "Namespace", "applied", None), ("database-claim", "PersistentVolumeClaim", "applied", None),
+        ("shop", "shop", "kube", "deployed", None,
+         [("database-claim", "PersistentVolumeClaim", "applied", None),
           ("web", "Deployment", "applied", None), ("web-service", "Service", "applied", None)]),
-        ("inference", "gpu", "failed", "manifest server: Deployment server was not ready within 300 s: 0 of 1 updated "
-         "replicas are available",
-         [("namespace", "Namespace", "applied", None),
-          ("server", "Deployment", "invalid", "Deployment server was not ready within 300 s"),
+        ("inference", "ml", "gpu", "failed", "manifest server: Deployment server was not ready within 300 s: 0 of 1 "
+         "updated replicas are available",
+         [("server", "Deployment", "invalid", "Deployment server was not ready within 300 s"),
           ("server-service", "Service", "saved", None)]),
-        ("monitoring", None, "deployed", None, [("agent", "DaemonSet", "applied", None)]),
-        ("draft", "storage", "idle", None, []))
-    for app, pool, state, message, items in apps:
-        cur.execute("INSERT INTO apps (name, pool, state, message, created_by) VALUES (%s, %s, %s, %s, %s)",
-                    (app, pool, state, message, USER))
+        ("monitoring", "default", None, "deployed", None, [("agent", "DaemonSet", "applied", None)]),
+        ("draft", "shop", "storage", "idle", None, []))
+    for app, namespace, pool, state, message, items in apps:
+        cur.execute("INSERT INTO apps (name, namespace, pool, state, message, created_by) "
+                    "VALUES (%s, %s, %s, %s, %s, %s)",
+                    (app, namespace, pool, state, message, USER))
         for position, (name, kind, mstate, mmessage) in enumerate(items):
-            text = manifest(kind, name if kind != "Namespace" else app, app)
+            text = manifest(kind, name)
             cur.execute("INSERT INTO manifests (app, name, type, position, content, applied, state, message, "
                         "created_by) "
                         "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -197,7 +207,7 @@ def seed(cur):
                          USER))
 
     services = (("shop", "web", "shop", "active", None, None, "192.168.50.20", ((80, 30080), (443, 30443))),
-                ("inference", "server", "inference", "refused", "PortInUse",
+                ("ml", "server", "inference", "refused", "PortInUse",
                  "port 443 of 192.168.50.20 belongs to shop/web", None, ()),
                 ("default", "legacy", None, "ignored", None, "the Service names another loadBalancerClass", None, ()))
     for namespace, name, app, state, reason, message, address, ports in services:

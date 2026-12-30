@@ -18,8 +18,11 @@ from . import (
     inventory,
     ipxe,
     loadbalancers,
+    namespaces,
     nodes,
+    permissions,
     pools,
+    roles,
     sshkeys,
     status,
     users,
@@ -81,11 +84,15 @@ def create_app():
     app.register_blueprint(loadbalancers.bp)
     app.register_blueprint(sshkeys.bp)
     app.register_blueprint(users.bp)
+    app.register_blueprint(roles.bp)
+    app.register_blueprint(namespaces.bp)
     app.register_blueprint(status.bp)
     app.register_blueprint(bootstrap.bp)
     app.register_blueprint(ipxe.bp)
     app.register_blueprint(admin_join.ui)
     app.register_blueprint(admin_join.node)
+
+    app.register_error_handler(permissions.Denied, permissions.denied)
 
     @app.errorhandler(psycopg2.OperationalError)
     def database_down(_exc):

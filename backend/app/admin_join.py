@@ -21,6 +21,7 @@ from appliance_common import JOIN_CHANNEL, node_id
 from . import auth, inventory, leases, queue
 from .db import get_db
 from .nodes import vendor
+from .permissions import requires
 from .validate import HOSTNAME, Invalid
 
 TOKEN_MINUTES = 15
@@ -88,6 +89,7 @@ def _admin_row(r):
 
 
 @ui.get("")
+@requires("AdminNode", "read")
 def list_admin_nodes():
     db = get_db()
     with db, db.cursor() as cur:
@@ -109,6 +111,7 @@ def list_admin_nodes():
 
 
 @ui.get("/<node>")
+@requires("AdminNode", "read")
 def get_admin_node(node):
     """One admin node for the node page: its row, whether it is the last one, and its last 20 operations."""
     db = get_db()
@@ -126,6 +129,7 @@ def get_admin_node(node):
 
 
 @ui.post("/join/<int:join_id>/cleanup")
+@requires("AdminNode", "write")
 def cleanup_join(join_id):
     """Queue the cleanup of a failed join's node (deprovision plan D4). With force, the operator
     states that the node is powered off: {"force": true, "confirm": "<hostname> is powered off"}."""
@@ -155,6 +159,7 @@ def cleanup_join(join_id):
 
 
 @ui.post("/<node>/remove")
+@requires("AdminNode", "delete")
 def remove_admin_node(node):
     """Queue the removal of an admin node (deprovision plan D2, D3). With force, the operator states
     that the node is powered off: {"force": true, "confirm": "<node> is powered off"}."""
@@ -202,6 +207,7 @@ def next_free_address(cur, cidr):
 
 
 @ui.post("/join")
+@requires("AdminNode", "write")
 def issue_join():
     cfg = current_app.config
     token = secrets.token_urlsafe(32)
@@ -224,6 +230,7 @@ def issue_join():
 
 
 @ui.post("/join/<int:join_id>/confirm")
+@requires("AdminNode", "write")
 def confirm_join(join_id):
     """The operator checked hostname and fingerprint. Wake the controller's join service."""
     db = get_db()

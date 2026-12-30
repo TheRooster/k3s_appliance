@@ -17,7 +17,8 @@ kc() { vm 1 "sudo k3s kubectl $*"; }
 login >/dev/null
 for app in lbgone lbweb2 lbweb; do api -o /dev/null -X DELETE "$U/api/apps/$app?objects=true"; done
 wait_until 300 "no app of an earlier run" "[ \"\$(sql \"select count(*) from apps where name in ('lbgone', 'lbweb', 'lbweb2')\")\" = 0 ]"
-vm 1 "sudo k3s kubectl delete ns lbtest lbgone --ignore-not-found --wait=false" >/dev/null
+sql "delete from namespaces where name in ('lbfull', 'lbgone', 'lbtest', 'lbview')" >/dev/null
+vm 1 "sudo k3s kubectl delete ns lbfull lbtest lbgone --ignore-not-found --wait=false" >/dev/null
 wait_until 180 "no lb_services row of an earlier run" "[ \"\$(sql 'select count(*) from lb_services')\" = 0 ]"
 if [ -z "${ONLY_STEP10:-}" ]; then  # ONLY_STEP10=1 reruns the last 2 checks after a failure there
 step "database guard" env SKIP_DEPLOY=${SKIP_DEPLOY:-} bash $here/lbdbtest.sh
@@ -29,8 +30,8 @@ body() { python3 -c "import json,sys; print(json.dumps({'content': sys.argv[1]})
 put() { api -o /dev/null -X PUT -d "$(body "$3")" "$U/api/apps/$1/manifests/$2"; }
 applied() { wait_until 120 "$1 applied" "[ \"\$(sql \"select state from manifests where app = '$2' and name = '$3'\")\" = applied ]"; }
 for n in 1 2; do vm $n "sudo systemctl stop k8s-lb-controller"; done
-check "the app" "$(api -o /dev/null -w '%{http_code}' -X POST -d '{"name": "lbfull", "pool": null}' $U/api/apps)" 201
-put lbfull 1-ns $'apiVersion: v1\nkind: Namespace\nmetadata: {name: lbfull}\n'; applied namespace lbfull 1-ns
+check "the namespace" "$(api -o /dev/null -w '%{http_code}' -X POST -d '{"name": "lbfull"}' $U/api/namespaces)" 201
+check "the app" "$(api -o /dev/null -w '%{http_code}' -X POST -d '{"name": "lbfull", "namespace": "lbfull", "pool": null}' $U/api/apps)" 201
 put lbfull 2-svc $'apiVersion: v1\nkind: Service\nmetadata: {name: early, namespace: lbfull}\nspec:\n  type: LoadBalancer\n  selector: {app: none}\n  ports: [{name: p9300, port: 9300, targetPort: 8080}]\n'; applied service lbfull 2-svc
 check "no ingress without the controller" "$(kc "-n lbfull get svc early -o jsonpath='{.status.loadBalancer.ingress}'")" ""
 check "the Service has a NodePort" "$(kc "-n lbfull get svc early -o jsonpath='{.spec.ports[0].nodePort}'" | grep -cE '^3[0-9]{4}$')" 1
@@ -38,6 +39,8 @@ for n in 1 2; do vm $n "sudo systemctl start k8s-lb-controller"; done
 wait_until 90 "the controller gives it an address" "kc \"-n lbfull get svc early -o jsonpath='{.status.loadBalancer.ingress[0].ip}'\" | grep -qE '^192\\.168\\.105\\.24[1-6]\$'"
 api -o /dev/null -X DELETE "$U/api/apps/lbfull?objects=true"
 wait_until 120 "the first app is gone" "[ \"\$(sql \"select count(*) from apps where name = 'lbfull'\")\" = 0 ]"
+api -o /dev/null -X DELETE "$U/api/namespaces/lbfull"
+wait_until 300 "its namespace is gone" "[ \"\$(sql \"select count(*) from namespaces where name = 'lbfull'\")\" = 0 ]"
 
 step "controller" env SKIP_DEPLOY=1 bash $here/lbctltest.sh
 step "listener check and pods" env SKIP_DEPLOY=1 bash $here/lblistenertest.sh
@@ -55,8 +58,9 @@ ID=$(row node_id)
 [ -n "$ID" ] || { echo "FAIL no worker row for $MAC"; exit 1; }
 # The address of the running node. hw_facts holds the address of the discovery boot, which can differ.
 WIP=$(vm 1 "sudo k3s kubectl get nodes -l appliance/node-id=$ID -o jsonpath='{.items[0].status.addresses[?(@.type==\"InternalIP\")].address}'")
-check "the app" "$(api -o /dev/null -w '%{http_code}' -X POST -d '{"name": "lbgone", "pool": null}' $U/api/apps)" 201
-SVC=$'apiVersion: v1\nkind: Namespace\nmetadata: {name: lbgone}\n---\napiVersion: v1\nkind: Service\nmetadata: {name: gone, namespace: lbgone}\nspec:\n  type: LoadBalancer\n  selector: {app: none}\n  ports: [{name: p9400, port: 9400, targetPort: 8080}]\n'
+api -o /dev/null -X POST -d '{"name": "lbgone"}' $U/api/namespaces
+check "the app" "$(api -o /dev/null -w '%{http_code}' -X POST -d '{"name": "lbgone", "namespace": "lbgone", "pool": null}' $U/api/apps)" 201
+SVC=$'apiVersion: v1\nkind: Service\nmetadata: {name: gone, namespace: lbgone}\nspec:\n  type: LoadBalancer\n  selector: {app: none}\n  ports: [{name: p9400, port: 9400, targetPort: 8080}]\n'
 api -o /dev/null -X PUT -d "$(python3 -c "import json,sys; print(json.dumps({'content': sys.argv[1]}))" "$SVC")" $U/api/apps/lbgone/manifests/1-all
 wait_until 120 "applied" "[ \"\$(sql \"select state from manifests where app = 'lbgone'\")\" = applied ]"
 wait_until 90 "listener row" "[ \"\$(sql \"select count(*) from lb_listeners where port = 9400\")\" = 1 ]"
@@ -87,6 +91,9 @@ wait_until 120 "the server is back" "[ \"\$(servers)\" = 1 ]"
 echo "=== 11. delete"
 api -o /dev/null -X DELETE "$U/api/apps/lbgone?objects=true"
 wait_until 180 "rows gone" "[ \"\$(sql \"select count(*) from lb_services\")\" = 0 ]"
+wait_until 180 "the app is gone" "[ \"\$(sql \"select count(*) from apps where name = 'lbgone'\")\" = 0 ]"
+check "delete its namespace" "$(api -o /dev/null -w '%{http_code}' -X DELETE "$U/api/namespaces/lbgone")" 202
+wait_until 300 "its namespace is gone" "[ \"\$(sql \"select count(*) from namespaces where name = 'lbgone'\")\" = 0 ]"
 for n in 1 2; do
   check "admin$n has no listener of the test" "$(vm $n "sudo ss -ltn | grep -c ':9400 '")" 0
   check "admin$n has no rule of the test" "$(vm $n "sudo iptables -S APPL-INPUT | grep -c -- '--dport 9400 '")" 0

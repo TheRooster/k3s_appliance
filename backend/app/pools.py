@@ -9,8 +9,9 @@ import psycopg2.errors
 from flask import Blueprint, jsonify, request, session
 from psycopg2.extras import Json
 
-from . import audit, queue
+from . import audit, permissions, queue
 from .db import get_db
+from .permissions import require, requires
 from .validate import FS_CHOICES, HOSTNAME, Invalid, check_mountpoint
 
 bp = Blueprint("pools", __name__, url_prefix="/api/pools")
@@ -235,19 +236,24 @@ def _row(r):
 
 
 @bp.get("")
+@requires("Pool", "read")
 def list_pools():
+    """The pools the user may read. Permissions on Pool have the pool name as scope."""
     db = get_db()
     with db, db.cursor() as cur:
         cur.execute("SELECT %s FROM node_pools p ORDER BY name" % COLUMNS)
-        return jsonify(pools=[_row(r) for r in cur.fetchall()])
+        rows = [_row(r) for r in cur.fetchall()]
+    return jsonify(pools=[r for r in rows if permissions.can("Pool", "read", r["name"])])
 
 
 @bp.post("")
+@requires("Pool", "write")
 def create_pool():
     try:
         pool = parse_pool(request.get_json(silent=True), creating=True)
     except Invalid as exc:
         return jsonify(error=str(exc)), 400
+    require("Pool", "write", pool["name"])
     db = get_db()
     try:
         with db, db.cursor() as cur:
@@ -261,12 +267,22 @@ def create_pool():
         return jsonify(error="pool %s exists already" % pool["name"]), 409
 
 
+def _known(name, action):
+    """Raise Denied unless the user may act on the pool. A pool the user may not read gets the same answer as an
+    unknown one."""
+    if not permissions.can("Pool", "read", name):
+        raise permissions.Denied("unknown pool")
+    require("Pool", action, name)
+
+
 @bp.put("/<name>")
+@requires("Pool", "write")
 def edit_pool(name):
     try:
         pool = parse_pool(request.get_json(silent=True), creating=False)
     except Invalid as exc:
         return jsonify(error=str(exc)), 400
+    _known(name, "write")
     db = get_db()
     with db, db.cursor() as cur:
         cur.execute("SELECT labels FROM node_pools WHERE name = %s FOR UPDATE", (name,))
@@ -288,7 +304,9 @@ def edit_pool(name):
 
 
 @bp.delete("/<name>")
+@requires("Pool", "delete")
 def delete_pool(name):
+    _known(name, "delete")
     if name == DEFAULT_POOL:
         return jsonify(error="the default pool cannot be deleted"), 409
     db = get_db()
@@ -306,6 +324,7 @@ def delete_pool(name):
 
 
 @bp.put("/<name>/image")
+@requires("Pool", "write")
 def assign_image(name):
     """Sets the worker image of a pool to a ready version. Every pool has one: built-in Alpine is a version like
     the others. Members get it at their next boot, and nothing reboots now."""
@@ -313,6 +332,8 @@ def assign_image(name):
     image_id = body.get("image_id") if isinstance(body, dict) else None
     if isinstance(image_id, bool) or not isinstance(image_id, int):
         return jsonify(error="image_id must be the id of a ready image"), 400
+    _known(name, "write")
+    require("Image", "read")
     db = get_db()
     with db, db.cursor() as cur:
         cur.execute("SELECT image_id FROM node_pools WHERE name = %s FOR UPDATE", (name,))

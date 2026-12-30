@@ -15,7 +15,6 @@ svcip() { kc "get svc $1 -o jsonpath='{.status.loadBalancer.ingress[0].ip}'"; }
 lbstate() { sql "select state || ' ' || coalesce(reason, '-') from lb_services where namespace = 'lbtest' and name = '$1'"; }
 POOLRE='^192\.168\.105\.24[1-6]$'
 
-NS=$'apiVersion: v1\nkind: Namespace\nmetadata: {name: lbtest}\n'
 WEB='apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: lbtest}
@@ -44,7 +43,7 @@ cleanup() {
   vm 2 "sudo systemctl stop lbbusy 2>/dev/null; sudo systemctl reset-failed lbbusy 2>/dev/null; true" >/dev/null
   call DELETE "/api/apps/lbweb?objects=true" >/dev/null
   wait_until 120 "no operation is open" "[ \"\$(sql \"select count(*) from node_ops where kind in ('apply_manifest', 'delete_manifest', 'deploy_app', 'delete_app') and state in ('requested', 'running')\")\" = 0 ]" >/dev/null
-  sql "delete from manifests where app = 'lbweb'; delete from apps where name = 'lbweb'" >/dev/null
+  sql "delete from manifests where app = 'lbweb'; delete from apps where name = 'lbweb'; delete from namespaces where name = 'lbtest'" >/dev/null
   vm 1 "sudo k3s kubectl delete ns lbtest --ignore-not-found --wait=false" >/dev/null
   wait_until 180 "namespace lbtest gone" "! vm 1 'sudo k3s kubectl get ns lbtest -o name'" >/dev/null
 }
@@ -63,8 +62,9 @@ done
 cleanup
 
 echo "=== a pod reaches a pool address"
-check "the app" "$(call POST /api/apps '{"name": "lbweb", "pool": null}')" 201
-for pair in "1-ns:$NS" "2-web:$WEB" "3-web:$(service web 9000)"; do
+check "the namespace" "$(call POST /api/namespaces '{"name": "lbtest"}')" 201
+check "the app" "$(call POST /api/apps '{"name": "lbweb", "namespace": "lbtest", "pool": null}')" 201
+for pair in "2-web:$WEB" "3-web:$(service web 9000)"; do
   call PUT "/api/apps/lbweb/manifests/${pair%%:*}" "$(body "${pair#*:}")" >/dev/null
   wait_state lbweb "${pair%%:*}" applied
 done

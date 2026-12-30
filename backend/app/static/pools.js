@@ -19,7 +19,7 @@ function describePool(rules, mounts) {
 
 async function load() {
   [poolList, imageList] = await Promise.all([api("GET", "/api/pools").then((r) => r.pools),
-                                             api("GET", "/api/images").then((r) => r.images.filter((i) => i.state === "ready"))]);
+                                             readOr("Image", "/api/images", { images: [] }).then((r) => r.images.filter((i) => i.state === "ready"))]);
   const body = $("pools"); body.replaceChildren();
   for (const p of poolList) {
     const tr = document.createElement("tr"), [rules, mounts] = describePool(p.rules, p.mounts);
@@ -28,7 +28,8 @@ async function load() {
     tr.append(td(p.name), image, td(Object.entries(p.labels).map(([k, v]) => k + "=" + v).join(", "), "mono"),
               td(rules), td(mounts), td(p.nodes));
     const act = td("", "acts");
-    act.append(btn("Edit", "", () => openPool(p)), btn("Delete", "danger", () => deletePool(p), p.name === "kube" || p.nodes > 0));
+    if (can("Pool", "write", p.name)) act.append(btn("Edit", "", () => openPool(p)));
+    if (can("Pool", "delete", p.name)) act.append(btn("Delete", "danger", () => deletePool(p), p.name === "kube" || p.nodes > 0));
     tr.append(act); body.append(tr);
   }
   finish(body, "No pool.");

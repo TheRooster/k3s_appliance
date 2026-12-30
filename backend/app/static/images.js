@@ -76,7 +76,7 @@ function drawVersions() {
     const act = td("", "acts");
     // The API refuses these too. The button says so before the operator asks.
     const why = i.pools.length ? "pools " + i.pools.join(", ") + " use it" : i.id === discovery_id ? "discovery boots it" : "";
-    const del = btn("Delete", "danger", () => deleteImage(i), !!why);
+    const del = btn("Delete", "danger need-Image-delete", () => deleteImage(i), !!why);
     if (why) del.title = "Cannot delete: " + why;
     act.append(del); tr.append(act); body.append(tr);
   }

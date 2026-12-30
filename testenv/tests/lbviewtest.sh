@@ -14,7 +14,7 @@ service() { # NAME PORT
 cleanup() {
   call DELETE "/api/apps/lbview?objects=true" >/dev/null
   wait_until 120 "no operation is open" "[ \"\$(sql \"select count(*) from node_ops where state in ('requested', 'running') and target like '%lbview%'\")\" = 0 ]" >/dev/null
-  sql "delete from manifests where app = 'lbview'; delete from apps where name = 'lbview'" >/dev/null
+  sql "delete from manifests where app = 'lbview'; delete from apps where name = 'lbview'; delete from namespaces where name = 'lbview'" >/dev/null
   vm 1 "sudo k3s kubectl delete ns lbview --ignore-not-found --wait=false" >/dev/null
 }
 
@@ -27,9 +27,8 @@ check "no session, no data" "$(curl -sk -o /dev/null -w '%{http_code}' $U/api/lo
 cleanup
 
 echo "=== two Services"
-check "the app" "$(call POST /api/apps '{"name": "lbview", "pool": null}')" 201
-call PUT /api/apps/lbview/manifests/1-ns "$(body $'apiVersion: v1\nkind: Namespace\nmetadata: {name: lbview}\n')" >/dev/null
-wait_until 120 "namespace applied" "[ \"\$(sql \"select state from manifests where app = 'lbview' and name = '1-ns'\")\" = applied ]"
+check "the namespace" "$(call POST /api/namespaces '{"name": "lbview"}')" 201
+check "the app" "$(call POST /api/apps '{"name": "lbview", "namespace": "lbview", "pool": null}')" 201
 call PUT /api/apps/lbview/manifests/2-good "$(body "$(service good 9100)")" >/dev/null
 wait_until 120 "good applied" "[ \"\$(sql \"select state from manifests where app = 'lbview' and name = '2-good'\")\" = applied ]"
 call PUT /api/apps/lbview/manifests/3-bad "$(body "$(service bad 6443)")" >/dev/null

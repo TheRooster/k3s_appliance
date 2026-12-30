@@ -287,21 +287,23 @@ def _manifest_target(target):
 READY_TIMEOUT = int(os.environ.get("MANIFEST_READY_TIMEOUT", "300"))
 
 
-def _dry_run_and_apply(conn, op_id, label, content, pool, app):
+def _dry_run_and_apply(conn, op_id, label, content, pool, app, namespace):
     """(rendered, error). error is None when the manifest was applied. The text is rendered again here, because
-    the rules of the join service are the ones that count."""
+    the rules of the join service are the ones that count. The namespace of the app is created first, so the server
+    side dry run sees it."""
     try:
-        rendered = manifest_rules.render(content, pool, app)
+        rendered = manifest_rules.render(content, pool, app, namespace)
     except manifest_rules.ManifestError as exc:
         return None, str(exc)
-    server, client = manifest_rules.dry_run_groups(rendered)
+    set_op(conn, op_id, progress="namespace %s for %s" % (namespace, label))
+    code, output = kubectl_result("apply", "-f", "-", stdin="apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n"
+                                  % namespace)
+    if code != 0:
+        return None, "namespace %s could not be created: %s" % (namespace, output[-800:])
     set_op(conn, op_id, progress="dry run of %s" % label)
-    for mode, text in (("server", server), ("client", client)):
-        if not text:
-            continue
-        code, output = kubectl_result("apply", "--dry-run=" + mode, "-f", "-", stdin=text)
-        if code != 0:
-            return None, "the %s side dry run failed: %s" % (mode, output[-800:])
+    code, output = kubectl_result("apply", "--dry-run=server", "-f", "-", stdin=rendered)
+    if code != 0:
+        return None, "the server side dry run failed: %s" % output[-800:]
     set_op(conn, op_id, progress="applying %s" % label)
     code, output = kubectl_result("apply", "-f", "-", stdin=rendered)
     if code != 0:
@@ -353,13 +355,13 @@ def apply_manifest(conn, me, op_id, target, force):
     Objects that an edit removed from the text stay in the cluster."""
     app, name = _manifest_target(target)
     with conn, conn.cursor() as cur:
-        cur.execute("SELECT m.content, a.pool FROM manifests m JOIN apps a ON a.name = m.app "
+        cur.execute("SELECT m.content, a.pool, a.namespace FROM manifests m JOIN apps a ON a.name = m.app "
                     "WHERE m.app = %s AND m.name = %s AND m.state = 'checking'", (app, name))
         row = cur.fetchone()
     if row is None:
         return "manifest %s/%s is gone or was not waiting for a check" % (app, name)
-    content, pool = row
-    rendered, error = _dry_run_and_apply(conn, op_id, "%s/%s" % (app, name), content, pool, app)
+    content, pool, namespace = row
+    rendered, error = _dry_run_and_apply(conn, op_id, "%s/%s" % (app, name), content, pool, app, namespace)
     with conn, conn.cursor() as cur:
         cur.execute("UPDATE manifests SET state = %s, message = %s, applied = COALESCE(%s, applied), "
                     "updated_at = now() WHERE app = %s AND name = %s AND content = %s",
@@ -379,13 +381,13 @@ def deploy_app(conn, me, op_id, target, force):
     first failure stops the run and is named in the message of the app. The manifests after it keep their state."""
     app = _app_target(target)
     with conn, conn.cursor() as cur:
-        cur.execute("SELECT pool FROM apps WHERE name = %s AND state = 'deploying'", (app,))
+        cur.execute("SELECT pool, namespace FROM apps WHERE name = %s AND state = 'deploying'", (app,))
         row = cur.fetchone()
         cur.execute("SELECT name, content FROM manifests WHERE app = %s ORDER BY position, name", (app,))
         items = cur.fetchall()
     if row is None:
         return "app %s is gone or was not waiting for a deploy" % app
-    pool = row[0]
+    pool, namespace = row
 
     def app_state(state, message):
         with conn, conn.cursor() as cur:
@@ -397,7 +399,7 @@ def deploy_app(conn, me, op_id, target, force):
         with conn, conn.cursor() as cur:
             cur.execute("UPDATE manifests SET state = 'checking', message = NULL, updated_at = now() "
                         "WHERE app = %s AND name = %s", (app, name))
-        rendered, error = _dry_run_and_apply(conn, op_id, label, content, pool, app)
+        rendered, error = _dry_run_and_apply(conn, op_id, label, content, pool, app, namespace)
         if error is None:
             error = _wait_ready(conn, op_id, label, rendered)
         with conn, conn.cursor() as cur:
@@ -412,8 +414,9 @@ def deploy_app(conn, me, op_id, target, force):
 
 
 def delete_app(conn, me, op_id, target, force):
-    """Delete the objects of the manifests in reverse order, so the Deployment goes before its claim and the
-    namespace goes last. Then delete the rows. A failure keeps the rows, and the operator can try again."""
+    """Delete the objects of the manifests in reverse order, so the Deployment goes before its claim. The namespace
+    stays, because other apps may use it. Then delete the rows. A failure keeps the rows, and the operator can try
+    again."""
     app = _app_target(target)
     with conn, conn.cursor() as cur:
         cur.execute("SELECT 1 FROM apps WHERE name = %s AND state = 'deleting'", (app,))
@@ -463,9 +466,37 @@ def delete_manifest(conn, me, op_id, target, force):
 
 
 # kind -> function(conn, me, op_id, target, force) that returns the done message or raises OpFailed.
+def delete_namespace(conn, me, op_id, target, force):
+    """Delete the namespace in the cluster with what is left in it, then its row. An app that uses it stops the op."""
+    found = re.match(r"^namespace:([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)$", target)
+    if not found:
+        raise OpFailed("bad namespace target %r" % target)
+    name = found.group(1)
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT builtin FROM namespaces WHERE name = %s", (name,))
+        row = cur.fetchone()
+        cur.execute("SELECT string_agg(name, ', ' ORDER BY name) FROM apps WHERE namespace = %s", (name,))
+        users = cur.fetchone()[0]
+    if row is None:
+        return "namespace %s is gone" % name
+    if row[0]:
+        raise OpFailed("namespace %s is built in" % name)
+    if users:
+        raise OpFailed("namespace %s is used by the apps %s" % (name, users))
+    set_op(conn, op_id, progress="deleting namespace %s" % name)
+    code, output = kubectl_result("delete", "namespace", name, "--ignore-not-found", "--wait=true",
+                                  "--timeout=%ds" % READY_TIMEOUT, timeout=READY_TIMEOUT + 30)
+    if code != 0:
+        raise OpFailed("kubectl delete namespace failed: %s" % output[-800:])
+    with conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM namespaces WHERE name = %s AND NOT builtin", (name,))
+    return "namespace %s deleted" % name
+
+
 OP_HANDLERS = {"remove_worker": remove_worker, "remove_admin": remove_admin, "cleanup_join": cleanup_join,
                "relabel_worker": relabel_worker, "reboot_worker": reboot_worker, "apply_manifest": apply_manifest,
-               "delete_manifest": delete_manifest, "deploy_app": deploy_app, "delete_app": delete_app}
+               "delete_manifest": delete_manifest, "deploy_app": deploy_app, "delete_app": delete_app,
+               "delete_namespace": delete_namespace}
 
 
 def run_op(conn, me, row):
