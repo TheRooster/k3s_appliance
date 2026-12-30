@@ -18,7 +18,7 @@ async function api(method, path, body) {
 const PAGES = [["/ui/", "Dashboard"], ["/ui/apps/", "Apps"], ["/ui/pools/", "Pools"], ["/ui/nodes/", "Nodes"], ["/ui/images/", "Images"], ["/ui/admin/", "Admin"]];
 // The objects whose read permission shows each page in the menu. One of them is enough.
 const PAGE_READS = { "/ui/": ["Status"], "/ui/apps/": ["App", "Namespace"], "/ui/pools/": ["Pool"], "/ui/nodes/": ["Node", "AdminNode"],
-  "/ui/images/": ["Image"], "/ui/admin/": ["SSHKey", "User", "Role", "Audit"] };
+  "/ui/images/": ["Image"], "/ui/admin/": ["Certificate", "SSHKey", "User", "Role", "Audit"] };
 const LOGO = '<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><g fill="none" stroke="#fff" stroke-width="1.5"><rect x="1" y="2" width="20" height="5" rx="1.5"/><rect x="1" y="9" width="20" height="5" rx="1.5"/><rect x="1" y="16" width="20" height="5" rx="1.5"/></g><circle cx="17" cy="4.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="11.5" r="1.3" fill="#3fbf6f"/><circle cx="17" cy="18.5" r="1.3" fill="#e6a23c"/></svg>';
 $("top").innerHTML = '<div class="wrap"><h1>' + LOGO + 'K8S Appliance</h1><nav>' + PAGES.map(([url, name], i) =>
   '<a href="' + url + '"' + (i ? ' class="auth" hidden' : "") + (url === location.pathname ? ' aria-current="page"' : "") + ">" + name + "</a>").join("") +
@@ -35,7 +35,7 @@ function can(object, action, scope) {
     && (scope === undefined || g.scope === "*" || g.scope === scope));
 }
 // Controls marked need-<Object>-<action> hide when no grant gives that permission for any scope.
-const NEEDS = ["Node", "AdminNode", "Pool", "Image", "Namespace", "App", "SSHKey", "User", "Role", "Audit"].flatMap((o) =>
+const NEEDS = ["Node", "AdminNode", "Pool", "Image", "Namespace", "App", "SSHKey", "User", "Role", "Audit", "Certificate"].flatMap((o) =>
   ["read", "write", "delete"].map((a) => [o, a]));
 // A GET of a list the user may not read gives empty, so a page shows what it can.
 const EMPTY_STATUS = { pools: [], cluster_apps: [], reconcilers: [], services: [], database: [], vips: {} };

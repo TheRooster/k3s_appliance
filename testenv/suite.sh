@@ -99,7 +99,7 @@ stage_images() { $T down >/dev/null 2>&1; "$HERE/build-images.sh"; }
 stage_install() {
   s fresh_admins 1 2
   s install1
-  t tuitest; t d0test; t uploadtest; t userstest
+  t tuitest; t d0test; t uploadtest; t userstest; t acmetest
   # backuptest restores etcd, which needs a cluster with one admin node.
   t backuptest
   t j1test

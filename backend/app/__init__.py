@@ -25,6 +25,7 @@ from . import (
     roles,
     sshkeys,
     status,
+    tls,
     users,
 )
 
@@ -90,6 +91,7 @@ def create_app():
     app.register_blueprint(users.bp)
     app.register_blueprint(roles.bp)
     app.register_blueprint(namespaces.bp)
+    app.register_blueprint(tls.bp)
     app.register_blueprint(status.bp)
     app.register_blueprint(bootstrap.bp)
     app.register_blueprint(ipxe.bp)

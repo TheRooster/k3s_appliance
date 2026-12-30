@@ -147,6 +147,12 @@ Fix: print the SHA-256 fingerprint at the end of install and join, add it to `do
 `subjectAltName=IP:<external VIP>`, and accept an operator certificate and key (an `ADMIN_UI_CERT` and
 `ADMIN_UI_KEY` input, copied to every admin node by the join).
 
+Status 2026-12-30: the operator certificate is built differently. The Admin page takes an uploaded certificate and
+key, or gets one by ACME with a DNS-01 challenge and renews it (lego, `reconciler/acme_renew.py`). Every admin node
+installs it from the database (`reconciler/tls_sync.py`), so a join copies nothing. The self-signed certificate
+stays the default until an operator sets one. The fingerprint print and the subjectAltName of the self-signed
+certificate are not done.
+
 ### 6. Root on one worker reaches every other worker and the database
 
 The internal network has no protection against a node of its own:

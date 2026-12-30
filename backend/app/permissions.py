@@ -23,6 +23,7 @@ OBJECTS = {
     "SSHKey": (ACTIONS, None, "SSH keys of waiting workers"),
     "User": (ACTIONS, None, "users and the roles of a user"),
     "Role": (ACTIONS, None, "roles and their permissions"),
+    "Certificate": (("read", "write"), None, "the admin UI certificate: upload or ACME"),
     "Audit": (("read",), None, "the activity list"),
     "Status": (("read",), None, "the dashboard"),
     "LoadBalancer": (("read",), None, "load balancers"),

@@ -26,7 +26,8 @@ OWN_ROWS = {"images.create_image", "images.finish_image", "images.delete_image",
             "images.upload_chunk", "api.not_found"}
 # Body fields that name what changed. Passwords, tokens and key text stay out.
 BODY_FIELDS = ("name", "username", "label", "hostname", "pool", "pools", "nodes", "node_ids", "force", "image_id",
-               "order", "boot_mode", "labels", "taints", "roles", "namespace", "grants")
+               "order", "boot_mode", "labels", "taints", "roles", "namespace", "grants", "domains", "provider",
+               "server")
 # A label for each route, so the list reads as actions. A new route gets its method and rule.
 ACTIONS = {
     "api.login": "sign in", "api.logout": "sign out",
@@ -43,6 +44,8 @@ ACTIONS = {
     "users.change_password": "change password",
     "roles.create_role": "create role", "roles.edit_role": "edit role", "roles.delete_role": "delete role",
     "namespaces.create_namespace": "create namespace", "namespaces.delete_namespace": "delete namespace",
+    "tls.upload_certificate": "upload admin UI certificate", "tls.set_acme": "set up ACME certificate",
+    "tls.renew": "renew ACME certificate", "tls.use_self_signed": "use self-signed certificate",
 }
 CHANGES = ("POST", "PUT", "PATCH", "DELETE")
 

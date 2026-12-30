@@ -13,6 +13,34 @@
 <form id="login" hidden></form>
 
 <div id="main" hidden>
+  <section class="panel need-Certificate-read">
+    <div class="head"><h2>Admin UI certificate</h2><span class="act need-Certificate-write"><button id="cert-upload">Upload</button> <button id="cert-acme" class="primary">Set up ACME</button></span></div>
+    <p><small>Every admin node serves this certificate on the external VIP, and a change reaches each node within 30 seconds.
+      ACME gets the certificate with a DNS-01 challenge through the API of your DNS provider, and renews it before it ends.
+      Stored credentials are never shown again, only their names.</small></p>
+    <dl id="cert-info" class="facts"></dl>
+    <p class="need-Certificate-write"><button id="cert-renew" hidden>Renew now</button> <button id="cert-self" hidden>Use the self-signed certificate</button></p>
+    <form id="cert-upload-form" class="card" hidden>
+      <h3>Upload a certificate</h3>
+      <label>Certificate (PEM: the server certificate first, then its chain) <textarea name="certificate" rows="6" maxlength="65536" required></textarea></label>
+      <label>Private key (PEM, not encrypted) <textarea name="key" rows="4" maxlength="65536" autocomplete="off" required></textarea></label>
+      <button class="primary">Upload</button> <button type="button" id="cert-upload-cancel">Cancel</button>
+    </form>
+    <form id="cert-acme-form" class="card" hidden>
+      <h3>ACME with a DNS-01 challenge</h3>
+      <label>Domains, comma separated <input name="domains" maxlength="2600" placeholder="appliance.example.com" required></label>
+      <label>Contact email (optional) <input name="email" type="email" maxlength="320"></label>
+      <label>ACME directory URL <input name="server" type="url" maxlength="500" placeholder="https://acme-v02.api.letsencrypt.org/directory"></label>
+      <label>CA root of a private ACME server (PEM, optional) <textarea name="ca_pem" rows="3" maxlength="65536"></textarea></label>
+      <label>DNS provider, as lego names it (go-acme.github.io/lego/dns) <input name="provider" maxlength="64" placeholder="cloudflare" required></label>
+      <label>Credentials, one NAME=value per line <textarea name="env" rows="3" autocomplete="off" placeholder="CF_DNS_API_TOKEN=..."></textarea></label>
+      <p><small id="cert-env-note"></small></p>
+      <label>DNS resolvers (optional), host:port, comma separated <input name="resolvers" maxlength="800"></label>
+      <label>Propagation wait in seconds (0 checks the records) <input name="propagation_wait" type="number" min="0" max="600" value="0"></label>
+      <button class="primary">Save and get a certificate</button> <button type="button" id="cert-acme-cancel">Cancel</button>
+    </form>
+  </section>
+
   <section class="panel need-SSHKey-read">
     <div class="head"><h2>Worker SSH keys</h2><button id="add-key" class="act primary need-SSHKey-write">Add key</button></div>
     <p><small>A worker that waits for pre-config accepts these keys for <code>root</code>, so partitions, volumes and arrays can be made by hand.

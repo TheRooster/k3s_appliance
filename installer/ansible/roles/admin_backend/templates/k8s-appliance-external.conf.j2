@@ -6,8 +6,9 @@ limit_req_zone $binary_remote_addr zone=appliance_login:1m rate=10r/m;
 server {
     listen {{ external_vip }}:{{ admin_ui_port }} ssl;
     server_name _;
-    ssl_certificate {{ backend_tls_dir }}/admin-ui.crt;
-    ssl_certificate_key {{ backend_tls_dir }}/admin-ui.key;
+    # k8s-tls-sync writes this pair: the self-signed, an uploaded or the ACME certificate (tls_settings).
+    ssl_certificate {{ backend_tls_dir }}/admin-ui-active.crt;
+    ssl_certificate_key {{ backend_tls_dir }}/admin-ui-active.key;
     ssl_protocols TLSv1.2 TLSv1.3;
     # The backend's MAX_CONTENT_LENGTH does not limit JSON bodies on Werkzeug before 2.3 (Debian 12), so nginx
     # holds every route to 64 KB. The image chunk location below allows 8 MB.

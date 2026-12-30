@@ -1,0 +1,11 @@
+---
+# The service runs the reconciler package, so a new copy of it restarts the service too. A missing unit (first
+# install, before this role wrote it) is skipped.
+- name: Restart tls sync  # noqa: command-instead-of-module
+  ansible.builtin.shell: |
+    systemctl daemon-reload
+    systemctl cat k8s-tls-sync >/dev/null 2>&1 || exit 0
+    [ -f {{ appliance_etc_dir }}/tls-sync.env ] || exit 0
+    systemctl restart k8s-tls-sync
+  listen: Restart reconcilers
+  changed_when: true

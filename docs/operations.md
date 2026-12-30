@@ -24,7 +24,8 @@ The install creates the first admin UI user from `ADMIN_USER` and `ADMIN_PASSWOR
 holds 1 or more roles, and a role holds permissions. A permission is an action on an object, with a scope:
 
 - **Actions.** read, write and delete. Write covers creating and changing, including deploy, reboot and assign.
-- **Objects.** Node, AdminNode, Pool, Image, Namespace, App, SSHKey, User, Role, Audit, Status and LoadBalancer.
+- **Objects.** Node, AdminNode, Pool, Image, Namespace, App, SSHKey, User, Role, Audit, Status, LoadBalancer and
+  Certificate.
   App.<Kind> covers the manifests that hold objects of one kind, such as App.Secret or App.ClusterRoleBinding, and
   App.Other covers every kind not listed.
 - **Scope.** All objects, or the named pools or namespaces. A Pool takes its own name. A Node takes the name of its
@@ -64,6 +65,38 @@ sudo bash -c 'read -rsp "New password: " ADMIN_PASSWORD; echo; export ADMIN_PASS
   . /etc/k8s-appliance/backend.env; cd /opt/k8s-appliance/backend
   ADMIN_DSN="$ADMIN_DSN" PYTHONPATH=/opt/k8s-appliance/lib python3 -m app.create_user admin'
 ```
+
+## Admin UI certificate
+
+The installer makes a self-signed certificate, and browsers warn about it. The certificate panel on the Admin page
+replaces it, for users with the permission Certificate write:
+
+- **Upload.** A PEM certificate, its chain after it, and a key that is not encrypted. The backend refuses a key of
+  another certificate and a certificate that has ended.
+- **ACME.** The appliance gets a certificate with a DNS-01 challenge and renews it. No port is opened: the CA checks
+  a TXT record that lego writes through the API of your DNS provider. Give the domains, the provider by its lego
+  name (see the [provider list](https://go-acme.github.io/lego/dns/)) and its credentials as `NAME=value` lines.
+  Let's Encrypt is the default. A private ACME server takes its directory URL and, when its root is not public, its
+  CA root as PEM.
+- **Use the self-signed certificate.** Serves the installer's certificate again. The stored certificate and ACME
+  settings stay.
+
+Each admin node runs `k8s-tls-sync`, which installs the chosen certificate within 30 seconds. It tests the nginx
+config before the reload and keeps the old certificate when the test fails.
+
+`k8s-acme-renew.timer` starts a run every 5 minutes on each admin node. One node at a time runs lego, under a
+database lock. A run calls the CA when a save or Renew now asks for a certificate, or when the last run is over 12
+hours old. lego renews when about a third of the certificate's life is left. The panel shows the result of the last
+run, and a failed run keeps the served certificate. lego runs as `k8s-acme`, an account that may only read the ACME
+settings and write the result. Its state, the ACME account key included, is stored in the database, so every
+admin node renews with the same account.
+
+The backend stores the DNS credentials and does not read them back: the panel shows their names only. Save the
+settings with the credentials empty to keep the stored ones. The backend refuses names that change how lego runs
+(`LD_*`, `LEGO_*`, `PATH` and others), names that end in `_FILE`, which lego would read from a file on the node, and
+the providers `exec` and `manual`.
+
+The installer fetches lego v5.10.3 from GitHub and checks its SHA-256 (`installer/ansible/roles/tls/vars/main.yml`).
 
 ## Node pools
 
@@ -218,6 +251,7 @@ The light is amber while other admin nodes run another build, and green when eve
 | Image copies between admin nodes | `journalctl -u k8s-image-sync` |
 | Load balancers | `journalctl -u k8s-lb-controller` |
 | Backups | `journalctl -u k8s-appliance-backup` |
+| Admin UI certificate | `journalctl -u k8s-tls-sync` and `-u k8s-acme-renew` (the Admin page shows the last run) |
 | Manifest apply, app deploy and delete | `journalctl -u k8s-admin-join` (the apps page shows the result) |
 | Worker boot | The worker console, lines that start with `k8s-appliance` |
 

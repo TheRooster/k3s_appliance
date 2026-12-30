@@ -136,5 +136,6 @@ to a managed file are overwritten.
 | Cluster objects, Patroni state | etcd |
 | Generated secrets | `/etc/k8s-appliance/secrets/` on each admin node |
 | etcd CA and certificates | `/etc/etcd/pki/` on each admin node |
+| Admin UI certificate and key, ACME settings and state | Postgres table `tls_settings`; served from `/etc/k8s-appliance/tls/admin-ui-active.*` |
 
 Every admin node holds the etcd CA key. Root on one admin node gives control of the whole cluster.

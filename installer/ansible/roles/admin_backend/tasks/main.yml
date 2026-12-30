@@ -355,6 +355,22 @@
   loop_control:
     label: "{{ item.name }}"
 
+# nginx serves the admin-ui-active pair. k8s-tls-sync (role tls) replaces it with an uploaded or ACME certificate.
+# Until then, and on a first install, it is a copy of the self-signed one.
+- name: Serve the self-signed certificate when no other one is served yet
+  ansible.builtin.copy:
+    src: "{{ backend_tls_dir }}/{{ item.from }}"
+    dest: "{{ backend_tls_dir }}/{{ item.to }}"
+    remote_src: true
+    force: false
+    mode: "{{ item.mode }}"
+  loop:
+    - { from: admin-ui.key, to: admin-ui-active.key, mode: "0600" }
+    - { from: admin-ui.crt, to: admin-ui-active.crt, mode: "0644" }
+  loop_control:
+    label: "{{ item.to }}"
+  notify: Restart nginx
+
 - name: Write the external nginx site (admin UI on the external VIP only)
   ansible.builtin.template:
     src: k8s-appliance-external.conf.j2

@@ -1,0 +1,187 @@
+---
+# The admin UI certificate (security review finding 5, docs/operations.md). tls_settings (migration 0034)
+# picks self-signed, an uploaded certificate or ACME. k8s-acme-renew runs lego as k8s-acme every 5 minutes and
+# stores an ACME certificate in tls_settings. k8s-tls-sync installs the chosen certificate for nginx on this node.
+- name: Read the installed lego version
+  ansible.builtin.shell: "{{ lego_bin }} --version 2>/dev/null | awk '{print $3}'"
+  register: tls_lego_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install lego {{ lego_version }}
+  when: tls_lego_installed.stdout != lego_version and not ansible_check_mode
+  block:
+    - name: Download lego
+      ansible.builtin.get_url:
+        url: "https://github.com/go-acme/lego/releases/download/v{{ lego_version }}/lego_v{{ lego_version }}_linux_{{ lego_arch }}.tar.gz"
+        dest: /var/lib/k8s-appliance/install/lego.tar.gz
+        checksum: "sha256:{{ lego_sha256[lego_arch] }}"
+        mode: "0600"
+      register: tls_lego_download
+      until: tls_lego_download is succeeded
+      retries: 5
+      delay: 15
+
+    - name: Unpack the lego binary
+      ansible.builtin.unarchive:
+        src: /var/lib/k8s-appliance/install/lego.tar.gz
+        dest: /usr/local/bin
+        include: [lego]
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+
+- name: Find nologin
+  ansible.builtin.shell: PATH="$PATH:/usr/sbin:/sbin" command -v nologin
+  register: tls_nologin
+  changed_when: false
+  check_mode: false
+
+- name: Create the ACME service account
+  ansible.builtin.user:
+    name: "{{ tls_acme_user }}"
+    system: true
+    create_home: false
+    shell: "{{ tls_nologin.stdout }}"
+
+# An upgrade runs on one admin node at a time, each its own controller, so a new random secret would differ between
+# the nodes, and each install would reset the role to its own. The joined nodes share the Patroni superuser secret,
+# so a password derived from it is the same on every node.
+- name: Derive the ACME and TLS sync database passwords
+  ansible.builtin.shell: |
+    umask 077
+    python3 -c 'import hashlib, hmac, sys
+    key = open(sys.argv[1], "rb").read().strip()
+    print(hmac.new(key, sys.argv[2].encode(), hashlib.sha256).hexdigest()[:32])' \
+      {{ appliance_secrets_dir }}/patroni_superuser_password {{ item }}_db_password > {{ appliance_secrets_dir }}/{{ item }}_db_password
+  args:
+    creates: "{{ appliance_secrets_dir }}/{{ item }}_db_password"
+  loop: [acme, tls_sync]
+
+- name: Create the ACME and TLS sync database roles
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_role
+  vars:
+    db_role: "{{ item }}"
+    db_role_db: "{{ tls_db }}"
+  loop: [acme, tls_sync]
+
+# The backend writes the DNS credentials and the key, and reads neither back. The renewal service reads the
+# settings and writes the result. The sync service reads the chosen certificate only.
+- name: Grant the tls_settings privileges
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: db_grants
+  vars:
+    grants_db: "{{ tls_db }}"
+    grants:
+      - role: appliance_admin
+        table: tls_settings
+        privs: SELECT
+        columns: [id, source, subject, issuer, not_after, domains, acme_domains, acme_email, acme_server,
+                  acme_ca_pem, acme_dns_provider, acme_dns_env_names, acme_dns_resolvers, acme_propagation_wait,
+                  renew_request, renew_done, acme_last_run, acme_last_ok, acme_last_result, updated_at, updated_by]
+      - role: appliance_admin
+        table: tls_settings
+        privs: UPDATE
+        columns: [source, cert_pem, key_pem, subject, issuer, not_after, domains, acme_domains, acme_email,
+                  acme_server, acme_ca_pem, acme_dns_provider, acme_dns_env, acme_dns_env_names, acme_dns_resolvers,
+                  acme_propagation_wait, renew_request, updated_at, updated_by]
+      - { role: acme, table: tls_settings, privs: SELECT }
+      - role: acme
+        table: tls_settings
+        privs: UPDATE
+        columns: [cert_pem, key_pem, subject, issuer, not_after, domains, updated_at, acme_state, acme_last_run,
+                  acme_last_ok, acme_last_result, renew_done]
+      - { role: tls_sync, table: tls_settings, privs: SELECT, columns: [id, source, cert_pem, key_pem] }
+
+- name: Write the ACME and TLS sync environments
+  ansible.builtin.copy:
+    dest: "{{ appliance_etc_dir }}/{{ item.name }}.env"
+    content: "{{ item.content }}"
+    owner: root
+    group: "{{ item.group }}"
+    mode: "0640"
+  loop:
+    - name: acme
+      group: "{{ tls_acme_user }}"
+      content: |
+        ACME_DSN=postgresql://acme:{{ secret_acme_db_password }}@{{ internal_vip }}:5432/{{ tls_db }}
+        LEGO_BIN={{ lego_bin }}
+    - name: tls-sync
+      group: root
+      content: |
+        TLS_SYNC_DSN=postgresql://tls_sync:{{ secret_tls_sync_db_password }}@{{ internal_vip }}:5432/{{ tls_db }}
+        TLS_DIR={{ backend_tls_dir }}
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Restart tls sync
+  no_log: true
+
+- name: Install the ACME renewal and TLS sync units
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/{{ item.name }}
+    content: "{{ item.content }}"
+    mode: "0644"
+  loop:
+    - name: k8s-acme-renew.service
+      content: |
+        [Unit]
+        Description=K8S Appliance ACME certificate of the admin UI
+        After=network-online.target
+        Wants=network-online.target
+
+        [Service]
+        Type=oneshot
+        User={{ tls_acme_user }}
+        EnvironmentFile={{ appliance_etc_dir }}/acme.env
+        Environment=PYTHONPATH={{ appliance_lib_dir }}
+        ExecStart={{ ansible_python.executable }} -m reconciler.acme_renew
+        TimeoutStartSec=20min
+        NoNewPrivileges=true
+        ProtectSystem=strict
+        ProtectHome=true
+        PrivateTmp=true
+        PrivateDevices=true
+    - name: k8s-acme-renew.timer
+      content: |
+        [Unit]
+        Description=K8S Appliance ACME certificate check, every 5 minutes
+
+        [Timer]
+        OnBootSec=2min
+        OnUnitActiveSec=5min
+        RandomizedDelaySec=30
+
+        [Install]
+        WantedBy=timers.target
+    - name: k8s-tls-sync.service
+      content: |
+        [Unit]
+        Description=K8S Appliance admin UI certificate install
+        After=network-online.target nginx.service
+        Wants=network-online.target
+
+        [Service]
+        EnvironmentFile={{ appliance_etc_dir }}/tls-sync.env
+        Environment=PYTHONPATH={{ appliance_lib_dir }}
+        ExecStart={{ ansible_python.executable }} -m reconciler.tls_sync
+        Restart=always
+        RestartSec=5
+
+        [Install]
+        WantedBy=multi-user.target
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Restart tls sync
+
+- name: Enable the ACME timer and the TLS sync
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: [k8s-acme-renew.timer, k8s-tls-sync]

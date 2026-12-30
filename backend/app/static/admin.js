@@ -1,6 +1,71 @@
 "use strict";
-// Appliance settings that belong to no node: the SSH keys that waiting workers accept, the users, the roles and the
-// activity list. Each panel loads only when the user may read it.
+// Appliance settings that belong to no node: the admin UI certificate, the SSH keys that waiting workers accept, the
+// users, the roles and the activity list. Each panel loads only when the user may read it.
+
+let tlsNow = null;
+const SOURCES = { "self-signed": "Self-signed by the installer", upload: "Uploaded", acme: "ACME" };
+
+async function loadTls() {
+  if (!can("Certificate", "read")) return;
+  const t = tlsNow = await api("GET", "/api/tls"), a = t.acme;
+  const rows = [["Source", SOURCES[t.source] || t.source]];
+  if (t.source !== "self-signed") rows.push(["Names", t.domains.join(", ") || t.subject], ["Issuer", t.issuer], ["Ends", t.not_after && new Date(t.not_after).toLocaleString()]);
+  if (t.source === "acme") {
+    rows.push(["DNS provider", a.provider], ["Directory", a.server],
+      ["Last run", a.pending ? "a certificate is asked for, the next run is within 5 minutes" : a.last_run ? new Date(a.last_run).toLocaleString() + " (" + ago(a.last_run) + ")" : "not yet"]);
+    if (a.last_result) rows.push(["Result", (a.last_ok ? "" : "failed: ") + a.last_result, a.last_ok ? "pre" : "pre err"]);
+  }
+  rows.push(["Changed", t.updated_by ? new Date(t.updated_at).toLocaleString() + " by " + t.updated_by : "never"]);
+  $("cert-info").replaceChildren(...rows.flatMap(([k, v, cls]) => [el("dt", "", k), el("dd", cls || "", v == null || v === "" ? "–" : String(v))]));
+  $("cert-renew").hidden = t.source !== "acme";
+  $("cert-self").hidden = t.source === "self-signed";
+}
+
+const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
+const list = (text) => text.split(",").map((s) => s.trim()).filter(Boolean);
+function closeCertForms() { $("cert-upload-form").hidden = $("cert-acme-form").hidden = true; }
+$("cert-upload").onclick = () => { closeCertForms(); $("cert-upload-form").reset(); $("cert-upload-form").hidden = false; };
+$("cert-upload-cancel").onclick = closeCertForms;
+$("cert-upload-form").onsubmit = async (ev) => {
+  ev.preventDefault(); say("");
+  try {
+    await api("PUT", "/api/tls/upload", { certificate: ev.target.certificate.value, key: ev.target.key.value });
+    closeCertForms(); say("Certificate saved. Every admin node serves it within 30 seconds.", "ok"); await Promise.all([loadTls(), loadAudit(true)]);
+  } catch (e) { say(e.message, "err"); }
+};
+$("cert-acme").onclick = () => {
+  closeCertForms(); const f = $("cert-acme-form"), a = (tlsNow || {}).acme || {}; f.reset();
+  f.domains.value = (a.domains || []).join(", "); f.email.value = a.email || ""; f.server.value = a.server || "";
+  f.provider.value = a.provider || ""; f.resolvers.value = (a.resolvers || []).join(", "); f.propagation_wait.value = a.propagation_wait || 0;
+  $("cert-env-note").textContent = (a.env_names || []).length ? "Stored: " + a.env_names.join(", ") + ". Leave the credentials empty to keep them." : "No credentials stored.";
+  f.hidden = false; f.domains.focus();
+};
+$("cert-acme-cancel").onclick = closeCertForms;
+$("cert-acme-form").onsubmit = async (ev) => {
+  ev.preventDefault(); say(""); const f = ev.target;
+  const body = { domains: list(f.domains.value.toLowerCase()), email: f.email.value.trim(), server: f.server.value.trim(), provider: f.provider.value.trim(),
+    resolvers: list(f.resolvers.value), propagation_wait: Number(f.propagation_wait.value) || 0 };
+  if (f.ca_pem.value.trim()) body.ca_pem = f.ca_pem.value;
+  if (f.env.value.trim()) {
+    body.env = {};
+    for (const l of lines(f.env.value)) { const i = l.indexOf("="); if (i < 1) { say("Each credential line is NAME=value", "err"); return; } body.env[l.slice(0, i).trim()] = l.slice(i + 1); }
+  }
+  try {
+    await api("PUT", "/api/tls/acme", body);
+    closeCertForms(); say("Saved. The next renewal run, within 5 minutes, asks for a certificate.", "ok"); await Promise.all([loadTls(), loadAudit(true)]);
+  } catch (e) { say(e.message, "err"); }
+};
+$("cert-renew").onclick = async () => {
+  say("");
+  try { await api("POST", "/api/tls/renew"); say("A new certificate is asked for. The next run is within 5 minutes.", "ok"); await Promise.all([loadTls(), loadAudit(true)]); }
+  catch (e) { say(e.message, "err"); }
+};
+$("cert-self").onclick = async () => {
+  say("");
+  if (!confirm("Serve the self-signed certificate again?\nBrowsers then warn about the admin UI. The stored certificate and ACME settings stay.")) return;
+  try { await api("PUT", "/api/tls/self-signed"); say("Every admin node serves the self-signed certificate within 30 seconds.", "ok"); await Promise.all([loadTls(), loadAudit(true)]); }
+  catch (e) { say(e.message, "err"); }
+};
 
 async function loadKeys() {
   const { keys } = await api("GET", "/api/ssh-keys");
@@ -211,4 +276,4 @@ let auditTimer = null;
 $("audit-q").oninput = () => { clearTimeout(auditTimer); auditTimer = setTimeout(() => loadAudit(true).catch((e) => say(e.message, "err")), 300); };
 $("audit-more").onclick = () => loadAudit(false).catch((e) => say(e.message, "err"));
 
-start(() => Promise.all([can("SSHKey", "read") && loadKeys(), loadUsers(), loadRoles(), loadAudit(true)]));
+start(() => Promise.all([loadTls(), can("SSHKey", "read") && loadKeys(), loadUsers(), loadRoles(), loadAudit(true)]));

@@ -1,0 +1,11 @@
+---
+tls_db: kea
+tls_acme_user: k8s-acme
+# lego, the ACME client (docs/operations.md, Admin UI certificate). The SHA-256 values come from lego_5.10.3_checksums.txt of the
+# GitHub release, so a changed archive fails the download.
+lego_version: 5.10.3
+lego_sha256:
+  amd64: 7cc659e72831edb002a772269b8c23eddb258f620ab2b3406bda52ea3223aa24
+  arm64: 0332bfe7917da3799c1d0e0cba9e4720bdcb757cd7bd2d25495580079be42999
+lego_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_architecture] }}"
+lego_bin: /usr/local/bin/lego
