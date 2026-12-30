@@ -14,7 +14,17 @@ login, or from a compromised app pod.
   kernel argument rules, the iPXE and bootstrap token flow, the UI scripts (HTML sinks), the installer secret
   handling, and the backup file modes.
 - Tested: `manifest_rules.render` accepted all 4 escalation manifests of finding 1 (run on the Mac with the
-  project venv). Findings 2 and 3 rest on documented Kubernetes and flannel behaviour and were not run on a VM.
+  project venv).
+- Tested on a VM, 2026-12-30: one admin node (HA_POSTURE=single, k3s v1.37.4) and one Alpine worker, all through
+  the app API as a UI user:
+  - Finding 1: a `ClusterRoleBinding` of `cluster-admin` to `default:default` was applied, and `kubectl auth can-i
+    create pods -n kube-system` then answered yes for that account.
+  - Finding 2: a Service with `externalIPs: [<external VIP>]` and port 8443 made the admin UI unreachable (curl
+    gave 000) until the Service was deleted. A Service with `externalIPs: [10.10.0.1]` and port 5432 sent a new
+    TCP connection from admin1 to 10.10.0.1:5432 to a pod, which answered with its own banner.
+  - Finding 3: a busybox pod on the worker got an iPXE script with a bootstrap URL from
+    `http://<admin internal address>/ipxe/node?mac=<worker MAC>`, and 10 s later read the bootstrap script
+    (24,517 bytes), which held the k3s agent token. Each such fetch also uses up the worker's current token.
 
 ## Findings, worst first
 
@@ -44,6 +54,9 @@ other object. These 4 manifests pass `render()` today:
 - A Deployment in `kube-system` with `serviceAccountName` set to a controller account and `tolerations: [{operator:
   Exists}]`. The rules check neither the namespace, the account nor the tolerations.
 - A Service with `externalIPs` (finding 2).
+- A pod in an app with no pool (`"pool": null`, a cluster app) that sets `nodeName: admin1` and tolerates the
+  control-plane taint. `render()` returns before the `nodeName` check when the pool is None
+  (`appliance_common/manifest_rules.py` line 108), so the pod skips the scheduler and runs on an admin node.
 
 Every UI user is a full admin today, so this turns a stolen session into root on every admin node. With roles
 (a "deploy apps only" user), it is a direct privilege escalation.
@@ -57,6 +70,7 @@ Fix, in order of value:
    hostPath, privileged containers and host namespaces itself. Keep `manifest_rules` for early, readable errors.
 4. Refuse `serviceAccountName` other than the app's own, `tolerations` of the control-plane taint, and Service
    `externalIPs`.
+5. Run the `nodeName` check for cluster apps too, before the pool test.
 
 ### 2. Service externalIPs capture the admin UI and Postgres
 
