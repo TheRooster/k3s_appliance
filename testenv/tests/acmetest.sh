@@ -2,6 +2,7 @@
 # The admin UI certificate (security review finding 5): an upload, then ACME with a DNS-01 challenge, a forced
 # renewal, and back to self-signed. Pebble, the test CA of Let's Encrypt, runs on admin1 for the test with its DNS
 # server pebble-challtestsrv, and a small shim turns lego's httpreq calls into TXT records there.
+# Also checks the HSTS header, the hidden nginx version and the backend sandbox (findings 8 and 9).
 # Needs one installed admin node. Fetches Pebble v2.10.3 from GitHub, checked by SHA-256.
 . "$(dirname "$0")/lib.sh"
 SERVED="openssl s_client -connect 192.168.105.250:8443 -servername ui.example.com </dev/null 2>/dev/null"
@@ -128,6 +129,13 @@ self=$(vm 1 'sudo openssl x509 -noout -fingerprint -sha256 -in /etc/k8s-applianc
 wait_until 90 "the VIP serves the self-signed certificate" '[ "$(served -fingerprint -sha256)" = "$self" ]'
 vm 1 'sudo systemctl start k8s-acme-renew'
 check "a self-signed source runs no ACME" "$(vm 1 'sudo journalctl -u k8s-acme-renew -n 3 -o cat' | grep -c 'acme_renew not ACME')" 1
+
+echo "=== headers and the backend sandbox (security review findings 8 and 9)"
+check "HSTS for a year" "$(curl -sk -D - -o /dev/null $U/ui/ | tr -d '\r' | grep -i '^strict-transport-security:' | cut -d' ' -f2)" "max-age=31536000"
+check "an error page names no nginx version" "$(curl -sk $U/inventory/x | grep -c 'nginx/[0-9]')" 0
+for p in ProtectSystem=strict NoNewPrivileges=yes ProtectHome=yes PrivateTmp=yes; do
+  check "the backend runs with $p" "$(vm 1 "systemctl show k8s-admin-backend -p ${p%%=*}")" "$p"
+done
 
 vm 1 'sudo systemctl stop acmetest-pebble acmetest-dns acmetest-shim; sudo rm -rf /opt/acmetest'
 echo "=== acmetest done"

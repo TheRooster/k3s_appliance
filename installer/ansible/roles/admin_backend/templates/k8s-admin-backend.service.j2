@@ -12,6 +12,13 @@ WorkingDirectory={{ backend_dir }}
 ExecStart={{ backend_probe.stdout_lines[1] }} --bind {{ backend_addr }} "app:create_app()"
 Restart=always
 RestartSec=5
+# Security review finding 8. The backend writes only worker image uploads, so the rest of the system is read only.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths={{ ipxe_root }}/images
+PrivateTmp=yes
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
 WantedBy=multi-user.target

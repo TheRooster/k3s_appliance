@@ -10,6 +10,10 @@ server {
     ssl_certificate {{ backend_tls_dir }}/admin-ui-active.crt;
     ssl_certificate_key {{ backend_tls_dir }}/admin-ui-active.key;
     ssl_protocols TLSv1.2 TLSv1.3;
+    # Security review finding 9: error pages name no nginx version, and browsers keep to HTTPS for a year. A browser
+    # ignores the HSTS header while the certificate is self-signed, so it applies once an operator certificate is set.
+    server_tokens off;
+    add_header Strict-Transport-Security "max-age=31536000" always;
     # The backend's MAX_CONTENT_LENGTH does not limit JSON bodies on Werkzeug before 2.3 (Debian 12), so nginx
     # holds every route to 64 KB. The image chunk location below allows 8 MB.
     client_max_body_size 64k;

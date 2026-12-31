@@ -186,11 +186,18 @@ the real admin out), raise the minimum to 12 characters, and log the 429s to the
 Fix: add `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths=/srv/ipxe/images`, `PrivateTmp=yes`,
 `ProtectHome=yes` and `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`. Then run userstest and uploadtest.
 
+Status 2026-12-30: fixed with those 6 settings, and `ReadWritePaths` is `{{ ipxe_root }}/images`. userstest,
+uploadtest and acmetest pass, and acmetest checks the settings.
+
 ### 9. Information
 
 The external nginx does not set `server_tokens off`, so error pages show the nginx version. The UI sends no
 `Strict-Transport-Security` header. 8443 has no plain HTTP listener, so the missing HSTS header matters only after
 finding 5 is fixed.
+
+Status 2026-12-30: fixed. The external nginx sets `server_tokens off` and sends `Strict-Transport-Security:
+max-age=31536000` on every answer. A browser ignores the header while the certificate is self-signed. acmetest
+checks both.
 
 ## Checked and found sound
 
