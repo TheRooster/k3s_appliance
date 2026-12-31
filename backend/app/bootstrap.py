@@ -9,6 +9,8 @@ import os
 import secrets
 import ssl
 import string
+import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
@@ -98,6 +100,28 @@ def join_token(settings, node_id):
     return "%s%s.%s" % (pin, token_id, token_secret)
 
 
+def node_ready(settings, name):
+    """True when k3s calls node `name` Ready. The node controller of k3s judges that with its own clock: a node
+    whose kubelet stopped renewing its lease is not Ready after 40 s. A node that k3s does not know is not Ready.
+    Raises Unavailable when the k3s API does not answer."""
+    try:
+        with open(settings["api_token_file"]) as f:
+            bearer = f.read().strip()
+        req = urllib.request.Request(settings["api"] + "/api/v1/nodes/" + urllib.parse.quote(name, safe=""),
+                                     headers={"Authorization": "Bearer " + bearer})
+        ctx = ssl.create_default_context(cafile=settings["api_ca_file"])
+        with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+            node = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise Unavailable("the k3s API did not return node %s: HTTP %d" % (name, exc.code)) from None
+    except (OSError, ValueError) as exc:
+        raise Unavailable("the k3s API did not return node %s: %s" % (name, exc)) from None
+    conditions = (node.get("status") or {}).get("conditions") or []
+    return any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions)
+
+
 def build_context(node_id, label, pre, settings, complete_url, pool="kube", pool_labels=None, node_password=None):
     for m in pre.get("mounts", []):
         if not DISK_REF.match(m["disk"]):
@@ -116,7 +140,8 @@ def build_context(node_id, label, pre, settings, complete_url, pool="kube", pool
         # Pods may reach the k3s API and the kubelets on the internal network, and nothing else there.
         "internal_cidr": settings["internal_cidr"],
         "open_ports": sorted({server.port or 443, KUBELET_PORT}),
-        "labels": dict(pool_labels or {}, **{"appliance/node-id": node_id, "appliance/pool": pool}),
+        # node-sync adds the pool key, which a kubelet may not set (appliance_common.lb.POOL_LABEL).
+        "labels": dict(pool_labels or {}, **{"appliance/node-id": node_id}),
         "complete_url": complete_url,
     }
 
@@ -161,15 +186,17 @@ def render_script(node_id, settings, lib_dir, complete_url):
         raise Unavailable("no bootstrap template is stored")
     library = _library(lib_dir)
     try:
-        calls = _env().from_string(tpl[0]).render(**build_context(node_id, label, pre, settings, complete_url,
-                                                                  pool, pool_labels, node_password))
+        context = build_context(node_id, label, pre, settings, complete_url, pool, pool_labels, node_password)
+        calls = _env().from_string(tpl[0]).render(**context)
     except Unavailable:
         raise
     except Exception as exc:
         raise Unavailable("template does not render: %s" % exc) from exc
-    # The node boots with these labels, so a later pool change knows which ones to remove.
+    # The node boots with these labels, so a later pool change knows which ones to remove. node-sync gives the
+    # pool key only to the k3s node of this name, which k3s ties to the node password of this row.
     with db, db.cursor() as cur:
-        cur.execute("UPDATE worker_nodes SET labels_applied = %s WHERE node_id = %s", (Json(pool_labels), node_id))
+        cur.execute("UPDATE worker_nodes SET labels_applied = %s, k8s_name = %s WHERE node_id = %s",
+                    (Json(pool_labels), context["hostname"], node_id))
     return library + calls
 
 

@@ -104,7 +104,10 @@ A pool holds match rules (architecture, CPU cores, memory, disks, MAC prefix, MA
 discrete GPU, GPU make or model), Kubernetes labels and a mount template. Define pools in `/ui/pools/` under
 **Pools**. The pool `kube` always exists and cannot be deleted. A pool with nodes cannot be deleted either.
 
-Every worker carries the labels of its pool plus `appliance/node-id` and `appliance/pool`. The keys
+Every worker carries the labels of its pool plus `appliance/node-id` and
+`node-restriction.kubernetes.io/appliance-pool`. A kubelet may not set a label under `node-restriction.kubernetes.io`.
+k8s-node-sync sets the pool key, within 30 s, on the k3s node whose name is the name the worker booted with. It
+removes the key from every other node, so a node that joined with a stolen token gets no pool. The keys
 `kubernetes.io`, `k8s.io`, `k3s.io` and `appliance/` are reserved. A label change on a pool, or a move of a
 worker to another pool, queues a **Relabel** operation. The join service runs `kubectl label` on the running node,
 and the **Operations** table shows the result. A node that is not running gets its labels at the next boot.
@@ -115,7 +118,8 @@ Each pool boots one image version. [Worker images](worker-images.md) covers uplo
 
 An app holds the Kubernetes YAML of one deployment as manifests in a set order, for example a volume claim, a
 deployment and a service. Manage apps on the apps page, `/ui/apps/`. The namespace and the pool of an app are set
-when the app is created. The appliance adds `nodeSelector: appliance/pool: <pool>` to every pod template of the
+when the app is created. The appliance adds `nodeSelector: node-restriction.kubernetes.io/appliance-pool: <pool>`
+to every pod template of the
 app, and an app with no pool applies to the whole cluster.
 
 - **Namespaces.** The Namespaces panel of the apps page adds and deletes namespaces. `default` is built in. Names
@@ -256,6 +260,13 @@ Do one admin node at a time. Check health between nodes.
 The upgrade to the build that moves the external VRRP adverts to the internal network splits the election until
 every admin node runs it: an upgraded node and an old one both hold the external VIP. Upgrade the admin nodes one
 after the other without a pause.
+
+The upgrade to the build with the protected pool label (2026-12-31) changes the pool selector of pool apps.
+Deploy each pool app again after the upgrade. Until then its pods keep the old `appliance/pool` selector, and a
+worker loses that label at its next boot. A manifest that names `appliance/pool` itself is refused at the next save.
+
+A configured worker gets no boot script while k3s calls it Ready, unless a reboot of it is open. A worker that
+went down without the Reboot button boots at most 40 s later, when k3s stops calling it Ready.
 
 1. Copy the new repository to the node.
 2. Run `sudo installer/install.sh --check --diff` and read the changes.

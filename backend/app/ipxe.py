@@ -76,6 +76,15 @@ def image_script(base, image, arch, script_url):
         files, entry["files"]["kernel"], " ".join(args), files, entry["files"]["initrd"])
 
 
+def _up_without_reboot(db, node_id, name):
+    with db, db.cursor() as cur:
+        cur.execute("SELECT 1 FROM node_ops WHERE kind = 'reboot_worker' AND target = %s "
+                    "AND state IN ('requested', 'running')", (node_id,))
+        if cur.fetchone():
+            return False
+    return bootstrap.node_ready(bootstrap.settings_from(current_app.config), name)
+
+
 @bp.get("/node")
 def node():
     mac = request.args.get("mac", "").strip().lower().replace("-", ":")
@@ -86,12 +95,12 @@ def node():
     base = "http://" + current_app.config["INTERNAL_IP"]
     db = get_db()
     with db, db.cursor() as cur:
-        cur.execute("SELECT w.node_id, w.pre_config, w.pool, " + IMAGE_COLUMNS + " FROM worker_nodes w "
+        cur.execute("SELECT w.node_id, w.pre_config, w.pool, w.k8s_name, " + IMAGE_COLUMNS + " FROM worker_nodes w "
                     "LEFT JOIN node_pools p ON p.name = w.pool LEFT JOIN worker_images i ON i.image_id = p.image_id "
                     "WHERE w.current_mac = %s", (mac,))
         row = cur.fetchone()
         configured = row is not None and row[1] is not None
-        image = _image(row[3:]) if configured and row[3] is not None else None
+        image = _image(row[4:]) if configured and row[4] is not None else None
         if not configured:
             image = discovery_image(cur)
     if image is None:
@@ -103,6 +112,16 @@ def node():
     # Workers are ephemeral and boot from the network every time. A node with a stored pre_config
     # gets its real boot on every boot, whatever its status, so nobody reconfigures it.
     if configured:
+        # A boot script holds the join token and the node password. A node that runs needs neither, so a client that
+        # copied its MAC gets nothing while k3s calls it Ready, unless a reboot of it is open (finding 3, fix 2).
+        # A node that went down without one boots once k3s stops calling it Ready, at most 40 s later.
+        try:
+            up = row[3] is not None and _up_without_reboot(db, str(row[0]), row[3])
+        except bootstrap.Unavailable as exc:
+            return _text("%s\n" % exc, 503)
+        if up:
+            current_app.logger.warning("boot script for %s refused: k3s node %s is Ready", mac, row[3])
+            return _text("k3s node %s is Ready and has no open reboot\n" % row[3], 409)
         # The token leads to the k3s join secret: only the address leased to this MAC gets one.
         if leases.leased_mac(db) != mac:
             return _text("this address has no current DHCP lease for %s\n" % mac, 403)

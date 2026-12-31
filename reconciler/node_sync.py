@@ -4,6 +4,9 @@ Every NODE_SYNC_INTERVAL seconds (default 30) it lists the k3s nodes that carry 
 appliance/node-id and writes each node's Ready condition. A worker that k3s does not list gets NULL.
 A node with Ready status False or Unknown is written as FALSE. When the k3s API cannot be reached it changes nothing,
 so an API outage never marks workers down.
+Each pass also sets the pool label node-restriction.kubernetes.io/appliance-pool, which no kubelet may set, on the
+k3s node whose name and appliance/node-id match a worker row (worker_nodes.k8s_name, written at its boot). It removes
+the label from every other node, so a node joined with a stolen token under a name of its own gets no pool.
 Each pass also deletes stale discovered nodes: no pre-config, unseen for 24 hours, and no current
 Kea lease for the MAC. A real node waiting in discovery heartbeats, so only abandoned rows go.
 An active worker that is not Ready for LOST_AFTER seconds (default 300) gets status 'lost', and a lost
@@ -23,6 +26,7 @@ import re
 import ssl
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 
 import psycopg2
@@ -30,6 +34,7 @@ import psycopg2
 from appliance_common import node_id as own_node_id
 from appliance_common import reservations
 from appliance_common.db import connect
+from appliance_common.lb import POOL_LABEL
 
 log = logging.getLogger("node_sync")
 LABEL = "appliance/node-id"
@@ -118,18 +123,24 @@ def read(path):
         return f.read().strip()
 
 
-def k3s_nodes():
-    """Return {node_id: ready} for each k3s node with the appliance label."""
+def k3s_api(path, patch=None):
+    """GET path of the k3s API, or a merge PATCH of it with patch. Returns the JSON answer."""
     api = os.environ.get("K3S_API", "https://127.0.0.1:6443")
-    req = urllib.request.Request(
-        "%s/api/v1/nodes?labelSelector=%s" % (api, LABEL),
-        headers={"Authorization": "Bearer " + read(os.environ["NODE_SYNC_TOKEN_FILE"])})
+    headers = {"Authorization": "Bearer " + read(os.environ["NODE_SYNC_TOKEN_FILE"])}
+    if patch is not None:
+        headers["Content-Type"] = "application/merge-patch+json"
+    req = urllib.request.Request(api + path, headers=headers, method="GET" if patch is None else "PATCH",
+                                 data=None if patch is None else json.dumps(patch).encode())
     ctx = ssl.create_default_context(cafile=os.environ["NODE_SYNC_CA_FILE"])
     with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
-        items = json.load(resp)["items"]
+        return json.load(resp)
+
+
+def k3s_nodes(items):
+    """Return {node_id: ready} for each k3s node in items with the appliance label."""
     found = {}
     for item in items:
-        node_id = item["metadata"]["labels"].get(LABEL)
+        node_id = (item["metadata"].get("labels") or {}).get(LABEL)
         if not node_id:
             continue
         status = next((c["status"] for c in item["status"].get("conditions", []) if c["type"] == "Ready"), None)
@@ -137,6 +148,35 @@ def k3s_nodes():
         # A node object with no Ready condition yet is new, and counts as not ready too.
         found[node_id] = status == "True"
     return found
+
+
+def pool_changes(booted, items):
+    """[(node name, pool or None)] for each k3s node in items whose pool label is wrong. booted maps a worker's node
+    id to (k8s_name, pool). Only the node with the name the worker booted with gets the pool."""
+    out = []
+    for item in items:
+        name, labels = item["metadata"]["name"], item["metadata"].get("labels") or {}
+        row = booted.get(labels.get(LABEL))
+        want = row[1] if row and row[0] == name else None
+        if labels.get(POOL_LABEL) != want:
+            out.append((name, want))
+    return out
+
+
+def set_pools(conn, items):
+    """Correct the pool label of the k3s nodes in items. Returns the changes made."""
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT node_id::text, k8s_name, pool FROM worker_nodes WHERE k8s_name IS NOT NULL")
+        booted = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    done = []
+    for name, pool in pool_changes(booted, items):
+        try:
+            k3s_api("/api/v1/nodes/" + urllib.parse.quote(name, safe=""), {"metadata": {"labels": {POOL_LABEL: pool}}})
+        except (OSError, ValueError) as exc:
+            log.warning("pool label of %s not set: %s", name, exc)
+            continue
+        done.append((name, pool))
+    return done
 
 
 def sync(conn, found):
@@ -359,10 +399,11 @@ def main():
     conn = None
     while True:
         try:
-            found = k3s_nodes()
+            items = k3s_api("/api/v1/nodes")["items"]
+            found = k3s_nodes(items)
         except (OSError, ValueError, KeyError) as exc:
             log.warning("k3s API not usable, no change: %s", exc)
-            found = None
+            items = found = None
         try:
             states = service_states()
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -393,6 +434,8 @@ def main():
                     log.info("not Ready for %ds, now lost: %s", lost_after, ", ".join(lost))
                 if back:
                     log.info("Ready again, now active: %s", ", ".join(back))
+                for name, pool in set_pools(conn, items):
+                    log.info("pool label of %s: %s", name, pool or "removed")
             with conn, conn.cursor() as cur:
                 for mac, address in reservations.reserve(cur):
                     log.info("reserved %s for configured worker %s", address, mac)

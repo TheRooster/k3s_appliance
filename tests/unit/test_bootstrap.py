@@ -93,10 +93,11 @@ def test_missing_join_settings_are_refused():
         bootstrap.build_context(NODE, None, {}, SETTINGS, "http://x")
 
 
-def test_boot_labels_carry_the_node_id_the_pool_and_the_pool_labels():
+def test_boot_labels_carry_the_node_id_and_the_pool_labels_and_no_pool_key():
+    # node-sync sets the pool key, which a kubelet may not set.
     labels = bootstrap.build_context(NODE, "web1", {}, SETTINGS, "http://x", "rack",
                                      {"rack": "a1"}, "pw")["labels"]
-    assert labels == {"appliance/node-id": NODE, "appliance/pool": "rack", "rack": "a1"}
+    assert labels == {"appliance/node-id": NODE, "rack": "a1"}
 
 
 def test_disk_identifiers_are_accepted_and_shell_text_is_not():

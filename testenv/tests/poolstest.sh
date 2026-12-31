@@ -12,6 +12,8 @@ call() { api -o /dev/null -w '%{http_code}' -X "$1" -d "${3:-}" "$U$2"; }   # ME
 get() { api -X "$1" -d "${3:-}" "$U$2"; }                                    # METHOD PATH BODY: the response body
 field() { python3 -c "import json,sys; d = json.load(sys.stdin); print($1)"; }
 lab() { vm 1 "sudo k3s kubectl get node $1 -o json" | field "d['metadata']['labels'].get('$2', '-')"; }
+PK="node-restriction.kubernetes.io/appliance-pool"  # set by node-sync, never by a kubelet
+ARCH=$(vm 1 'uname -m'); [ "$ARCH" = aarch64 ] && ARCH=arm64
 wait_op() { wait_until 600 "relabel op $1" "[ \"\$(sql 'select state from node_ops where op_id = $1')\" = done ]" >&2; }
 last_op() { sql "select max(op_id) from node_ops where kind = 'relabel_worker'"; }
 fake() { sql "insert into worker_nodes (node_id, current_mac, status, hw_facts, last_seen_at, created_at, updated_at)
@@ -86,7 +88,13 @@ wait_until 1800 "worker active and Ready" "[ \"\$(row \"status || ' ' || coalesc
 check "k3s node name" "$(vm 1 'sudo k3s kubectl get node rack-1 --no-headers -o name')" node/rack-1
 check "label rack" "$(lab rack-1 rack)" a1
 check "label tier" "$(lab rack-1 tier)" gold
-check "label pool" "$(lab rack-1 appliance/pool)" rack
+wait_until 90 "label pool, from node-sync" "[ \"\$(lab rack-1 $PK)\" = rack ]"
+check "no kubelet pool label" "$(lab rack-1 appliance/pool)" -
+check "booted name stored" "$(row k8s_name)" rack-1
+check "a kubelet may not set the pool label" "$(vm 1 "sudo k3s kubectl --kubeconfig /var/lib/rancher/k3s/agent/kubelet.kubeconfig label node admin1 $PK=rack 2>&1" | grep -c forbidden)" 1
+vm 1 "sudo k3s kubectl label node admin2 $PK=rack" >/dev/null
+wait_until 90 "node-sync removes a pool label from a node with no row" "[ \"\$(lab admin2 $PK)\" = - ]"
+check "no boot script while the node is Ready" "$(vm 1 "curl -s -o /dev/null -w '%{http_code}' 'http://$(ip_of 1 1)/ipxe/node?mac=$MAC&arch=$ARCH'")" 409
 check "label node id" "$(lab rack-1 appliance/node-id)" "$ID"
 check "boot script mounted the disk" "$(grep -c -- '+ mount -t ext4 /dev/.* /data' $S/worker.log | awk '{ print ($1 >= 1) }')" 1
 check "boot script wrote no failure" "$(grep -c '^failed:' $S/worker.log)" 0
@@ -104,7 +112,7 @@ echo "=== moving the worker to another pool relabels it and keeps its name"
 check "move to kube" "$(call PUT /api/nodes/$ID/pre-config '{"pool": "kube", "mounts": [{"disk": "serial:TESTDISK1", "mountpoint": "/data", "fstype": "ext4"}]}')" 200
 check "name kept" "$(sql "select label from worker_nodes where node_id = '$ID'")" rack-1
 OP=$(last_op); wait_op "$OP"
-check "pool label" "$(lab rack-1 appliance/pool)" kube
+wait_until 90 "pool label" "[ \"\$(lab rack-1 $PK)\" = kube ]"
 check "pool label removed" "$(lab rack-1 rack)" -
 check "zone removed" "$(lab rack-1 zone)" -
 check "operation shows the name" "$(sql "select target_name from node_ops where op_id = $OP")" rack-1

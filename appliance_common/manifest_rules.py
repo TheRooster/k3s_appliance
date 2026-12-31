@@ -5,7 +5,8 @@ import copy
 
 import yaml
 
-from .lb import APP_KEY
+from .lb import APP_KEY, OLD_POOL_LABEL
+from .lb import POOL_LABEL as POOL_KEY
 
 
 class ManifestError(ValueError):
@@ -14,7 +15,6 @@ class ManifestError(ValueError):
 
 MAX_BYTES = 256 * 1024
 MAX_DOCS = 50
-POOL_KEY = "appliance/pool"
 # The taint of the admin nodes (installer role k3s_server). A pod that tolerates it can run on an admin node, which
 # holds etcd, Postgres and the k3s server, and where the pod firewall of the workers does not apply.
 CONTROL_PLANE_TAINT = "node-role.kubernetes.io/control-plane"
@@ -122,7 +122,8 @@ def check_pod_spec(spec, where):
 
 def render(text, pool, app=None, namespace=None):
     """Check text and return the YAML the cluster receives. A pool manifest gets the nodeSelector
-    appliance/pool=<pool> in each pod template. With an app, each Service gets the label appliance/app=<app>.
+    node-restriction.kubernetes.io/appliance-pool=<pool> in each pod template. With an app, each Service gets the
+    label appliance/app=<app>.
     With a namespace, every object of a namespaced kind gets it, and kind Namespace is refused: the appliance
     creates the namespace of the app. Raises ManifestError."""
     docs = copy.deepcopy(parse_documents(text))
@@ -171,6 +172,9 @@ def render(text, pool, app=None, namespace=None):
             check_pod_spec(spec, where)
             if spec.get("nodeName"):
                 raise ManifestError("%s sets nodeName, which skips the scheduler and the node taints" % where)
+            if isinstance(spec.get("nodeSelector"), dict) and OLD_POOL_LABEL in spec["nodeSelector"]:
+                raise ManifestError("%s selects %s, which workers no longer carry. The appliance sets the pool "
+                                    "selector %s." % (where, OLD_POOL_LABEL, POOL_KEY))
             if pool is None:
                 continue
             selector = spec.setdefault("nodeSelector", {})

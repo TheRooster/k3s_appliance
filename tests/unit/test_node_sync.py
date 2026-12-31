@@ -187,3 +187,33 @@ def test_the_build_report_reads_the_hash_of_the_last_run(tmp_path):
     f.write_text("not a hash\n")
     state, detail = node_sync.build_state(str(f))
     assert state == "unknown" and "no build hash" in detail["error"]
+
+
+POOL = "node-restriction.kubernetes.io/appliance-pool"
+ID = "907b9afa-06d5-40ec-b9ad-6fec59630f8b"
+
+
+def k3s_node(name, **labels):
+    return {"metadata": {"name": name, "labels": labels}}
+
+
+def test_only_the_node_with_the_booted_name_gets_the_pool():
+    booted = {ID: ("kube-2", "rack")}
+    items = [k3s_node("kube-2", **{"appliance/node-id": ID}),
+             k3s_node("rogue", **{"appliance/node-id": ID}),
+             k3s_node("admin1")]
+    assert node_sync.pool_changes(booted, items) == [("kube-2", "rack")]
+
+
+def test_a_wrong_or_stray_pool_label_is_corrected_and_a_right_one_kept():
+    booted = {ID: ("kube-2", "rack")}
+    items = [k3s_node("kube-2", **{"appliance/node-id": ID, POOL: "gpu"}),
+             k3s_node("rogue", **{POOL: "rack"}),
+             k3s_node("node-x", **{"appliance/node-id": "other", POOL: "rack"})]
+    assert node_sync.pool_changes(booted, items) == [("kube-2", "rack"), ("rogue", None), ("node-x", None)]
+    items[0]["metadata"]["labels"][POOL] = "rack"
+    assert node_sync.pool_changes(booted, items[:1]) == []
+
+
+def test_a_node_without_labels_is_read():
+    assert node_sync.k3s_nodes([{"metadata": {"name": "admin1"}, "status": {}}]) == {}

@@ -79,13 +79,13 @@ check "second manifest" "$(call PUT /api/apps/site/manifests/b-cm "$(body "$CM")
 wait_state site b-cm applied
 check "third manifest with pods" "$(call PUT /api/apps/site/manifests/c-web "$(body "$DEPLOY")")" 200
 wait_state site c-web applied
-check "the pods select the pool of the app" "$(vm 1 "sudo k3s kubectl -n shop get deploy web -o jsonpath='{.spec.template.spec.nodeSelector}'")" '{"appliance/pool":"mtest"}'
+check "the pods select the pool of the app" "$(vm 1 "sudo k3s kubectl -n shop get deploy web -o jsonpath='{.spec.template.spec.nodeSelector}'")" '{"node-restriction.kubernetes.io/appliance-pool":"mtest"}'
 check "the app keeps the manifests in order" "$(get GET /api/apps | field "[m['name'] for a in d['apps'] if a['name'] == 'site' for m in a['manifests']]")" "['a-ns', 'b-cm', 'c-web']"
 check "bad yaml" "$(call PUT /api/apps/site/manifests/x "$(body 'a: [')")" 400
 check "privileged pod" "$(call PUT /api/apps/site/manifests/x "$(body "${DEPLOY/image: nginx\}/image: nginx, securityContext: \{privileged: true\}\}}")")" 400
 check "another pool selector" "$(call PUT /api/apps/site/manifests/x "$(body "${DEPLOY/spec:
       containers/spec:
-      nodeSelector: {appliance/pool: other}
+      nodeSelector: {node-restriction.kubernetes.io/appliance-pool: other}
       containers}")")" 400
 check "a HelmChart" "$(call PUT /api/apps/site/manifests/x "$(body $'apiVersion: helm.cattle.io/v1\nkind: HelmChart\nmetadata: {name: x, namespace: kube-system}\nspec: {chart: x}\n')")" 400
 check "the k3s helm controller is off" "$(for n in 1 2; do vm $n 'sudo grep -c "^disable-helm-controller: true" /etc/rancher/k3s/config.yaml'; done | tr -d '\n')" 11

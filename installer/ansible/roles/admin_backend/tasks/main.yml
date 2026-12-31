@@ -128,8 +128,8 @@
   no_log: true
 
 # Each boot of a worker gets a k3s join token that ends after 15 minutes (security review finding 3). The backend
-# creates it as a bootstrap token Secret. Its account may create Secrets in kube-system, and do nothing else:
-# it cannot read, list, change or delete one.
+# creates it as a bootstrap token Secret. Its account may create Secrets in kube-system: it cannot read, list,
+# change or delete one. It may also get a node, to refuse a boot script to a node that k3s calls Ready.
 - name: Apply the backend's k3s service account, role and token Secret
   ansible.builtin.command: "{{ k3s_bin }} kubectl apply -f -"
   args:
@@ -150,6 +150,21 @@
       kind: RoleBinding
       metadata: { name: appliance-backend-join-tokens, namespace: kube-system }
       roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: appliance-backend-join-tokens }
+      subjects:
+        - { kind: ServiceAccount, name: appliance-backend, namespace: kube-system }
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata: { name: appliance-backend-nodes }
+      rules:
+        - apiGroups: [""]
+          resources: ["nodes"]
+          verbs: ["get"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata: { name: appliance-backend-nodes }
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: appliance-backend-nodes }
       subjects:
         - { kind: ServiceAccount, name: appliance-backend, namespace: kube-system }
       ---

@@ -16,7 +16,7 @@
     create_home: false
     shell: "{{ node_sync_nologin.stdout }}"
 
-# Read-only k3s access: get and list on nodes, and a token Secret that does not expire.
+# k3s access: get and list on nodes, patch on nodes for the pool label, and a token Secret that does not expire.
 - name: Apply the k3s service account, role and token Secret
   ansible.builtin.command: "{{ k3s_bin }} kubectl apply -f -"
   args:
@@ -31,7 +31,7 @@
       rules:
         - apiGroups: [""]
           resources: ["nodes"]
-          verbs: ["get", "list"]
+          verbs: ["get", "list", "patch"]
       ---
       apiVersion: rbac.authorization.k8s.io/v1
       kind: ClusterRoleBinding
@@ -102,7 +102,7 @@
     db_role: node_sync
     db_role_db: "{{ node_sync_db }}"
 
-# It reads node_id and k8s_ready, and writes the two readiness columns, status and updated_at. For the cleanup of
+# It reads node_id and k8s_ready, and k8s_name and pool for the pool label, and writes the two readiness columns, status and updated_at. For the cleanup of
 # stale discovered nodes it reads the columns of that test and the Kea leases, and deletes rows. It reserves the
 # leased address of each configured worker without a Kea host reservation. It also writes the
 # state of the services of its node, and its hardware, read through its internal interface.
@@ -116,7 +116,8 @@
       - role: node_sync
         table: worker_nodes
         privs: SELECT
-        columns: [node_id, k8s_ready, k8s_ready_changed_at, status, pre_config, last_seen_at, current_mac, updated_at]
+        columns: [node_id, k8s_ready, k8s_ready_changed_at, status, pre_config, last_seen_at, current_mac, updated_at,
+                  k8s_name, pool]
       - role: node_sync
         table: worker_nodes
         privs: UPDATE

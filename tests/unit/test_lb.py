@@ -24,7 +24,7 @@ APPS = {"shop": "kube", "db": "kube", "free": None, "other": "gpu"}
 
 
 def node(name, addr, pool="kube", ready=True, cordoned=False, worker=True):
-    labels = {"appliance/pool": pool}
+    labels = {"node-restriction.kubernetes.io/appliance-pool": pool}
     if worker:
         labels["appliance/node-id"] = "id-" + name
     return {

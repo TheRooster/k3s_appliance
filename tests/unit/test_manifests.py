@@ -3,6 +3,8 @@ import yaml
 from app import manifests
 from app.validate import Invalid
 
+PK = "node-restriction.kubernetes.io/appliance-pool"
+
 DEPLOY = """
 apiVersion: apps/v1
 kind: Deployment
@@ -21,7 +23,7 @@ def pod(doc):
 
 def test_a_pool_manifest_gets_the_pool_selector():
     out = manifests.render(DEPLOY, "rack")
-    assert pod(out)["nodeSelector"] == {"appliance/pool": "rack"}
+    assert pod(out)["nodeSelector"] == {PK: "rack"}
     assert pod(out)["containers"][0]["image"] == "nginx"
 
 
@@ -31,13 +33,13 @@ def test_a_cluster_manifest_is_left_alone():
 
 def test_an_existing_selector_keeps_its_other_keys():
     text = DEPLOY.replace("spec:\n      containers", "spec:\n      nodeSelector: {disk: ssd}\n      containers")
-    assert pod(manifests.render(text, "rack"))["nodeSelector"] == {"disk": "ssd", "appliance/pool": "rack"}
+    assert pod(manifests.render(text, "rack"))["nodeSelector"] == {"disk": "ssd", PK: "rack"}
 
 
 def test_the_same_pool_selector_is_accepted_and_another_is_refused():
     same = DEPLOY.replace("spec:\n      containers",
-                          "spec:\n      nodeSelector: {appliance/pool: rack}\n      containers")
-    assert pod(manifests.render(same, "rack"))["nodeSelector"] == {"appliance/pool": "rack"}
+                          "spec:\n      nodeSelector: {%s: rack}\n      containers" % PK)
+    assert pod(manifests.render(same, "rack"))["nodeSelector"] == {PK: "rack"}
     with pytest.raises(Invalid, match="another pool"):
         manifests.render(same, "other")
 
@@ -87,7 +89,7 @@ def test_every_workload_kind_gets_the_selector(kind, path):
     node = yaml.safe_load(manifests.render(yaml.safe_dump(doc), "rack"))
     for key in path.split("."):
         node = node[key]
-    assert node["nodeSelector"] == {"appliance/pool": "rack"}
+    assert node["nodeSelector"] == {PK: "rack"}
 
 
 def test_objects_without_pods_pass_unchanged():
@@ -168,7 +170,7 @@ def test_content_check_needs_a_name_and_content():
 
 def test_content_is_checked_against_the_pool_of_the_app():
     other = DEPLOY.replace("spec:\n      containers",
-                           "spec:\n      nodeSelector: {appliance/pool: other}\n      containers")
+                           "spec:\n      nodeSelector: {%s: other}\n      containers" % PK)
     manifests.parse_content("web", {"content": other}, None)
     with pytest.raises(Invalid, match="another pool"):
         manifests.parse_content("web", {"content": other}, "rack")
@@ -331,3 +333,10 @@ def test_a_crd_in_a_system_group_is_refused(group):
            "spec: {group: %s, names: {plural: x, kind: X}}\n" % (group or "null"))
     with pytest.raises(Invalid, match="needs a group of its own"):
         manifests.render(crd, "rack", "site", "shop")
+
+
+def test_the_old_pool_key_is_refused_with_a_pointer_to_the_new_one():
+    text = DEPLOY.replace("spec:\n      containers",
+                          "spec:\n      nodeSelector: {appliance/pool: rack}\n      containers")
+    with pytest.raises(Invalid, match="appliance/pool, which workers no longer carry"):
+        manifests.render(text, "rack")

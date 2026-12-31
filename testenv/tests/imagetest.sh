@@ -98,7 +98,7 @@ check "login" "$(login)" 200
 
 echo "=== clean up an earlier run"
 offw; rm -f $S/worker$W-vars.fd
-kc delete node -l appliance/pool=$POOL --ignore-not-found >/dev/null
+kc delete node -l node-restriction.kubernetes.io/appliance-pool=$POOL --ignore-not-found >/dev/null
 sql "delete from worker_node_mac_history where node_id in (select node_id from worker_nodes where current_mac = '$MAC');
      delete from worker_nodes where current_mac = '$MAC'" >/dev/null
 code -X DELETE $U/api/pools/$POOL >/dev/null

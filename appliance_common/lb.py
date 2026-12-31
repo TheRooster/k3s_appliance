@@ -15,7 +15,10 @@ import ipaddress
 # The label that ties a Service to its app. install.sh imports this module before PyYAML may exist, so it
 # imports nothing outside the standard library.
 APP_KEY = "appliance/app"
-POOL_LABEL = "appliance/pool"
+# Kubelets cannot set labels under node-restriction.kubernetes.io (the NodeRestriction admission plugin), so a
+# node joined with a stolen token cannot pick a pool. node-sync sets it on each worker that booted from its row.
+POOL_LABEL = "node-restriction.kubernetes.io/appliance-pool"
+OLD_POOL_LABEL = "appliance/pool"  # set by the kubelet before 2026-12-31, so anyone could claim it
 WORKER_LABEL = "appliance/node-id"  # only workers carry it
 CLASS = "appliance.io/haproxy"
 PROXY = "appliance.io/proxy-protocol"

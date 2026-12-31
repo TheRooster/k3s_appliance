@@ -130,6 +130,14 @@ creates a bootstrap token per boot through a service account that may only creat
 made before migration 0033 keep their HMAC password, which k3s holds the hash of. On a VM, a pod on the worker
 no longer gets a boot script and still reaches the API and DNS. Fix 2 is not built.
 
+Status 2026-12-31: fix 2 and the pool label are built. `/ipxe/node` refuses a configured worker (HTTP 409) while
+k3s calls its node Ready, unless a reboot op of it is open. k3s judges Ready with its own clock, so a wrong worker
+clock does not matter. The pool key is now `node-restriction.kubernetes.io/appliance-pool`, which the NodeRestriction
+admission plugin keeps kubelets from setting. k8s-node-sync sets it only on the node whose name the worker booted
+with (`worker_nodes.k8s_name`, migration 0035), and k3s ties that name to the node password of the row. A node that
+joined under a name of its own gets no pool. poolstest checks the label, a kubelet's refused label, a stray label
+removed and the 409.
+
 ### 4. VRRP on the external interface
 
 `templates/config/iptables.j2` accepts protocol 112 from any host on the external interface, and

@@ -114,7 +114,8 @@ def reboot_worker(conn, me, op_id, node_id, force):
 
 def relabel_worker(conn, me, op_id, node_id, force):
     """Set the labels of the worker's pool on its k3s node and remove the pool labels that went away.
-    A worker with no k3s node yet gets them when it boots."""
+    A worker with no k3s node yet gets them when it boots. node-sync sets the pool key itself, after it checked the
+    node name (reconciler/node_sync.py)."""
     node_id = str(uuid.UUID(node_id))
     with conn, conn.cursor() as cur:
         cur.execute("SELECT w.pool, p.labels, w.labels_applied FROM worker_nodes w JOIN node_pools p "
@@ -127,14 +128,14 @@ def relabel_worker(conn, me, op_id, node_id, force):
     if not names:
         return "no k3s node carries this worker's id, so it gets the labels of pool %s when it boots" % pool
     gone = sorted(set(applied) - set(labels))
-    args = ["%s=%s" % kv for kv in sorted(dict(labels, **{"appliance/pool": pool}).items())] + ["%s-" % k for k in gone]
-    for name in names:
+    args = ["%s=%s" % kv for kv in sorted(labels.items())] + ["%s-" % k for k in gone]
+    for name in names if args else ():
         set_op(conn, op_id, progress="labelling %s" % name)
         kubectl("label", "node", name, "--overwrite", *args)
     with conn, conn.cursor() as cur:
         cur.execute("UPDATE worker_nodes SET labels_applied = %s WHERE node_id::text = %s",
                     (json.dumps(labels), node_id))
-    return "pool %s: %d labels set, %d removed on %s" % (pool, len(labels) + 1, len(gone), ", ".join(names))
+    return "pool %s: %d labels set, %d removed on %s" % (pool, len(labels), len(gone), ", ".join(names))
 
 
 def answers_ssh(ip, timeout=5):

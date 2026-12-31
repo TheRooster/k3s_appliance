@@ -42,13 +42,14 @@ check "default pool on built-in Alpine" "$(sql "select image_id from node_pools 
 check "no pool without an image" "$(sql "select count(*) from node_pools where image_id is null")" 0
 check "Alpine manifest gone" "$(vm 1 'test -e /srv/ipxe/alpine/manifest.json && echo there || echo gone')" gone
 offw; rm -f $S/worker$W-vars.fd $S/worker$W-data*.qcow2
+# A failed run leaves its k3s node. A new node id means a new node password, so k3s refuses the same name again.
+# It goes before the rows: node-sync takes the pool label off a node whose row is gone.
+kc delete node -l node-restriction.kubernetes.io/appliance-pool=$POOL --ignore-not-found >/dev/null
 sql "delete from worker_node_mac_history where node_id in (select node_id from worker_nodes where current_mac = '$MAC');
      delete from worker_nodes where current_mac = '$MAC';
      update node_pools set image_id = null where name = '$POOL'; delete from node_pools where name = '$POOL';
      delete from worker_images where name = '$NAME'" >/dev/null
 vm 1 "sudo rm -rf /srv/ipxe/images/$NAME"
-# A failed run leaves its k3s node. A new node id means a new node password, so k3s refuses the same name again.
-kc delete node -l appliance/pool=$POOL --ignore-not-found >/dev/null
 
 echo "=== upload and assign"
 check "login" "$(login)" 200
@@ -98,7 +99,8 @@ wait_until 1500 "worker Ready" "[ \"\$(row 'k8s_ready::text')\" = true ]"
 check "status" "$(row status)" active
 K8S=$(row label)
 echo "os: $(kc get node $K8S -o jsonpath='{.status.nodeInfo.osImage}') kernel: $(kc get node $K8S -o jsonpath='{.status.nodeInfo.kernelVersion}')"
-check "pool label" "$(kc get node $K8S -o jsonpath='{.metadata.labels.appliance/pool}')" $POOL
+# node-sync sets the pool label, which the kubelet may not set, within one pass (30 s).
+wait_until 90 "pool label" "[ \"\$(kc get node $K8S --no-headers -L node-restriction.kubernetes.io/appliance-pool | awk '{print \$NF}')\" = $POOL ]"
 
 # A privileged pod enters the node's mount namespace and reports what the node sees.
 probe() {

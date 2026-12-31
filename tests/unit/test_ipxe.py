@@ -109,7 +109,7 @@ class Db:
     """Answers the node query with node_row and the discovery query with discovery."""
 
     def __init__(self, node_row, discovery):
-        self.node_row, self.discovery, self.row, self.booted = node_row, discovery, None, []
+        self.node_row, self.discovery, self.row, self.booted, self.reboot = node_row, discovery, None, [], None
 
     def cursor(self):
         return self
@@ -123,6 +123,9 @@ class Db:
     def execute(self, sql, args=None):
         if "FROM worker_nodes" in sql:
             self.row = self.node_row
+        elif "FROM node_ops" in sql:
+            assert args == (str(self.node_row[0]),)
+            self.row = self.reboot
         elif "created_by = %s" in sql:
             self.row = self.discovery
         elif sql.startswith("UPDATE worker_nodes SET boot_image_id"):
@@ -160,19 +163,29 @@ def served(monkeypatch, tmp_path):
     monkeypatch.setattr(ipxe.tokens, "issue", lambda db, node_id, token: issued.append((node_id, token)))
     client = create_app().test_client()
 
-    def call(row, discovery=ALPINE_ROW, **query):
+    monkeypatch.setattr(ipxe.bootstrap, "settings_from", lambda cfg: {})
+    ready = {}
+
+    def node_ready(settings, name):
+        if isinstance(ready.get(name), Exception):
+            raise ready[name]
+        return ready.get(name, False)
+    monkeypatch.setattr(ipxe.bootstrap, "node_ready", node_ready)
+
+    def call(row, discovery=ALPINE_ROW, reboot=None, **query):
         db = Db(row, discovery)
+        db.reboot = reboot
         call.db = db
         monkeypatch.setattr(ipxe, "get_db", lambda: db)
         response = client.get("/ipxe/node", query_string=dict({"mac": "aa:bb:cc:dd:ee:ff", "arch": "arm64"}, **query),
                               headers={"X-Appliance-Proxy": "s3cret", "X-Appliance-Listener": "internal"})
         return response.get_data(as_text=True), issued
-    call.db = None
+    call.db, call.ready = None, ready
     return call
 
 
 def test_a_configured_node_boots_the_image_of_its_pool(served):
-    body, issued = served((7, {"hostname": "w1"}, "deb") + DEBIAN_COLUMNS)
+    body, issued = served((7, {"hostname": "w1"}, "deb", None) + DEBIAN_COLUMNS)
     assert body.startswith("#!ipxe\nkernel http://10.0.0.1/ipxe/images/debian13/2/aarch64/vmlinuz ")
     assert ("k8s_script=http://10.0.0.1/bootstrap/tok "
             "root=http://10.0.0.1/ipxe/images/debian13/2/aarch64/root.squashfs\n") in body
@@ -186,19 +199,19 @@ def test_discovery_records_no_boot_version(served):
 
 
 def test_a_configured_node_on_builtin_alpine_boots_it_like_any_image(served):
-    body, issued = served((7, {"hostname": "w1"}, "kube") + ALPINE_ROW)
+    body, issued = served((7, {"hostname": "w1"}, "kube", None) + ALPINE_ROW)
     assert "kernel http://10.0.0.1/ipxe/images/alpine/3/aarch64/vmlinuz-lts " in body
     assert "k8s_script=http://10.0.0.1/bootstrap/tok" in body
     assert issued == [("7", "tok")]
 
 
 def test_a_pool_without_an_image_gets_a_console_error_and_no_token(served):
-    body, issued = served((7, {"hostname": "w1"}, "kube") + NO_IMAGE)
+    body, issued = served((7, {"hostname": "w1"}, "kube", None) + NO_IMAGE)
     assert body == "#!ipxe\necho Pool kube has no image\nsleep 30\nexit 1\n"
     assert issued == []
 
 
-@pytest.mark.parametrize("row", [None, (7, None, "kube") + DEBIAN_COLUMNS])
+@pytest.mark.parametrize("row", [None, (7, None, "kube", None) + DEBIAN_COLUMNS])
 def test_discovery_boots_the_newest_builtin_alpine_whatever_the_pool(served, row):
     body, issued = served(row)
     assert "kernel http://10.0.0.1/ipxe/images/alpine/3/aarch64/vmlinuz-lts " in body
@@ -213,10 +226,34 @@ def test_discovery_without_a_registered_alpine_gets_a_console_error(served):
 
 def test_an_image_with_a_missing_file_gets_a_console_error_and_no_token(served, tmp_path):
     (tmp_path / "images" / "debian13" / "2" / "aarch64" / "root.squashfs").unlink()
-    body, issued = served((7, {"hostname": "w1"}, "deb") + DEBIAN_COLUMNS)
+    body, issued = served((7, {"hostname": "w1"}, "deb", None) + DEBIAN_COLUMNS)
     assert body == "#!ipxe\necho Image debian13 version 2 is missing root.squashfs for aarch64\nsleep 30\nexit 1\n"
     assert issued == []
 
 
 def test_an_unknown_architecture_is_a_bad_request(served):
     assert served(None, arch="mips", buildarch="mips")[0] == "bad request\n"
+
+
+def test_a_node_that_k3s_calls_ready_gets_no_boot_script(served):
+    served.ready["w1"] = True
+    body, issued = served((7, {"hostname": "w1"}, "deb", "w1") + DEBIAN_COLUMNS)
+    assert body == "k3s node w1 is Ready and has no open reboot\n"
+    assert issued == [] and served.db.booted == []
+
+
+def test_a_node_with_an_open_reboot_boots_while_k3s_still_calls_it_ready(served):
+    served.ready["w1"] = True
+    body, issued = served((7, {"hostname": "w1"}, "deb", "w1") + DEBIAN_COLUMNS, reboot=(1,))
+    assert "k8s_script=http://10.0.0.1/bootstrap/tok " in body and issued == [("7", "tok")]
+
+
+def test_a_node_that_is_down_boots(served):
+    body, issued = served((7, {"hostname": "w1"}, "deb", "w1") + DEBIAN_COLUMNS)
+    assert "k8s_script=http://10.0.0.1/bootstrap/tok " in body and issued == [("7", "tok")]
+
+
+def test_no_answer_of_the_k3s_api_gives_no_boot_script(served):
+    served.ready["w1"] = ipxe.bootstrap.Unavailable("the k3s API did not return node w1: timed out")
+    body, issued = served((7, {"hostname": "w1"}, "deb", "w1") + DEBIAN_COLUMNS)
+    assert body == "the k3s API did not return node w1: timed out\n" and issued == []
