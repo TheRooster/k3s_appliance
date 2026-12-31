@@ -153,6 +153,30 @@ off for the same reason. To run a chart, render it with `helm template` and add 
 cluster also refuses Service `externalIPs` made with kubectl (admission policy `appliance-no-external-ips`). A
 manifest holds at most 50 objects and 256 KiB.
 
+Manifests apply as the account `kube-system/appliance-app-applier`, never as cluster-admin. Kubernetes refuses a
+Role, ClusterRole or binding that grants more than this account holds, so an app cannot bind cluster-admin. The
+account holds:
+
+- every right inside the namespace of each app;
+- read on the built-in kinds in every namespace, except Secrets;
+- write on CustomResourceDefinitions, ClusterRoles, ClusterRoleBindings, StorageClasses, PriorityClasses and
+  IngressClasses;
+- every right on the custom resources of each CRD that an app installs. A CRD in a group that the cluster already
+  serves, or in a `cattle.io` group, is refused.
+
+An operator whose ClusterRole needs more, such as Secret write or pod create in other namespaces, fails at the
+deploy with a `forbidden` message. Run such an operator in its own namespace with a Role. Admission webhooks,
+admission policies, APIService, RuntimeClass and CSIDriver objects are refused, as are role names that start with
+`appliance-` or `system:` and an `aggregationRule`.
+
+A manifest may hold PersistentVolumes, for example NFS, iSCSI or CSI volumes, but not `hostPath` or `local` ones.
+The join service applies them as cluster-admin, and the account above holds no right to write them, so no app
+account can make a volume at runtime.
+
+Every app namespace enforces Pod Security `baseline`, and the admission policy `appliance-app-pods` refuses admin
+node tolerations and `nodeName` there. Both check pods that operators and controllers make at runtime, too. An
+existing namespace gets the labels at the next save, deploy or delete of one of its apps.
+
 ## Load balancers
 
 A Service of type `LoadBalancer` gets an address of the pool and is published by haproxy on the admin nodes. The

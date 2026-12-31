@@ -72,6 +72,16 @@ Fix, in order of value:
    `externalIPs`.
 5. Run the `nodeName` check for cluster apps too, before the pool test.
 
+Status 2026-12-31: fixes 1 to 5 are built. Fix 2 is one account, `kube-system/appliance-app-applier`, bound to
+every right in each app namespace, with cluster-wide read on the built-in kinds except Secrets, write on CRDs,
+ClusterRoles and their bindings and three more cluster kinds, and the custom resources of app CRDs. The manifest
+rules and the account refuse webhooks, admission policies, APIService, RuntimeClass and CSIDriver. The rules refuse
+hostPath and local PersistentVolumes, and the join service applies the other ones as cluster-admin, so the account
+holds no PersistentVolume write to pass on. Fix 3 is Pod Security `baseline`, and the admission policy `appliance-app-pods` refuses admin
+node tolerations and `nodeName` for runtime pods. Fix 4 is built without the `serviceAccountName` check: an app's
+own namespace holds every account it can name. appliertest checks the account, the labels, a refused cluster-admin
+binding and an operator CRD.
+
 ### 2. Service externalIPs capture the admin UI and Postgres
 
 kube-proxy runs on the admin nodes and writes DNAT rules for every `externalIPs` entry in `PREROUTING` and in

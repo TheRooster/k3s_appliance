@@ -190,7 +190,7 @@ def test_every_namespaced_object_goes_in_the_namespace_of_the_app():
     from appliance_common import manifest_rules as rules
     text = ("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n---\n"
             "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: b, namespace: shop}\n---\n"
-            "apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: pv}\n")
+            "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: x\n")
     docs = list(yaml.safe_load_all(rules.render(text, None, "web", "shop")))
     assert [d["metadata"].get("namespace") for d in docs] == ["shop", "shop", None]
 
@@ -278,3 +278,56 @@ def test_a_helm_chart_in_another_namespace_gets_the_helm_message():
     chart = "apiVersion: helm.cattle.io/v1\nkind: HelmChart\nmetadata: {name: x, namespace: kube-system}\n"
     with pytest.raises(Invalid, match="Helm chart outside the checks"):
         manifests.render(chart, "rack", "site", "shop")
+
+
+@pytest.mark.parametrize("version,kind", [
+    ("admissionregistration.k8s.io/v1", "MutatingWebhookConfiguration"),
+    ("admissionregistration.k8s.io/v1", "ValidatingWebhookConfiguration"),
+    ("admissionregistration.k8s.io/v1", "ValidatingAdmissionPolicy"),
+    ("admissionregistration.k8s.io/v1", "ValidatingAdmissionPolicyBinding"),
+    ("admissionregistration.k8s.io/v1beta1", "MutatingAdmissionPolicy"),
+    ("apiregistration.k8s.io/v1", "APIService"),
+    ("node.k8s.io/v1", "RuntimeClass"),
+    ("storage.k8s.io/v1", "CSIDriver"),
+])
+def test_kinds_that_act_on_the_whole_cluster_are_refused(version, kind):
+    with pytest.raises(Invalid, match="acts on the whole cluster"):
+        manifests.render("apiVersion: %s\nkind: %s\nmetadata: {name: x}\n" % (version, kind), "rack", "site", "shop")
+
+
+@pytest.mark.parametrize("source", ["hostPath: {path: /}", "local: {path: /mnt}"])
+def test_a_persistent_volume_on_a_node_path_is_refused(source):
+    pv = "apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: pv}\nspec:\n  %s\n" % source
+    with pytest.raises(Invalid, match="a path on the node"):
+        manifests.render(pv, "rack", "site", "shop")
+
+
+def test_an_nfs_persistent_volume_is_accepted_without_a_namespace():
+    pv = "apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: pv}\nspec:\n  nfs: {server: nas, path: /x}\n"
+    doc = yaml.safe_load(manifests.render(pv, "rack", "site", "shop"))
+    assert doc["spec"]["nfs"] == {"server": "nas", "path": "/x"} and "namespace" not in doc["metadata"]
+
+
+@pytest.mark.parametrize("doc,message", [
+    ("kind: ClusterRole\nmetadata: {name: appliance-app-applier}\n", "name of the system"),
+    ("kind: ClusterRoleBinding\nmetadata: {name: 'system:x'}\n", "name of the system"),
+    ("kind: ClusterRole\nmetadata: {name: op}\naggregationRule: {clusterRoleSelectors: []}\n", "aggregationRule"),
+    ("kind: ClusterRole\nmetadata: {name: op, labels: {appliance/app-applier: 'true'}}\n", "keeps for itself"),
+])
+def test_roles_that_reach_the_rights_of_the_applier_are_refused(doc, message):
+    with pytest.raises(Invalid, match=message):
+        manifests.render("apiVersion: rbac.authorization.k8s.io/v1\n" + doc, "rack", "site", "shop")
+
+
+def test_an_operator_cluster_role_is_accepted():
+    role = ("apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: op}\n"
+            "rules: [{apiGroups: [example.com], resources: [widgets], verbs: [get]}]\n")
+    assert "widgets" in manifests.render(role, "rack", "site", "shop")
+
+
+@pytest.mark.parametrize("group", ["apps", "helm.cattle.io", "k3s.cattle.io", None])
+def test_a_crd_in_a_system_group_is_refused(group):
+    crd = ("apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: x}\n"
+           "spec: {group: %s, names: {plural: x, kind: X}}\n" % (group or "null"))
+    with pytest.raises(Invalid, match="needs a group of its own"):
+        manifests.render(crd, "rack", "site", "shop")

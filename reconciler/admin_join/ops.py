@@ -10,6 +10,8 @@ import subprocess
 import time
 import uuid
 
+import yaml
+
 from appliance_common import manifest_rules, reservations, tokens
 
 from .ansible import PLAY_INPUTS, build_inventory, joiner_priority, run_playbook
@@ -287,6 +289,89 @@ def _manifest_target(target):
 READY_TIMEOUT = int(os.environ.get("MANIFEST_READY_TIMEOUT", "300"))
 
 
+# App manifests apply as this account, never as cluster-admin (security review finding 1). The installer gives it
+# read on the built-in kinds and the cluster kinds that operators need (role k3s_server). Each app namespace binds
+# it to every right in that namespace, and each app CRD gives it the custom resources of that CRD. Kubernetes
+# refuses a Role, ClusterRole or binding that grants more than the applier holds, so no app gets cluster-admin.
+APPLIER = "appliance-app-applier"
+APPLY_AS = ("--as", "system:serviceaccount:kube-system:" + APPLIER)
+# Kubernetes checks every pod of an app namespace at this level, pods that operators and controllers make included.
+# The admission policy appliance-app-pods (role k3s_server) refuses admin node tolerations and nodeName in the
+# namespaces with APP_NAMESPACE_LABEL.
+POD_SECURITY = "baseline"
+APP_NAMESPACE_LABEL = "appliance/app-namespace"
+# An APIService with this label value comes from a CRD. Built-in groups carry "onstart", aggregated ones none.
+CRD_APISERVICE = ("kube-aggregator.kubernetes.io/automanaged", "true")
+
+
+def _kubectl_split(verb, flags, text, pv_first, timeout=120):
+    """kubectl VERB of text in two calls: the PersistentVolumes as cluster-admin and the other objects as the
+    applier. The applier holds no right on PersistentVolumes, so no app account gets one to make a hostPath volume
+    at runtime. The manifest rules refuse hostPath and local volumes in the text. Returns (exit code, output) of the
+    first call that fails, or of the last one."""
+    docs = [d for d in yaml.safe_load_all(text) if d]
+    pvs = [d for d in docs if d.get("kind") == "PersistentVolume"]
+    rest = [d for d in docs if d.get("kind") != "PersistentVolume"]
+    parts = [(pvs, ()), (rest, APPLY_AS)]
+    code, output = 0, ""
+    for objects, who in (parts if pv_first else parts[::-1]):
+        if objects:
+            code, output = kubectl_result(verb, *flags, *who, "-f", "-",
+                                          stdin=yaml.safe_dump_all(objects, sort_keys=False), timeout=timeout)
+            if code != 0:
+                break
+    return code, output
+
+
+def _namespace_objects(namespace):
+    """The namespace of an app with its Pod Security label, and the binding of the applier to every right in it."""
+    return yaml.safe_dump_all([
+        {"apiVersion": "v1", "kind": "Namespace",
+         "metadata": {"name": namespace, "labels": {"pod-security.kubernetes.io/enforce": POD_SECURITY,
+                                                    APP_NAMESPACE_LABEL: "true"}}},
+        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+         "metadata": {"name": APPLIER, "namespace": namespace},
+         "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "appliance-app-namespace"},
+         "subjects": [{"kind": "ServiceAccount", "name": APPLIER, "namespace": "kube-system"}]},
+    ], sort_keys=False)
+
+
+def _prepare_namespace(namespace):
+    """None, or why the namespace of the app could not be made ready for the applier. As cluster-admin."""
+    code, output = kubectl_result("apply", "-f", "-", stdin=_namespace_objects(namespace))
+    return None if code == 0 else "namespace %s could not be prepared: %s" % (namespace, output[-800:])
+
+
+def _crd_grants(rendered):
+    """(ClusterRoles that give the applier the custom resources of the CRDs in rendered, or None, error). A CRD group
+    that the API server already serves other than by CRDs is refused, so an app never gets rights on a built-in or
+    aggregated API."""
+    crds = [d for d in yaml.safe_load_all(rendered) if d and d.get("kind") == "CustomResourceDefinition"]
+    if not crds:
+        return None, None
+    code, output = kubectl_result("get", "apiservices", "-o", "json")
+    if code != 0:
+        return None, "the API groups could not be read: %s" % output[-800:]
+    served = {}
+    for item in json.loads(output)["items"]:
+        group = item.get("spec", {}).get("group", "")
+        crd_backed = (item["metadata"].get("labels") or {}).get(CRD_APISERVICE[0]) == CRD_APISERVICE[1]
+        served[group] = served.get(group, True) and crd_backed
+    roles = []
+    for crd in crds:
+        group, plural = crd["spec"]["group"], crd["spec"]["names"]["plural"]
+        if not served.get(group, True):
+            return None, "CustomResourceDefinition %s has group %s, which the cluster already serves" % (
+                crd["metadata"]["name"], group)
+        roles.append({"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+                      "metadata": {"name": "appliance-app-crd-%s.%s" % (plural, group),
+                                   "labels": {"appliance/app-applier": "true"}},
+                      "rules": [{"apiGroups": [group], "verbs": ["*"],
+                                 "resources": [plural] + ["%s/%s" % (plural, s) for s in ("status", "scale",
+                                                                                         "finalizers")]}]})
+    return yaml.safe_dump_all(roles, sort_keys=False), None
+
+
 def _dry_run_and_apply(conn, op_id, label, content, pool, app, namespace):
     """(rendered, error). error is None when the manifest was applied. The text is rendered again here, because
     the rules of the join service are the ones that count. The namespace of the app is created first, so the server
@@ -296,16 +381,22 @@ def _dry_run_and_apply(conn, op_id, label, content, pool, app, namespace):
     except manifest_rules.ManifestError as exc:
         return None, str(exc)
     set_op(conn, op_id, progress="namespace %s for %s" % (namespace, label))
-    code, output = kubectl_result("apply", "-f", "-", stdin="apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n"
-                                  % namespace)
-    if code != 0:
-        return None, "namespace %s could not be created: %s" % (namespace, output[-800:])
+    error = _prepare_namespace(namespace)
+    if error:
+        return None, error
+    grants, error = _crd_grants(rendered)
+    if error:
+        return None, error
+    if grants:
+        code, output = kubectl_result("apply", "-f", "-", stdin=grants)
+        if code != 0:
+            return None, "the rights on the custom resources could not be given: %s" % output[-800:]
     set_op(conn, op_id, progress="dry run of %s" % label)
-    code, output = kubectl_result("apply", "--dry-run=server", "-f", "-", stdin=rendered)
+    code, output = _kubectl_split("apply", ("--dry-run=server",), rendered, pv_first=True)
     if code != 0:
         return None, "the server side dry run failed: %s" % output[-800:]
     set_op(conn, op_id, progress="applying %s" % label)
-    code, output = kubectl_result("apply", "-f", "-", stdin=rendered)
+    code, output = _kubectl_split("apply", (), rendered, pv_first=True)
     if code != 0:
         return None, "kubectl apply failed, some objects may be applied: %s" % output[-800:]
     return rendered, None
@@ -419,16 +510,21 @@ def delete_app(conn, me, op_id, target, force):
     again."""
     app = _app_target(target)
     with conn, conn.cursor() as cur:
-        cur.execute("SELECT 1 FROM apps WHERE name = %s AND state = 'deleting'", (app,))
+        cur.execute("SELECT namespace FROM apps WHERE name = %s AND state = 'deleting'", (app,))
         found = cur.fetchone()
         cur.execute("SELECT name, applied FROM manifests WHERE app = %s AND applied IS NOT NULL "
                     "ORDER BY position DESC, name DESC", (app,))
         items = cur.fetchall()
     if found is None:
         return "app %s is gone or was not waiting for a delete" % app
+    # The objects go as the applier too, so a manifest that names an object of the system deletes nothing of it.
+    # A namespace from before the applier gets its binding here.
+    error = _prepare_namespace(found[0]) if items else None
+    if error:
+        raise OpFailed(error)
     for number, (name, applied) in enumerate(items, 1):
         set_op(conn, op_id, progress="deleting %s/%s (%d of %d)" % (app, name, number, len(items)))
-        code, output = kubectl_result("delete", "--ignore-not-found", "-f", "-", stdin=applied,
+        code, output = _kubectl_split("delete", ("--ignore-not-found",), applied, pv_first=False,
                                       timeout=READY_TIMEOUT + 30)
         if code != 0:
             message = "manifest %s: kubectl delete failed: %s" % (name, output[-800:])
@@ -447,14 +543,18 @@ def delete_manifest(conn, me, op_id, target, force):
     try again."""
     app, name = _manifest_target(target)
     with conn, conn.cursor() as cur:
-        cur.execute("SELECT applied FROM manifests WHERE app = %s AND name = %s AND state = 'deleting'", (app, name))
+        cur.execute("SELECT m.applied, a.namespace FROM manifests m JOIN apps a ON a.name = m.app "
+                    "WHERE m.app = %s AND m.name = %s AND m.state = 'deleting'", (app, name))
         row = cur.fetchone()
     if row is None:
         return "manifest %s/%s is gone" % (app, name)
     if row[0]:
         set_op(conn, op_id, progress="deleting the objects of %s/%s" % (app, name))
+        error = _prepare_namespace(row[1])
+        if error:
+            raise OpFailed(error)
         # The objects of a namespace go with the namespace, so a delete may report them as gone.
-        code, output = kubectl_result("delete", "--ignore-not-found", "--wait=false", "-f", "-", stdin=row[0])
+        code, output = _kubectl_split("delete", ("--ignore-not-found", "--wait=false"), row[0], pv_first=False)
         if code != 0:
             with conn, conn.cursor() as cur:
                 cur.execute("UPDATE manifests SET message = %s WHERE app = %s AND name = %s",

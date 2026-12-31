@@ -29,6 +29,19 @@ CLUSTER_KINDS = {"Namespace", "PersistentVolume", "ClusterRole", "ClusterRoleBin
 # The k3s helm controller installs a chart as cluster-admin, so the pods of the chart would skip every rule here. The
 # k3s config turns that controller off too.
 REFUSED_GROUPS = {"helm.cattle.io"}
+# Kinds that act on every object or every node of the cluster: admission webhooks and policies change or refuse
+# objects in kube-system too, an APIService takes over an API group, and RuntimeClass and CSIDriver choose what runs
+# on a node. The applier account of the join service holds no rights on them either (security review finding 1).
+REFUSED_KINDS = {"MutatingWebhookConfiguration", "ValidatingWebhookConfiguration", "ValidatingAdmissionPolicy",
+                 "ValidatingAdmissionPolicyBinding", "MutatingAdmissionPolicy", "MutatingAdmissionPolicyBinding",
+                 "APIService", "RuntimeClass", "CSIDriver"}
+# Volume sources of a PersistentVolume that are a path on the node. Pod Security does not check PersistentVolumes.
+# The join service applies PersistentVolumes as cluster-admin, and the applier account holds no right to write them,
+# so no app account can make one at runtime.
+NODE_PATH_SOURCES = ("hostPath", "local")
+# The label that adds a ClusterRole to the rights of the applier, and the name prefixes of the system roles.
+APPLIER_LABEL = "appliance/app-applier"
+SYSTEM_PREFIXES = ("appliance-", "system:")
 # Pod spec of each workload kind, as a path from the object.
 POD_PATHS = {
     "Pod": ("spec",),
@@ -118,6 +131,25 @@ def render(text, pool, app=None, namespace=None):
         if doc["apiVersion"].partition("/")[0] in REFUSED_GROUPS:
             raise ManifestError("%s would install a Helm chart outside the checks of the appliance. "
                                 "Render the chart and add its objects instead." % where)
+        if doc["kind"] in REFUSED_KINDS:
+            raise ManifestError("%s is refused: a %s acts on the whole cluster, kube-system included"
+                                % (where, doc["kind"]))
+        if doc["kind"] == "PersistentVolume" and isinstance(doc.get("spec"), dict):
+            for source in NODE_PATH_SOURCES:
+                if source in doc["spec"]:
+                    raise ManifestError("%s uses a %s volume, a path on the node" % (where, source))
+        if APPLIER_LABEL in (doc["metadata"].get("labels") or {}):
+            raise ManifestError("%s sets the label %s, which the appliance keeps for itself" % (where, APPLIER_LABEL))
+        if doc["kind"] in ("ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding"):
+            if doc["metadata"]["name"].startswith(SYSTEM_PREFIXES):
+                raise ManifestError("%s has a name of the system (%s)" % (where, ", ".join(SYSTEM_PREFIXES)))
+            if "aggregationRule" in doc:
+                raise ManifestError("%s sets aggregationRule, which collects the rights of other roles" % where)
+        if doc["kind"] == "CustomResourceDefinition":
+            group = (doc.get("spec") or {}).get("group") if isinstance(doc.get("spec"), dict) else None
+            if not isinstance(group, str) or "." not in group or group.endswith(".cattle.io"):
+                raise ManifestError("%s has group %s. An app CRD needs a group of its own, with a dot, outside "
+                                    "cattle.io." % (where, group))
         if namespace is not None:
             if doc["kind"] == "Namespace":
                 raise ManifestError("%s: the namespace of an app is set on the Apps page, not in a manifest" % where)

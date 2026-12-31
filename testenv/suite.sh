@@ -137,7 +137,7 @@ stage_worker() {
   s deploy; s first_worker
   t ipxetest; t authtest; t discotest; t leasetest; t statustest
   t poolstest; t hosttest
-  tw appstest; tw lbtest; tw sshkeystest; t sshtest; t disktest
+  tw appstest; t appliertest; tw lbtest; tw sshkeystest; t sshtest; t disktest
   local dir
   t imagejointest IMG=builtin
   for dir in "$S"/images/*-"$HOST_ARCH"; do

@@ -184,3 +184,130 @@
   retries: 12
   delay: 5
   when: not ansible_check_mode
+
+# The join service applies app manifests as appliance-app-applier, never as cluster-admin (security review
+# finding 1, reconciler/admin_join/ops.py). Kubernetes refuses a role or binding that grants more than the account
+# holds, so these rules are the most that an app can get:
+# - every right inside an app namespace: the join service binds appliance-app-namespace there;
+# - read on the built-in kinds except Secrets, in every namespace;
+# - write on CRDs, ClusterRoles, ClusterRoleBindings, StorageClasses, PriorityClasses and IngressClasses;
+# - every right on the custom resources of app CRDs: the join service adds a ClusterRole with the label
+#   appliance/app-applier per CRD, and appliance-app-applier collects them.
+# No pod write outside app namespaces and no Secret read outside them, so no app reaches kube-system or a node.
+# No PersistentVolume write either: the join service applies the PersistentVolumes of a manifest as cluster-admin,
+# after the manifest rules refused hostPath and local ones, so no app account can make one at runtime.
+# appliance-app-pods refuses, in app namespaces, the pod settings that Pod Security baseline allows and that place
+# a pod on an admin node.
+- name: Give app manifests an applier account
+  ansible.builtin.shell: |
+    set -e
+    f=$(mktemp); trap 'rm -f "$f"' EXIT
+    cat > "$f"
+    rc=0; {{ k3s_bin }} kubectl diff -f "$f" >/dev/null || rc=$?
+    [ "$rc" -le 1 ] || exit "$rc"
+    if [ "$rc" = 1 ]; then {{ k3s_bin }} kubectl apply -f "$f" >/dev/null; echo applied; fi
+  args:
+    stdin: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata: { name: appliance-app-applier, namespace: kube-system }
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata: { name: appliance-app-namespace }
+      rules:
+        - { apiGroups: ["*"], resources: ["*"], verbs: ["*"] }
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata: { name: appliance-app-applier }
+      aggregationRule:
+        clusterRoleSelectors:
+          - matchLabels: { appliance/app-applier: "true" }
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: appliance-app-applier-base
+        labels: { appliance/app-applier: "true" }
+      rules:
+        - apiGroups: [""]
+          resources: [pods, services, endpoints, configmaps, persistentvolumeclaims, persistentvolumes, nodes,
+                      namespaces, events, serviceaccounts, replicationcontrollers, limitranges, resourcequotas,
+                      podtemplates]
+          verbs: [get, list, watch]
+        - apiGroups: [apps]
+          resources: [deployments, replicasets, statefulsets, daemonsets, controllerrevisions]
+          verbs: [get, list, watch]
+        - { apiGroups: [batch], resources: [jobs, cronjobs], verbs: [get, list, watch] }
+        - { apiGroups: [autoscaling], resources: [horizontalpodautoscalers], verbs: [get, list, watch] }
+        - { apiGroups: [policy], resources: [poddisruptionbudgets], verbs: [get, list, watch] }
+        - apiGroups: [networking.k8s.io]
+          resources: [ingresses, ingressclasses, networkpolicies]
+          verbs: [get, list, watch]
+        - { apiGroups: [discovery.k8s.io], resources: [endpointslices], verbs: [get, list, watch] }
+        - apiGroups: [storage.k8s.io]
+          resources: [storageclasses, csidrivers, csinodes, csistoragecapacities, volumeattachments]
+          verbs: [get, list, watch]
+        - { apiGroups: [events.k8s.io], resources: [events], verbs: [get, list, watch] }
+        - { apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, list, watch] }
+        - apiGroups: [rbac.authorization.k8s.io]
+          resources: [roles, rolebindings, clusterroles, clusterrolebindings]
+          verbs: [get, list, watch]
+        - { apiGroups: [scheduling.k8s.io], resources: [priorityclasses], verbs: [get, list, watch] }
+        - { apiGroups: [node.k8s.io], resources: [runtimeclasses], verbs: [get, list, watch] }
+        - { apiGroups: [metrics.k8s.io], resources: [pods, nodes], verbs: [get, list, watch] }
+        - apiGroups: [apiextensions.k8s.io]
+          resources: [customresourcedefinitions]
+          verbs: [get, list, watch, create, update, patch, delete]
+        - apiGroups: [rbac.authorization.k8s.io]
+          resources: [clusterroles, clusterrolebindings]
+          verbs: [create, update, patch, delete]
+        - { apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [create, update, patch, delete] }
+        - { apiGroups: [scheduling.k8s.io], resources: [priorityclasses], verbs: [create, update, patch, delete] }
+        - { apiGroups: [networking.k8s.io], resources: [ingressclasses], verbs: [create, update, patch, delete] }
+        # Operators check tokens and rights through these, for example kube-rbac-proxy.
+        - { apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create] }
+        - { apiGroups: [authorization.k8s.io], resources: [subjectaccessreviews], verbs: [create] }
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata: { name: appliance-app-applier }
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: appliance-app-applier }
+      subjects:
+        - { kind: ServiceAccount, name: appliance-app-applier, namespace: kube-system }
+      ---
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: ValidatingAdmissionPolicy
+      metadata: { name: appliance-app-pods }
+      spec:
+        failurePolicy: Fail
+        matchConstraints:
+          namespaceSelector:
+            matchLabels: { appliance/app-namespace: "true" }
+          resourceRules:
+            - apiGroups: [""]
+              apiVersions: ["v1"]
+              operations: ["CREATE", "UPDATE"]
+              resources: ["pods"]
+        validations:
+          - expression: >-
+              !has(object.spec.tolerations) || !object.spec.tolerations.exists(t,
+              (has(t.key) && t.key == 'node-role.kubernetes.io/control-plane') ||
+              ((!has(t.key) || t.key == '') && has(t.operator) && t.operator == 'Exists'))
+            message: "a pod of an app may not tolerate the taint of the admin nodes"
+          - expression: "request.operation != 'CREATE' || !has(object.spec.nodeName) || object.spec.nodeName == ''"
+            message: "a pod of an app may not set nodeName, which skips the scheduler and the node taints"
+      ---
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: ValidatingAdmissionPolicyBinding
+      metadata: { name: appliance-app-pods }
+      spec:
+        policyName: appliance-app-pods
+        validationActions: [Deny]
+  register: k3s_applier_apply
+  changed_when: "'applied' in k3s_applier_apply.stdout"
+  until: k3s_applier_apply is succeeded
+  retries: 12
+  delay: 5
+  when: not ansible_check_mode
